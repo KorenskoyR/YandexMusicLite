@@ -87,6 +87,7 @@ fun UpdateDialog(
 ) {
     val installFailed = installState is InstallState.Failed || installState == InstallState.NoAnswer
     val installing = installState == InstallState.Started || installState == InstallState.Confirming
+    val offerFile = downloadProgress >= 2f && (!hasInstallPermission || installFailed || failedBefore || permissionSettingsFailed)
     AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -98,7 +99,7 @@ fun UpdateDialog(
         // The window never hides its buttons: the header stays on top, the buttons at the bottom, and what lies
         // between (the description, the size, the warnings) gives up its height and scrolls. Only on a screen too
         // short even for the header and the buttons does the whole window scroll.
-        val roomy = maxHeight >= UpdateWindowMinHeight
+        val roomy = maxHeight >= if (offerFile) UpdateWindowMinHeightWithFallback else UpdateWindowMinHeight
         val showSkipHint = maxHeight >= UpdateWindowRoomForHint
         // A narrow window (a third of a phone, a free window) keeps its room for the words, not for the margins
         val margin = if (maxWidth < UpdateNarrowWindow) 10.dp else 24.dp
@@ -117,7 +118,7 @@ fun UpdateDialog(
                     ),
                     RoundedCornerShape(28.dp)
                 )
-                .padding(22.dp)
+                .padding(if (maxWidth < UpdateNarrowWindow) 16.dp else 22.dp)
         ) {
             val palette = HiFi.palette
             Column(modifier = Modifier.fillMaxWidth().then(if (roomy) Modifier else Modifier.verticalScroll(rememberScrollState()))) {
@@ -352,9 +353,11 @@ fun UpdateDialog(
                     // Later Button
                     Box(
                         modifier = Modifier
+                            .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onDismiss() }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = stringResource(R.string.update_pozzhe),
@@ -367,66 +370,77 @@ fun UpdateDialog(
                     if (isSignatureMismatch) {
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.pillFill)
                                 .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
                                 .clickable { onShareOrSave() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = stringResource(R.string.update_sohranit_apk),
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2
                             )
                         }
                     }
 
-                    val offerFile = downloadProgress >= 2f && (!hasInstallPermission || installFailed || failedBefore || permissionSettingsFailed)
                     if (offerFile && !isSignatureMismatch) {
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.pillFill)
                                 .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
                                 .clickable { onSaveFile() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = stringResource(R.string.update_save_file),
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2
                             )
                         }
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.pillFill)
                                 .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
                                 .clickable { onShareOrSave() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = stringResource(R.string.update_share_apk),
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2
                             )
                         }
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(palette.pillFill)
                                 .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
                                 .clickable { onCopyLink() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = stringResource(R.string.update_copy_link),
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2
                             )
                         }
                     }
@@ -437,6 +451,7 @@ fun UpdateDialog(
 
                     Box(
                         modifier = Modifier
+                            .heightIn(min = 40.dp)
                             .clip(CircleShape)
                             .background(Brush.verticalGradient(palette.metalEdge))
                             .padding(1.5.dp)
@@ -555,6 +570,9 @@ fun UpdateDialog(
 
 /** Below this the update window scrolls as a whole; above it only the part between the header and the buttons does. */
 private val UpdateWindowMinHeight = 280.dp
+
+/** With 4-5 fallback action buttons shown, short windows scroll as a whole so no button overflows. */
+private val UpdateWindowMinHeightWithFallback = 520.dp
 
 /** Narrower than this the window keeps small margins around it. */
 private val UpdateNarrowWindow = 400.dp
