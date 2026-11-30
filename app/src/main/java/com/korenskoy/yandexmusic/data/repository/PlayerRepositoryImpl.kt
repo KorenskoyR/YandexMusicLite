@@ -14,6 +14,7 @@ import com.korenskoy.yandexmusic.data.player.PlaybackWakeLockHelper
 import androidx.core.net.toUri
 import android.os.SystemClock
 import android.util.Log
+import android.util.LruCache
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -61,8 +63,12 @@ class PlayerRepositoryImpl(
     /** When each player last handed sound on to the output (A, B); empty — not watched. */
     private val flows: List<AudioFlow> = emptyList(),
     /** Where the sound goes now, for the journal. */
-    private val outputRoute: () -> String = { "" }
+    private val outputRoute: () -> String = { "" },
+    /** Optional unauthenticated artwork fetcher for remote cover URLs (used by OEM head units that don't fetch artworkUri). */
+    private val fetchArtwork: suspend (String) -> ByteArray? = { null }
 ) : PlayerRepository {
+
+    private val artworkCache = LruCache<String, ByteArray>(24)
 
     // The output that stops taking sound and the position that jumps back: what the journal could not see
     private val outputWatch = OutputWatch()
@@ -253,8 +259,11 @@ class PlayerRepositoryImpl(
         if (duration <= 8_000L || position <= 0L || outgoingPlayer != null) return
         val remaining = duration - position
 
-        // 1. The next track gets ready a minute ahead: on an uneven link it has time to load
-        if (remaining <= PREPARE_STANDBY_THRESHOLD_MS && !hasEmittedPrepareForCurrent) {
+        val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
+        val isLocalSource = scheme == "file" || scheme == "content"
+        val prepareThreshold = if (isLocalSource) PREPARE_LOCAL_STANDBY_THRESHOLD_MS else PREPARE_STANDBY_THRESHOLD_MS
+        // 1. Online streams warm up a minute ahead; local/downloaded tracks warm up only 25s before track end.
+        if (remaining <= prepareThreshold && !hasEmittedPrepareForCurrent) {
             hasEmittedPrepareForCurrent = true
             _prepareNextTrackEvent.tryEmit(Unit)
         }
@@ -392,6 +401,7 @@ class PlayerRepositoryImpl(
     private suspend fun resolvePlayUri(trackId: String, url: String): String? {
         // The user's own music: the file itself, never a link of the service
         if (trackId.startsWith("local_")) return url.takeIf { it.isNotBlank() }
+        if (com.korenskoy.yandexmusic.data.censor.CensorBypassRepository.isBypassUrl(url)) return url
         val local = withContext(Dispatchers.IO) { preloadManager.playableUri(trackId) }
         if (local != null) return local
         // A copy from the road reserve was chosen on purpose: a resolved stream must not replace it
@@ -403,17 +413,28 @@ class PlayerRepositoryImpl(
     }
 
     @OptIn(UnstableApi::class)
-    private suspend fun buildMediaItem(trackId: String, uri: String, title: String?, artist: String?, coverUrl: String?): MediaItem {
+    private suspend fun buildMediaItem(
+        trackId: String,
+        uri: String,
+        title: String?,
+        artist: String?,
+        coverUrl: String?,
+        albumTitle: String? = null
+    ): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(title ?: "Unknown Track")
             .setDisplayTitle(title ?: "Unknown Track")
             .setArtist(artist ?: "Unknown Artist")
+        if (!albumTitle.isNullOrBlank()) metadata.setAlbumTitle(albumTitle)
         // The cover of the user's own file is this app's alone: the system panel would fail to open its address
         // (and Android 11's SystemUI falls over on it), so it goes as the picture itself
         if (LocalArtProvider.isOurs(coverUrl)) {
             localArtwork(coverUrl)?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
         } else {
             metadata.setArtworkUri(coverUrl?.toUri())
+            if (coverUrl != null && (coverUrl.startsWith("https://") || coverUrl.startsWith("http://"))) {
+                remoteArtwork(coverUrl)?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+            }
         }
         val mediaMetadata = metadata.build()
         return MediaItem.Builder()
@@ -429,7 +450,25 @@ class PlayerRepositoryImpl(
         runCatching { coverUrl?.let(readArtwork) }.getOrNull()
     }
 
-    override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?) {
+    private suspend fun remoteArtwork(coverUrl: String): ByteArray? {
+        artworkCache.get(coverUrl)?.let { return it }
+        val loaded = withTimeoutOrNull(350L) {
+            withContext(Dispatchers.IO) { runCatching { fetchArtwork(coverUrl) }.getOrNull() }
+        }
+        if (loaded != null && loaded.isNotEmpty()) {
+            artworkCache.put(coverUrl, loaded)
+            return loaded
+        }
+        // Warm up the artwork cache asynchronously for upcoming transitions without delaying playback start.
+        scope.launch(Dispatchers.IO) {
+            runCatching { fetchArtwork(coverUrl) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                artworkCache.put(coverUrl, it)
+            }
+        }
+        return null
+    }
+
+    override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
         if (preloadedTrackId == trackId || outgoingPlayer != null || switchingSource) return
         scope.launch {
             val playUri = resolvePlayUri(trackId, url) ?: return@launch
@@ -440,7 +479,7 @@ class PlayerRepositoryImpl(
             standby.stop()
             setVolume(standby, 0f)
             standby.playWhenReady = false
-            standby.setMediaItem(buildMediaItem(trackId, playUri, title, artist, coverUrl), 0L)
+            standby.setMediaItem(buildMediaItem(trackId, playUri, title, artist, coverUrl, albumTitle), 0L)
             standby.prepare()
             preloadedTrackId = trackId
             Log.d(TAG, "Preloaded warm standby player with trackId = $trackId")
@@ -464,7 +503,8 @@ class PlayerRepositoryImpl(
         artist: String?,
         coverUrl: String?,
         crossfade: Boolean,
-        startPositionMs: Long
+        startPositionMs: Long,
+        albumTitle: String?
     ) {
         playJob?.cancel()
         playJob = scope.launch {
@@ -474,7 +514,7 @@ class PlayerRepositoryImpl(
                 _playbackErrorEvent.tryEmit(PlaybackFailure(trackId, startPositionMs, "EMPTY_URL"))
                 return@launch
             }
-            startTransition(buildMediaItem(trackId, playUri, title, artist, coverUrl), crossfade, startPositionMs)
+            startTransition(buildMediaItem(trackId, playUri, title, artist, coverUrl, albumTitle), crossfade, startPositionMs)
         }
     }
 
@@ -616,12 +656,12 @@ class PlayerRepositoryImpl(
      * second, with a [SOURCE_SWITCH_FADE_MS] crossfade, so the change is not heard. Nothing happens when the
      * track changed meanwhile or the new source does not get ready in time: the old one plays on.
      */
-    override fun switchSource(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?) {
+    override fun switchSource(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
         if (switchingSource) return
         switchingSource = true
         scope.launch {
             try {
-                switchTo(trackId, url, title, artist, coverUrl)
+                switchTo(trackId, url, title, artist, coverUrl, albumTitle)
             } finally {
                 switchingSource = false
             }
@@ -631,7 +671,7 @@ class PlayerRepositoryImpl(
     /** The standby player is busy with a source switch: the next track waits for it. */
     private var switchingSource = false
 
-    private suspend fun switchTo(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?) {
+    private suspend fun switchTo(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
         run {
             if (_currentTrackId.value != trackId || outgoingPlayer != null) return@run
             val playUri = resolvePlayUri(trackId, url) ?: return@run
@@ -641,7 +681,7 @@ class PlayerRepositoryImpl(
             incoming.stop()
             setVolume(incoming, 0f)
             incoming.playWhenReady = false
-            incoming.setMediaItem(buildMediaItem(trackId, playUri, title, artist, coverUrl), current.currentPosition)
+            incoming.setMediaItem(buildMediaItem(trackId, playUri, title, artist, coverUrl, albumTitle), current.currentPosition)
             incoming.prepare()
             fun stillWanted() = _currentTrackId.value == trackId && activePlayer === current && outgoingPlayer == null && incoming.playerError == null
             suspend fun awaitReady(): Boolean {
@@ -849,6 +889,7 @@ class PlayerRepositoryImpl(
         private const val TAG = "PlayerRepositoryImpl"
         const val CROSSFADE_DURATION_MS = 3000L
         const val PREPARE_STANDBY_THRESHOLD_MS = 60_000L
+        const val PREPARE_LOCAL_STANDBY_THRESHOLD_MS = 25_000L
         /** The next track has this much in hand, or all of it, before a crossfade starts. */
         const val CROSSFADE_HEADROOM_MS = 5_000L
         /** A next track that came late fades in this fast after the previous one ended. */

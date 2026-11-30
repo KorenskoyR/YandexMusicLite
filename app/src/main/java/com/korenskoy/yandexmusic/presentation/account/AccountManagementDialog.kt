@@ -90,7 +90,7 @@ fun AccountManagementDialog(
                         )),
                         RoundedCornerShape(28.dp)
                     ),
-                color = HiFiDialogDefaults.Container,
+                color = HiFiDialogDefaults.containerColor(),
                 tonalElevation = 0.dp
             ) {
                 Column(
@@ -316,8 +316,12 @@ fun AccountManagementDialog(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    val actionFont = if (window.widthDp < 340) 13.sp else 14.sp
-                    val actionPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    val actionFont = when {
+                        window.widthDp < 240 -> 12.sp
+                        window.widthDp < 340 -> 13.sp
+                        else -> 14.sp
+                    }
+                    val actionPadding = PaddingValues(horizontal = if (window.widthDp < 240) 8.dp else 12.dp, vertical = 8.dp)
 
                     // "+ Войти в другой аккаунт" Button
                     Button(
@@ -347,7 +351,7 @@ fun AccountManagementDialog(
                             color = palette.textPrimary,
                             fontSize = actionFont,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -379,7 +383,7 @@ fun AccountManagementDialog(
                             color = palette.danger,
                             fontSize = actionFont,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

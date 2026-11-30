@@ -23,6 +23,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.rememberAiMark
 import com.korenskoy.yandexmusic.presentation.hifi.AiChip
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Share
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -127,7 +128,8 @@ fun TrackContextMenu(
     /** The track on the device; null: no download item (a station). */
     offline: TrackOfflineState? = null,
     onDownload: () -> Unit = {},
-    onRemoveDownload: () -> Unit = {}
+    onRemoveDownload: () -> Unit = {},
+    onShare: (() -> Unit)? = null
 ) {
     var picking by remember { mutableStateOf(startWithPlaylists) }
     var naming by remember { mutableStateOf(false) }
@@ -162,7 +164,7 @@ fun TrackContextMenu(
         if (asSidePanel) onDismiss() else scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
     }
     val palette = HiFi.palette
-    val containerColor = if (palette.isDark) HiFiDialogDefaults.Container else palette.dialogContainer
+    val containerColor = HiFiDialogDefaults.containerColor()
     val menuBody: @Composable () -> Unit = {
         BackHandler {
             if (pickerStepsBack) picking = false else close()
@@ -309,6 +311,12 @@ fun TrackContextMenu(
                 ) {
                     onToggleLike()
                     onDismiss()
+                }
+                if (onShare != null && !track.isRadio && !track.isLocal) {
+                    ContextMenuItem(Icons.Rounded.Share, stringResource(R.string.share_track_title)) {
+                        onShare()
+                        onDismiss()
+                    }
                 }
             }
         }

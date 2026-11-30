@@ -155,16 +155,29 @@ internal fun ColumnScope.EqualizerPage(state: AppEqualizer.State, actions: Equal
         ) {
             state.presets.forEach { p ->
                 if (p.custom) {
-                    // The user's own: a long press renames or deletes it
-                    @OptIn(ExperimentalFoundationApi::class)
-                    Box(Modifier.combinedClickable(onClick = { actions.onPreset(p.id) }, onLongClick = { editing = p }, onLongClickLabel = stringResource(R.string.equalizer_edit_preset))) {
-                        HiFiFilterPill(p.name, selected = p.id == state.presetId, onClick = { actions.onPreset(p.id) })
-                    }
+                    // The user's own: a long press renames or deletes it directly on the pill
+                    HiFiFilterPill(
+                        text = p.name,
+                        selected = p.id == state.presetId,
+                        onClick = { actions.onPreset(p.id) },
+                        icon = Icons.Rounded.Tune,
+                        onLongClick = { editing = p },
+                        onLongClickLabel = stringResource(R.string.equalizer_edit_preset)
+                    )
                 } else {
                     HiFiFilterPill(p.name, selected = p.id == state.presetId, onClick = { actions.onPreset(p.id) })
                 }
             }
             HiFiFilterPill("+ " + stringResource(R.string.equalizer_save_mine), selected = false, onClick = { saving = true })
+        }
+        if (state.presets.any { it.custom }) {
+            Text(
+                stringResource(R.string.equalizer_custom_hint),
+                color = palette.textTertiary,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+            )
         }
         if (state.presetId == null) {
             Text(stringResource(R.string.equalizer_own_curve), color = palette.textTertiary, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp))

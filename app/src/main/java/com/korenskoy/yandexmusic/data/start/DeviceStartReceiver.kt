@@ -85,7 +85,11 @@ class DeviceStartReceiver : BroadcastReceiver() {
 
         /** Opens the app, or tells with a notification; the words of what happened, for the journal. */
         private suspend fun open(context: Context): Int {
-            val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val open = Intent(context, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
             if (mayOpenItself(context)) {
                 VisiblePixel.around(context) {
                     try {

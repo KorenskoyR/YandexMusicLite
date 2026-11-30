@@ -9,15 +9,15 @@ import org.junit.Test
 class RepeatShuffleQueueTest {
 
     @Test
-    fun repeatAndShuffleSupportedOnlyForLibraryAndDeviceMusic() {
+    fun repeatAndShuffleSupportedForAllFiniteCollectionsButNotWaveOrRadio() {
         assertTrue(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.LIBRARY, isRadio = false))
         assertTrue(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.DEVICE, isRadio = false))
+        assertTrue(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.TRENDS, isRadio = false))
+        assertTrue(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.SEARCH, isRadio = false))
 
         assertFalse(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.LIBRARY, isRadio = true))
         assertFalse(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.VIBE, isRadio = false))
         assertFalse(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.RADIO, isRadio = true))
-        assertFalse(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.TRENDS, isRadio = false))
-        assertFalse(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.SEARCH, isRadio = false))
         assertFalse(PlaybackQueue.supportsRepeatAndShuffle(PlaylistSource.NONE, isRadio = false))
     }
 

@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.presentation.car
 
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -246,7 +247,8 @@ fun CarScreen(
     playlists: CarPlaylists? = null,
     initialPlaylistsOpen: Boolean = false,
     repeatMode: RepeatMode = RepeatMode.OFF,
-    onCycleRepeat: () -> Unit = {}
+    onCycleRepeat: () -> Unit = {},
+    onShareClick: ((TrackDetailsDto) -> Unit)? = null
 ) {
     val palette = HiFi.palette
     var tuneOpen by rememberSaveable { mutableStateOf(initialTuneOpen) }
@@ -553,6 +555,50 @@ fun CarScreen(
                 )
             }
         }
+        val compactWaveIcons: @Composable () -> Unit = {
+            val iconBtnSize = u(46f)
+            if (trackWaveSeed != null && onWave) {
+                CarHeaderIconPill(
+                    icon = Icons.Rounded.Waves,
+                    description = stringResource(R.string.wave_back_to_mine),
+                    active = true,
+                    size = iconBtnSize,
+                    onClick = onBackToMyWave
+                )
+            } else {
+                currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { track ->
+                    CarHeaderIconPill(
+                        icon = Icons.Rounded.Waves,
+                        description = stringResource(R.string.wave_by_track),
+                        active = false,
+                        size = iconBtnSize,
+                        onClick = { onTrackWave(track) }
+                    )
+                }
+            }
+            if (onWave) {
+                val summary = waveTuningSummary(waveTuning)
+                CarHeaderIconPill(
+                    icon = Icons.Rounded.Tune,
+                    description = summary?.let { stringResource(R.string.wave_tune_cd, it) } ?: stringResource(R.string.wave_tune_title),
+                    active = summary != null,
+                    size = iconBtnSize,
+                    onClick = openTune
+                )
+            }
+            if (lyrics?.offered == true) {
+                CarHeaderIconPill(
+                    icon = Icons.Rounded.Lyrics,
+                    description = stringResource(if (lyricsOpen) R.string.lyrics_hide else R.string.lyrics_show),
+                    active = lyricsOpen,
+                    size = iconBtnSize,
+                    onClick = {
+                        tuneOpen = false; queueOpen = false; downloadsOpen = false
+                        lyricsOpen = !lyricsOpen
+                    }
+                )
+            }
+        }
         if (strip) CarStrip(
             u = u, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
             ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
@@ -566,20 +612,18 @@ fun CarScreen(
             repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
             shuffled = shuffled, onToggleShuffle = onToggleShuffle,
             showRepeatAndShuffle = showRepeatAndShuffle,
+            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
             panelOpen = queueOpen || downloadsOpen || stationsOpen || playlistsOpen
         ) else Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            // Standing there is no room for the caption beside both buttons, the badge and the clock: it goes
+            // Standing/split compacts wave controls into row 1 so cover keeps height and bottom dock never clips
             CarHeader(
-                u, onExit, showClock, pills = if (lyingShape) ({ wavePills(Modifier) }) else null,
+                u, onExit, showClock,
+                pills = if (lyingShape) ({ wavePills(Modifier) }) else compactWaveIcons,
                 onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, grow = headerGrow,
-                showCaption = lyingShape || (onOpenSettings == null && onVoiceSearch == null)
+                showCaption = lyingShape || (onOpenSettings == null && onVoiceSearch == null),
+                compact = !lyingShape,
+                showLinkBadge = lyingShape || usableWidth >= 420.dp
             )
-            if (!lyingShape) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = u(28f), end = u(28f), bottom = u(14f)),
-                    horizontalArrangement = Arrangement.spacedBy(u(12f))
-                ) { wavePills(Modifier.weight(1f, fill = false)) }
-            }
             if (lyingShape) BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
@@ -603,7 +647,8 @@ fun CarScreen(
                     true -> CarWide.layout(roomWidth, roomHeight, layout, true) ?: CarWide.layout(roomWidth, roomHeight, CarLayout.THREE)
                     false -> null
                 }
-                val lyingPanelWidth = (wide?.let { u(it.cover) } ?: androidx.compose.ui.unit.min(u(500f), maxWidth - u(DRIVER_COLUMN + LYING_GAP))).coerceAtLeast(u(400f))
+                val twoColDriverWidth = carDriverWidth(roomWidth, controlsGrow)
+                val lyingPanelWidth = (wide?.let { u(it.cover) } ?: androidx.compose.ui.unit.min(u(500f), maxWidth - u(twoColDriverWidth + LYING_GAP))).coerceAtLeast(u(360f))
                 if (wide != null) {
                     // A flat head unit: the player, the next tracks with the sources, the cover as tall as the row
                     val big = Scale(u.factor * wide.driverScale)
@@ -619,7 +664,8 @@ fun CarScreen(
                             onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
                             repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
                             shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-                            showRepeatAndShuffle = showRepeatAndShuffle
+                            showRepeatAndShuffle = showRepeatAndShuffle,
+                            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } }
                         )
                     }
                     val middle: @Composable () -> Unit = {
@@ -657,13 +703,13 @@ fun CarScreen(
                             onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
                             onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
                             sources = sources, active = active, onSeek = onSeek,
-                            // As wide as the grown controls want; the cover's column gives way, down to its least
-                            // An open panel (over the cover's column) gets its room back: the column as designed meanwhile
-                            modifier = Modifier.width(u(if (panelOpen) DRIVER_COLUMN else carDriverWidth(roomWidth, controlsGrow))).fillMaxHeight(),
+                            // Keep driver column width stable when opening panels so Lixiang / wide head units never jump
+                            modifier = Modifier.width(u(twoColDriverWidth)).fillMaxHeight(),
                             onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
                             repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
                             shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-                            showRepeatAndShuffle = showRepeatAndShuffle
+                            showRepeatAndShuffle = showRepeatAndShuffle,
+                            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } }
                         )
                     }
                     // The cover alone, and under it the covers of what comes next: nothing lies on the cover
@@ -779,15 +825,15 @@ fun CarScreen(
                                     CarPlaylistsPanel(u, playlists, currentTrack, Modifier.fillMaxWidth().then(panelSize(470f)), onClose = { playlistsOpen = false })
                                 }
                                 else -> {
-                                    // The grown controls take their height from the cover
+                                    // The grown controls take their height from the cover; removing row 2 freed height for a richer cover
                                     val grownBy = carStandingGaugeExtra(usableWidth.value / u.factor, controlsGrow)
-                                    val cover = carStandingCover(if (isRadio || withQueue) 400f else 310f, standingShort + grownBy)
+                                    val cover = carStandingCover(if (isRadio || withQueue) 460f else 370f, standingShort + grownBy)
                                     if (cover > 0f) CarCover(u, currentTrack, Modifier.size(u(cover)))
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(u(24f)))
+                    Spacer(Modifier.height(u(14f)))
                     DriverPanel(
                         u = u, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
                         ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
@@ -804,6 +850,7 @@ fun CarScreen(
                         repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
                         shuffled = shuffled, onToggleShuffle = onToggleShuffle,
                         showRepeatAndShuffle = showRepeatAndShuffle,
+                        onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
                         beforeDock = when {
                             isRadio && radio != null && !stationsOpen -> { { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StationsPill(u, radio.favourites.size, onClick = openStations) } } }
                             isRadio || tuneOpen || downloadsOpen || playlistsOpen -> null
@@ -960,10 +1007,7 @@ internal fun carStandingScaleOf(usableWidth: Dp, usableHeight: Dp, interfaceScal
 
 /** The interface scale the app put over the system's density (Settings → «Масштаб интерфейса»), 1 — none. */
 @Composable
-internal fun currentInterfaceScale(): Float {
-    val system = androidx.compose.ui.platform.LocalResources.current.displayMetrics.density
-    return if (system > 0f) LocalDensity.current.density / system else 1f
-}
+internal fun currentInterfaceScale(): Float = com.korenskoy.yandexmusic.utils.LocalInterfaceScale.current
 
 /** The scale at which the standing controls are big enough (the header's 56-unit buttons 42 dp): no squeezing above. */
 private const val STANDING_COMFORT = 0.75f
@@ -1024,15 +1068,23 @@ private fun CarHeader(
     onVoiceSearch: (() -> Unit)? = null,
     showCaption: Boolean = true,
     /** The controls' growth: the round buttons here grow with them, up to [HEADER_MAX_GROW]. */
-    grow: Float = 1f
+    grow: Float = 1f,
+    compact: Boolean = false,
+    showLinkBadge: Boolean = true
 ) {
     val palette = HiFi.palette
     val u = u0
     val big = Scale(u0.factor * grow.coerceIn(1f, HEADER_MAX_GROW))
+    val gap = u(if (compact) 10f else 16f)
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = u(48f), end = u(40f), top = u(22f), bottom = u(10f)),
+            .padding(
+                start = u(if (compact) 24f else 48f),
+                end = u(if (compact) 24f else 40f),
+                top = u(if (compact) 14f else 22f),
+                bottom = u(10f)
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1046,7 +1098,7 @@ private fun CarHeader(
         }
         // The same settings button as on "Моя музыка", as big as "back" so it is hit without aiming
         if (onOpenSettings != null) {
-            Spacer(Modifier.width(u(16f)))
+            Spacer(Modifier.width(gap))
             HiFiWellButton(
                 onClick = onOpenSettings,
                 contentDescription = stringResource(R.string.library_settings),
@@ -1057,7 +1109,7 @@ private fun CarHeader(
         }
         // The microphone beside it, the same well: one tap, then say what to play
         if (onVoiceSearch != null) {
-            Spacer(Modifier.width(u(16f)))
+            Spacer(Modifier.width(gap))
             HiFiWellButton(
                 onClick = onVoiceSearch,
                 contentDescription = stringResource(R.string.voice_search),
@@ -1066,29 +1118,55 @@ private fun CarHeader(
                 Icon(Icons.Rounded.Mic, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(big(26f)))
             }
         }
-        Spacer(Modifier.width(u(16f)))
         if (showCaption) {
+            Spacer(Modifier.width(gap))
             Text(stringResource(R.string.car_label), color = palette.textSecondary, fontSize = u.sp(14f), fontWeight = FontWeight.ExtraBold, letterSpacing = 0.16.em)
-            Spacer(Modifier.width(u(14f)))
         }
-        HiFiLinkBadge(height = u(32f), fontSize = u.sp(14f))
+        if (showLinkBadge) {
+            Spacer(Modifier.width(gap))
+            HiFiLinkBadge(height = u(32f), fontSize = u.sp(14f))
+        }
         if (pills != null) {
-            Spacer(Modifier.width(u(24f)))
+            Spacer(Modifier.width(u(if (compact) 10f else 24f)))
             // Never over the clock: the buttons get what is left and their names shorten first
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(u(12f)), verticalAlignment = Alignment.CenterVertically) { pills() }
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(u(if (compact) 8f else 12f)), verticalAlignment = Alignment.CenterVertically) { pills() }
         } else {
             Spacer(Modifier.weight(1f))
         }
         if (showClock) {
-            Spacer(Modifier.width(u(16f)))
-            CarClock(u)
+            Spacer(Modifier.width(u(if (compact) 10f else 16f)))
+            CarClock(u, compact = compact)
         }
+    }
+}
+
+@Composable
+private fun CarHeaderIconPill(
+    icon: ImageVector,
+    description: String,
+    active: Boolean,
+    size: Dp,
+    onClick: () -> Unit
+) {
+    val palette = HiFi.palette
+    Box(
+        Modifier
+            .size(size)
+            .then(
+                if (active) Modifier.hifiAnodized(CircleShape)
+                else Modifier.hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
+            )
+            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(size * 0.48f))
     }
 }
 
 /** Large bold time over a small-caps date, right-aligned like a dashboard; refreshes once a minute. */
 @Composable
-private fun CarClock(u: Scale) {
+private fun CarClock(u: Scale, compact: Boolean = false) {
     val clock = LocalCarClock.current
     var time by remember { mutableStateOf("") }
     var date by remember { mutableStateOf("") }
@@ -1105,8 +1183,8 @@ private fun CarClock(u: Scale) {
     }
     Column(horizontalAlignment = Alignment.End) {
         val palette = HiFi.palette
-        Text(time, color = palette.textPrimary, fontSize = u.sp(40f), lineHeight = u.sp(42f), fontWeight = FontWeight.Bold, letterSpacing = (-0.02).em, style = Tabular)
-        Text(date, color = palette.textTertiary, fontSize = u.sp(12f), fontWeight = FontWeight.ExtraBold, letterSpacing = 0.16.em, maxLines = 1)
+        Text(time, color = palette.textPrimary, fontSize = u.sp(if (compact) 34f else 40f), lineHeight = u.sp(if (compact) 36f else 42f), fontWeight = FontWeight.Bold, letterSpacing = (-0.02).em, style = Tabular, maxLines = 1)
+        Text(date, color = palette.textTertiary, fontSize = u.sp(if (compact) 11f else 12f), fontWeight = FontWeight.ExtraBold, letterSpacing = if (compact) 0.10.em else 0.16.em, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1149,7 +1227,8 @@ private fun DriverPanel(
     onCycleRepeat: () -> Unit = {},
     shuffled: Boolean = false,
     onToggleShuffle: () -> Unit = {},
-    showRepeatAndShuffle: Boolean = false
+    showRepeatAndShuffle: Boolean = false,
+    onShare: (() -> Unit)? = null
 ) {
     val palette = HiFi.palette
     Column(modifier) {
@@ -1173,11 +1252,10 @@ private fun DriverPanel(
                     modifier = Modifier.weight(1f)
                 ) { shown ->
                     Column {
-                        // Calmer than before (56 → 46): read at a glance, not shouted; two lines and a smaller type before
-                        // an ellipsis, the "E" plate after an explicit title (1.14.12 feedback)
+                        // Calmer than before (56 → 46; compact split → 32): read at a glance, not shouted
                         TrackHeadline(
                             title = shown?.title ?: stringResource(R.string.car_source_wave),
-                            fontSize = u.sp(if (compactDock) 38f else 46f),
+                            fontSize = u.sp(if (compactDock) 32f else 46f),
                             explicit = shown?.showsExplicit == true,
                             color = palette.textPrimary,
                             // As in the player: the title leads to the album, the artist to the artist's page
@@ -1188,8 +1266,8 @@ private fun DriverPanel(
                             Text(
                                 if (shown?.isRadio == true) stringResource(R.string.mini_player_live) else shown?.artists?.joinToString { it.name ?: "" }.orEmpty(),
                                 color = palette.textSecondary,
-                                fontSize = u.sp(26f),
-                                lineHeight = u.sp(32f),
+                                fontSize = u.sp(if (compactDock) 21f else 26f),
+                                lineHeight = u.sp(if (compactDock) 26f else 32f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false).then(if (shown != null) Modifier.toArtist(shown) else Modifier)
@@ -1198,10 +1276,13 @@ private fun DriverPanel(
                         }
                     }
                 }
-                if (onAddToPlaylist != null || showRepeatAndShuffle) {
+                if (onShare != null || onAddToPlaylist != null || showRepeatAndShuffle) {
                     Spacer(Modifier.width(u(14f)))
-                    val btnSize = u(if (compactDock) 58f else 66f)
-                    Row(horizontalArrangement = Arrangement.spacedBy(u(10f)), verticalAlignment = Alignment.CenterVertically) {
+                    val btnSize = u(if (compactDock) 52f else 66f)
+                    Row(horizontalArrangement = Arrangement.spacedBy(u(if (compactDock) 8f else 10f)), verticalAlignment = Alignment.CenterVertically) {
+                        if (onShare != null) {
+                            CarShareButton(btnSize, onClick = onShare)
+                        }
                         if (onAddToPlaylist != null) {
                             AddToPlaylistButton(btnSize, open = playlistsOpen, onClick = onAddToPlaylist)
                         }
@@ -1223,8 +1304,11 @@ private fun DriverPanel(
                 if (!showDock) Spacer(Modifier.height(u(30f)))
             }
         }
-        val gauge: @Composable () -> Unit = {
-            GaugeCluster(u, compactDock, track, isPlaying, isLiked, ringMode, fraction, onPlayPause, onPrev, onNext, onLike, onDislike, Modifier.fillMaxWidth(), grow = controlsGrow)
+        val gauge: @Composable (Dp?) -> Unit = { roomDp ->
+            GaugeCluster(
+                u, compactDock, track, isPlaying, isLiked, ringMode, fraction, onPlayPause, onPrev, onNext, onLike, onDislike,
+                Modifier.fillMaxWidth(), grow = controlsGrow, availableHeight = roomDp
+            )
         }
         if (showUpper) GaugeFirst(head, gauge, tail, if (showDock) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxSize())
         if (!showDock) return@Column
@@ -1253,7 +1337,9 @@ private fun GaugeCluster(
     onDislike: () -> Unit,
     modifier: Modifier = Modifier,
     /** Bigger than the design by this, as far as the row's width allows. */
-    grow: Float = 1f
+    grow: Float = 1f,
+    /** Available height budget when measured inside [GaugeFirst] (preserves [GAUGE_LEAST] before global shrink). */
+    availableHeight: Dp? = null
 ) {
     // The gauge cluster. Standing (544 wide) all of it is smaller, so the five never touch:
     // 60 + 80 + 196 + 80 + 60 = 476, about 17 between neighbours; lying (652 wide) 19 between them
@@ -1270,12 +1356,13 @@ private fun GaugeCluster(
     val canReact = track?.isLocal != true
     BoxWithConstraints(modifier) {
         val wide = constraints.hasBoundedWidth
-        val tall = constraints.hasBoundedHeight
+        val tall = availableHeight != null || constraints.hasBoundedHeight
+        val heightBudget = availableHeight ?: if (constraints.hasBoundedHeight) maxHeight else Dp.Infinity
         // As big as the width and the height given allow, in one row of five or in two (the three over like and
         // dislike): a narrow window (a third or two fifths of a unit beside a navigator) gets the two, where back,
         // play and forward alone take the width — in one row the five came out at 9 mm (1.15 feedback)
-        val oneRow = minOf(grow, if (wide) maxWidth / u(five) else grow, if (tall) maxHeight / u(ringSize + 4f) else grow)
-        val twoRowsGrow = minOf(grow, if (wide) maxWidth / u(three) else grow, if (tall) maxHeight / u(ringSize + 4f + GAUGE_MIN_GAP + sideSize) else grow)
+        val oneRow = minOf(grow, if (wide) maxWidth / u(five) else grow, if (tall) heightBudget / u(ringSize + 4f) else grow)
+        val twoRowsGrow = minOf(grow, if (wide) maxWidth / u(three) else grow, if (tall) heightBudget / u(ringSize + 4f + GAUGE_MIN_GAP + sideSize) else grow)
         val twoRows = canReact && twoRowsGrow >= oneRow * GAUGE_TWO_ROWS_GAIN
         val g = (if (twoRows) twoRowsGrow else oneRow).coerceAtLeast(GAUGE_LEAST)
         val k = Scale(u.factor * g)
@@ -1362,7 +1449,7 @@ private fun GaugeCluster(
 @Composable
 private fun GaugeFirst(
     head: @Composable () -> Unit,
-    gauge: @Composable () -> Unit,
+    gauge: @Composable (Dp?) -> Unit,
     tail: @Composable () -> Unit,
     modifier: Modifier
 ) {
@@ -1373,14 +1460,14 @@ private fun GaugeFirst(
         val headH = headP.sumOf { it.height }
         val tailH = tailP.sumOf { it.height }
         val bounded = constraints.hasBoundedHeight
-        // The controls get the room the title and the timeline leave, and grow into it as far as they may
+        // Pass room to GaugeCluster so it observes GAUGE_LEAST, while measuring unconstrained so total > height triggers shrink
         val room = if (bounded) (constraints.maxHeight - headH - tailH).coerceAtLeast(0) else Constraints.Infinity
-        val gaugeP = subcompose(GaugeSlot.GAUGE, gauge).map { it.measure(loose.copy(maxHeight = room)) }
+        val roomDp = if (bounded) room.toDp() else null
+        val gaugeP = subcompose(GaugeSlot.GAUGE) { gauge(roomDp) }.map { it.measure(loose) }
         val gaugeH = gaugeP.sumOf { it.height }
         val total = headH + gaugeH + tailH
         val height = if (bounded) constraints.maxHeight else total
-        // Short of room even for the controls at their least: the whole made smaller together, as before
-        val shrink = if (bounded && total > height && total > 0) height.toFloat() / total else 1f
+        val shrink = if (bounded && total > height && total > 0) (height.toFloat() / total).coerceIn(0.35f, 1f) else 1f
         val spare = ((height - total * shrink) / 2f).coerceAtLeast(0f).toInt()
         layout(constraints.maxWidth, height) {
             var y = 0f
@@ -1390,7 +1477,7 @@ private fun GaugeFirst(
                     if (shrink < 1f) {
                         p.placeRelativeWithLayer(0, y.toInt()) {
                             scaleX = shrink; scaleY = shrink
-                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
                         }
                     } else {
                         p.placeRelative(0, y.toInt())
@@ -1471,7 +1558,8 @@ private fun CarStrip(
     onCycleRepeat: () -> Unit = {},
     shuffled: Boolean = false,
     onToggleShuffle: () -> Unit = {},
-    showRepeatAndShuffle: Boolean = false
+    showRepeatAndShuffle: Boolean = false,
+    onShare: (() -> Unit)? = null
 ) {
     val palette = HiFi.palette
     val underAlpha by androidx.compose.animation.core.animateFloatAsState(if (panelOpen) 0f else 1f, HiFiMotion.standard(), label = "car_strip_under")
@@ -1524,9 +1612,12 @@ private fun CarStrip(
                         color = palette.textPrimary,
                         modifier = Modifier.weight(1f).then(if (track != null) Modifier.toAlbum(track) else Modifier)
                     )
-                    if (onAddToPlaylist != null || showRepeatAndShuffle) {
+                    if (onShare != null || onAddToPlaylist != null || showRepeatAndShuffle) {
                         Spacer(Modifier.width(u(10f)))
                         Row(horizontalArrangement = Arrangement.spacedBy(u(8f)), verticalAlignment = Alignment.CenterVertically) {
+                            if (onShare != null) {
+                                CarShareButton(u(52f), onClick = onShare)
+                            }
                             if (onAddToPlaylist != null) {
                                 AddToPlaylistButton(u(52f), open = playlistsOpen, onClick = onAddToPlaylist)
                             }
@@ -1613,6 +1704,27 @@ private class StripShown {
 /** Whether the lying 2-column layout is on screen: held near the 1.15/1.08 aspect boundary. */
 private class LyingShown {
     var lying = false
+}
+
+@Composable
+private fun CarShareButton(size: Dp, onClick: () -> Unit) {
+    val palette = HiFi.palette
+    val description = stringResource(R.string.cd_share)
+    Box(
+        Modifier
+            .size(size)
+            .hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
+            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Share,
+            contentDescription = null,
+            tint = palette.textPrimary,
+            modifier = Modifier.size(size * 0.42f)
+        )
+    }
 }
 
 @Composable

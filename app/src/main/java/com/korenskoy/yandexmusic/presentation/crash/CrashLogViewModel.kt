@@ -1,8 +1,13 @@
 package com.korenskoy.yandexmusic.presentation.crash
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.util.Log
+import androidx.core.content.FileProvider
 import androidx.core.content.edit
+import java.io.File
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.korenskoy.yandexmusic.BuildConfig
@@ -57,18 +62,40 @@ class CrashLogViewModel @Inject constructor(
         viewModelScope.launch { _reports.value = withContext(Dispatchers.IO) { CrashLog.reports(context) } }
     }
 
-    /** The system share sheet with the reports as text: e-mail, a messenger — whatever the user chooses. */
+    /** The system share sheet with the reports as a file attachment + short summary (avoids Binder TransactionTooLarge). */
     fun send() {
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) { CrashLog.fullText(context) }
             if (text.isBlank()) return@launch
+            val summary = text.take(3_500)
+            val streamUri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val file = File(dir, "crash_report.txt")
+                    file.writeText(text)
+                    FileProvider.getUriForFile(context, "${context.packageName}.update_provider", file)
+                }.getOrNull()
+            }
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.crash_log_subject, BuildConfig.VERSION_NAME))
-                .putExtra(Intent.EXTRA_TEXT, text)
-            context.startActivity(
-                Intent.createChooser(send, context.getString(R.string.crash_log_send)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+                .putExtra(Intent.EXTRA_TEXT, summary)
+            if (streamUri != null) {
+                send.putExtra(Intent.EXTRA_STREAM, streamUri)
+                send.clipData = ClipData.newRawUri("Crash report", streamUri)
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching {
+                context.startActivity(
+                    Intent.createChooser(send, context.getString(R.string.crash_log_send)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { err ->
+                Log.w("CrashLogViewModel", "Share sheet failed, copying summary", err)
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Crash report", summary))
+                }
+            }
         }
     }
 

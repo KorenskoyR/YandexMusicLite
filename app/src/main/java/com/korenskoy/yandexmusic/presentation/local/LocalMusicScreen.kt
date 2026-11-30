@@ -537,7 +537,12 @@ private fun SortHeader(sort: LocalSort, onSort: (LocalSort) -> Unit) {
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(current, color = palette.textPrimary.copy(alpha = 0.86f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                androidx.compose.foundation.text.BasicText(
+                    text = current,
+                    style = androidx.compose.ui.text.TextStyle(color = palette.textPrimary.copy(alpha = 0.86f), fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp, stepSize = 0.5.sp)
+                )
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
             }
             val appDensity = LocalDensity.current
@@ -545,8 +550,8 @@ private fun SortHeader(sort: LocalSort, onSort: (LocalSort) -> Unit) {
                 expanded = open,
                 onDismissRequest = { open = false },
                 shape = RoundedCornerShape(18.dp),
-                containerColor = HiFiDialogDefaults.Container,
-                border = BorderStroke(1.dp, HiFiDialogDefaults.Rim)
+                containerColor = HiFiDialogDefaults.containerColor(),
+                border = BorderStroke(1.dp, HiFiDialogDefaults.rimColor())
             ) {
                 AppScale(appDensity) {
                     val colors = MenuDefaults.itemColors(textColor = palette.textPrimary)

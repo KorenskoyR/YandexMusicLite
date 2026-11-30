@@ -356,18 +356,34 @@ fun PlaylistScreen(
                 }
             }
 
-            if (editedOrder == null) Row(
+            if (editedOrder == null) androidx.compose.foundation.layout.BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp)
             ) {
                 val enabled = opened.tracks.isNotEmpty()
-                PlaylistAction(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, enabled = enabled,
-                    modifier = Modifier.weight(1f)) { onPlay(false) }
-                PlaylistAction(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, enabled = enabled,
-                    modifier = Modifier.weight(1f)) { onPlay(true) }
-                offlineButton()
+                if (maxWidth < 230.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PlaylistAction(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, enabled = enabled,
+                                modifier = Modifier.weight(1f)) { onPlay(false) }
+                            PlaylistAction(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, enabled = enabled,
+                                modifier = Modifier.weight(1f)) { onPlay(true) }
+                        }
+                        offlineButton()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        PlaylistAction(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, enabled = enabled,
+                            modifier = Modifier.weight(1f)) { onPlay(false) }
+                        PlaylistAction(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, enabled = enabled,
+                            modifier = Modifier.weight(1f)) { onPlay(true) }
+                        offlineButton()
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
         }

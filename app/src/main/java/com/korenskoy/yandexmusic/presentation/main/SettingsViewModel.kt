@@ -11,8 +11,13 @@ import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Log
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.Context
+import androidx.core.content.FileProvider
+import java.io.File
+import kotlinx.coroutines.withContext
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +28,7 @@ import com.korenskoy.yandexmusic.data.player.SystemEqualizer
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
 import com.korenskoy.yandexmusic.data.download.DownloadScheduler
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.player.PlaybackController
@@ -63,6 +69,7 @@ class SettingsViewModel @Inject constructor(
     private val journal: PlaybackJournal,
     private val libraryRepository: LibraryRepository,
     private val autoDownloadBaseline: AutoDownloadBaseline,
+    private val censorBypass: CensorBypassRepository,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -76,12 +83,28 @@ class SettingsViewModel @Inject constructor(
         val equalizer: SystemEqualizer.Target?,
         val ai: Boolean = false,
         val appEqualizer: AppEqualizer.State = AppEqualizer.State(),
-        val autoStart: Boolean = false
+        val autoStart: Boolean = false,
+        val pauseOnHuSleep: Boolean = true,
+        val censorEnabled: Boolean = true,
+        val censorTrackCount: Int = 0,
+        val censorRefreshing: Boolean = false
     )
 
     /** Whether an equalizer is on the device; asked again each time the sound settings open. */
     private val equalizerFound = MutableStateFlow<SystemEqualizer.Target?>(null)
-    private data class Look(val startPage: StartPage, val expand: Boolean, val swipe: Boolean, val left: Boolean, val clock: Boolean, val under: CarUnderCover = CarUnderCover.QUEUE, val mini: MiniOnWave = MiniOnWave.LANDSCAPE, val carLayout: CarLayout = CarLayout.AUTO)
+    private val censorRefreshing = MutableStateFlow(false)
+    private data class SafeInsets(val left: Int = 0, val right: Int = 0, val top: Int = 0, val bottom: Int = 0)
+    private data class Look(
+        val startPage: StartPage,
+        val expand: Boolean,
+        val swipe: Boolean,
+        val left: Boolean,
+        val clock: Boolean,
+        val under: CarUnderCover = CarUnderCover.QUEUE,
+        val mini: MiniOnWave = MiniOnWave.LANDSCAPE,
+        val carLayout: CarLayout = CarLayout.AUTO,
+        val safeInsets: SafeInsets = SafeInsets()
+    )
     private data class ThemePref(
         val mode: AppThemeMode = AppThemeMode.DARK,
         val scheduleType: ThemeScheduleType = ThemeScheduleType.CUSTOM,
@@ -106,22 +129,43 @@ class SettingsViewModel @Inject constructor(
         val reserveOnDrive: Boolean = false
     )
 
+    private val censorUi: Flow<Triple<Boolean, Int, Boolean>> = combine(
+        settings.censorBypassEnabled,
+        censorBypass.trackCount,
+        censorRefreshing,
+        ::Triple
+    )
+
     private val sound: Flow<Sound> = combine(
-        combine(soundMode.compatible, settings.crossfadeSeconds, settings.normalizeVolume, ::Triple),
-        combine(settings.startMusic, settings.bluetoothAutoplay, settings.skipExplicit, ::Triple),
-        equalizerFound,
-        combine(settings.skipAi, settings.autoStartWithDevice, ::Pair),
-        appEqualizer.state
-    ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStart), appEq ->
-        Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStart)
+        combine(
+            combine(soundMode.compatible, settings.crossfadeSeconds, settings.normalizeVolume, ::Triple),
+            combine(settings.startMusic, settings.bluetoothAutoplay, settings.skipExplicit, ::Triple),
+            equalizerFound,
+            combine(settings.skipAi, settings.autoStartWithDevice, settings.pauseOnHeadUnitSleep, ::Triple),
+            appEqualizer.state
+        ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStart, pauseSleep), appEq ->
+            Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStart, pauseSleep)
+        },
+        censorUi
+    ) { s, (censorEnabled, censorCount, refreshing) ->
+        s.copy(censorEnabled = censorEnabled, censorTrackCount = censorCount, censorRefreshing = refreshing)
     }
+
+    private val safeInsetsFlow: Flow<SafeInsets> = combine(
+        settings.safeInsetLeftDp,
+        settings.safeInsetRightDp,
+        settings.safeInsetTopDp,
+        settings.safeInsetBottomDp,
+        ::SafeInsets
+    )
 
     private val look: Flow<Look> = combine(
         combine(settings.startPage, settings.expandPlayerOnPlay, settings.swipeToCloseMiniPlayer, settings.steeringWheelOnLeft, settings.carClock, ::Look),
         settings.carUnderCover,
         settings.miniOnWave,
-        settings.carLayout
-    ) { look, under, mini, carLayout -> look.copy(under = under, mini = mini, carLayout = carLayout) }
+        settings.carLayout,
+        safeInsetsFlow
+    ) { look, under, mini, carLayout, safe -> look.copy(under = under, mini = mini, carLayout = carLayout, safeInsets = safe) }
 
     private val themePref: Flow<ThemePref> = combine(
         settings.themeMode,
@@ -186,7 +230,15 @@ class SettingsViewModel @Inject constructor(
             themeScheduleType = sc.theme.scheduleType,
             themeLightMinutes = sc.theme.lightMinutes,
             themeDarkMinutes = sc.theme.darkMinutes,
-            fullscreenMode = sc.theme.fullscreen
+            fullscreenMode = sc.theme.fullscreen,
+            pauseOnHeadUnitSleep = s.pauseOnHuSleep,
+            censorBypassEnabled = s.censorEnabled,
+            censorBypassTrackCount = s.censorTrackCount,
+            censorBypassRefreshing = s.censorRefreshing,
+            safeInsetLeftDp = l.safeInsets.left,
+            safeInsetRightDp = l.safeInsets.right,
+            safeInsetTopDp = l.safeInsets.top,
+            safeInsetBottomDp = l.safeInsets.bottom
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -229,22 +281,45 @@ class SettingsViewModel @Inject constructor(
 
     fun clearJournal() = journal.clear()
 
-    /** The journal as text, to a messenger or mail of the user's choice. */
+    /** The journal as a file attachment + short summary (avoids Binder TransactionTooLarge), to a messenger or mail. */
     fun shareJournal(text: String) {
-        // With the phone and its settings: battery saving and background limits explain many stops
-        val s = state.value
-        val eq = s.appEqualizer
-        val sound = listOf(
-            "Эквалайзер: " + if (eq.settings.enabled) "включён (" + (eq.preset?.name ?: "своя настройка") + ")" else "выключен",
-            "Кроссфейд: " + if (s.crossfadeSeconds == 0) "выкл" else "${s.crossfadeSeconds} с",
-            "Выравнивание громкости: " + if (s.normalizeVolume) "вкл" else "выкл",
-            "Качество: " + if (s.compatibleSound) "совместимое" else "максимальное"
-        )
-        val full = text + "\n\n" + runCatching { PlaybackEnvironment.describe(context, sound) }.getOrDefault("")
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, full.trimEnd())
-        runCatching {
-            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure { Log.w("SettingsViewModel", "Journal not shared", it) }
+        viewModelScope.launch {
+            val s = state.value
+            val eq = s.appEqualizer
+            val sound = listOf(
+                "Эквалайзер: " + if (eq.settings.enabled) "включён (" + (eq.preset?.name ?: "своя настройка") + ")" else "выключен",
+                "Кроссфейд: " + if (s.crossfadeSeconds == 0) "выкл" else "${s.crossfadeSeconds} с",
+                "Выравнивание громкости: " + if (s.normalizeVolume) "вкл" else "выкл",
+                "Качество: " + if (s.compatibleSound) "совместимое" else "максимальное"
+            )
+            val full = (text + "\n\n" + runCatching { PlaybackEnvironment.describe(context, sound) }.getOrDefault("")).trimEnd()
+            val summary = full.take(3_500)
+            val streamUri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val file = File(dir, "playback_journal.txt")
+                    file.writeText(full)
+                    FileProvider.getUriForFile(context, "${context.packageName}.update_provider", file)
+                }.getOrNull()
+            }
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, summary)
+            if (streamUri != null) {
+                send.putExtra(Intent.EXTRA_STREAM, streamUri)
+                send.clipData = ClipData.newRawUri("Playback journal", streamUri)
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { err ->
+                Log.w("SettingsViewModel", "Journal not shared", err)
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Playback journal", summary))
+                }
+            }
+        }
     }
 
     fun refreshEqualizer() {
@@ -331,4 +406,25 @@ class SettingsViewModel @Inject constructor(
     fun setThemeLightMinutes(minutes: Int) = save { setThemeLightMinutes(minutes) }
     fun setThemeDarkMinutes(minutes: Int) = save { setThemeDarkMinutes(minutes) }
     fun setFullscreenMode(enabled: Boolean) = save { setFullscreenMode(enabled) }
+    fun setPauseOnHeadUnitSleep(enabled: Boolean) = save { setPauseOnHeadUnitSleep(enabled) }
+    fun setCensorBypassEnabled(enabled: Boolean) = save { setCensorBypassEnabled(enabled) }
+
+    fun refreshCensorBypass() {
+        if (censorRefreshing.value) return
+        viewModelScope.launch {
+            censorRefreshing.value = true
+            try {
+                censorBypass.refreshNow()
+            } finally {
+                censorRefreshing.value = false
+            }
+        }
+    }
+
+    fun setSafeInsets(left: Int, right: Int, top: Int, bottom: Int) = save {
+        setSafeInsetLeftDp(left)
+        setSafeInsetRightDp(right)
+        setSafeInsetTopDp(top)
+        setSafeInsetBottomDp(bottom)
+    }
 }

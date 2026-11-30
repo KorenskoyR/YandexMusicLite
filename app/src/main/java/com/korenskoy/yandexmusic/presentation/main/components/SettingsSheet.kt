@@ -1,9 +1,16 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
 import android.app.TimePickerDialog
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Refresh
+import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
@@ -599,11 +606,31 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
         }
         SwitchRow(Icons.Rounded.Bluetooth, stringResource(R.string.settings_bluetooth), stringResource(R.string.settings_bluetooth_hint), state.bluetoothAutoplay, actions.onBluetoothAutoplayChange)
         SwitchRow(Icons.Rounded.RestartAlt, stringResource(R.string.settings_autostart), stringResource(R.string.settings_autostart_hint), state.autoStart, actions.onAutoStartChange)
+        SwitchRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.settings_pause_hu_sleep), stringResource(R.string.settings_pause_hu_sleep_desc), state.pauseOnHeadUnitSleep, actions.onPauseOnHeadUnitSleepChange)
     }
     if (state.autoStart) SettingsNote(stringResource(R.string.settings_autostart_note))
     SettingsGroup(stringResource(R.string.settings_g_content)) {
         SwitchRow(Icons.Rounded.Explicit, stringResource(R.string.settings_explicit), stringResource(R.string.settings_explicit_hint), state.skipExplicit, actions.onSkipExplicitChange)
         SwitchRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_skip_ai), stringResource(R.string.settings_skip_ai_hint), state.skipAi, actions.onSkipAiChange)
+        SwitchRow(Icons.Rounded.CheckCircle, stringResource(R.string.settings_original_versions), stringResource(R.string.settings_original_versions_desc), state.censorBypassEnabled, actions.onCensorBypassChange)
+        if (state.censorBypassEnabled) {
+            SettingsRow(
+                icon = Icons.Rounded.Refresh,
+                title = stringResource(R.string.settings_original_versions_refresh),
+                subtitle = when {
+                    state.censorBypassRefreshing -> "..."
+                    state.censorBypassTrackCount > 0 -> com.korenskoy.yandexmusic.utils.russianQuantityString(
+                        state.censorBypassTrackCount,
+                        R.string.tracks_count_one,
+                        R.string.tracks_count_few,
+                        R.string.tracks_count_many
+                    )
+                    else -> null
+                },
+                chevron = false,
+                onClick = if (state.censorBypassRefreshing) null else actions.onRefreshCensorBypass
+            )
+        }
     }
     SettingsNote(stringResource(R.string.settings_skip_ai_note))
     SettingsNote(stringResource(R.string.settings_wave_tuning_note))
@@ -612,8 +639,10 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
         SwitchRow(Icons.Rounded.Timeline, stringResource(R.string.settings_smooth), stringResource(R.string.settings_smooth_hint), state.smoothPlayback, actions.onSmoothPlaybackChange)
         RoadReserveRows(state.reserveMb, actions.onReserveChange, state.reserveUsedBytes, actions.onClearReserve)
         // Only where a card or a flash drive can take it (the downloads' drive, with a key to encrypt)
-        if (state.reserveMb > 0 && (state.storage.cardAvailable || state.reserveOnDrive)) {
-            ReservePlaceRow(state.reserveOnDrive, state.storage.cardIsUsb, state.storage.cardAvailable, actions.onReservePlaceChange)
+        val driveReserveEligible = state.storage.cardAvailable || state.storage.place == Place.USB || state.reserveOnDrive
+        val hasAnyDrive = state.storage.cardAvailable || state.storage.usbAvailable
+        if (state.reserveMb > 0 && driveReserveEligible) {
+            ReservePlaceRow(state.reserveOnDrive, state.storage.cardIsUsb || state.storage.place == Place.USB, hasAnyDrive, actions.onReservePlaceChange)
         }
         // Nothing to play from while the link is uneven: said where the choice is made
         if (state.smoothPlayback && state.reserveMb == 0) {
@@ -655,8 +684,8 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
                 onSelect = { actions.onDriveChosen(storage.drives[it].path) }
             )
         }
-        // No system folder window: the flash drive's path by hand
-        if (!storage.pickerAvailable && storage.moving == null) {
+        // Manual drive path entry is always accessible when no move is in progress (some OEM pickers hide USB drives)
+        if (storage.moving == null) {
             StoragePathRow(storage.pathCheck, noDrive = storage.drives.isEmpty() && !storage.onCard, onCheck = actions.onCheckPath)
         }
         SettingsRow(
@@ -763,6 +792,7 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
         )
         ThemeAppearanceRow(state, actions)
         UiScaleRow(state.uiScaleAuto, actions.onUiScaleAutoChange, state.uiScaleManual, actions.onUiScaleManualChange)
+        SafeZoneRow(state, actions)
         SegmentedRow(Icons.Rounded.Animation, stringResource(R.string.settings_animations)) {
             HiFiSegmented(
                 options = listOf(
@@ -777,6 +807,81 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
             Spacer(Modifier.heightIn(min = 10.dp))
             SettingsHint(stringResource(R.string.settings_animations_note))
         }
+    }
+}
+
+@Composable
+private fun SafeZoneRow(state: SettingsUiState, actions: SettingsActions) {
+    val palette = HiFi.palette
+    val left = state.safeInsetLeftDp
+    val right = state.safeInsetRightDp
+    val top = state.safeInsetTopDp
+    val bottom = state.safeInsetBottomDp
+    val isAuto = left == 0 && right == 0 && top == 0 && bottom == 0
+    val isLiAuto = left == 974 && right == 0 && top == 0 && bottom == 0
+
+    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconPlaque(Icons.Rounded.AspectRatio, size = 32.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.settings_safe_zone_title), color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.settings_safe_zone_desc), color = palette.textSecondary, fontSize = 13.sp, lineHeight = 17.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HiFiFilterPill(
+                text = stringResource(R.string.settings_safe_zone_auto),
+                selected = isAuto,
+                onClick = { actions.onSafeInsetsChange(0, 0, 0, 0) }
+            )
+            HiFiFilterPill(
+                text = stringResource(R.string.settings_safe_zone_liauto),
+                selected = isLiAuto,
+                onClick = { actions.onSafeInsetsChange(974, 0, 0, 0) }
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        SafeInsetStepper(stringResource(R.string.settings_safe_zone_left, left), left) { next ->
+            actions.onSafeInsetsChange(next, right, top, bottom)
+        }
+        SafeInsetStepper(stringResource(R.string.settings_safe_zone_right, right), right) { next ->
+            actions.onSafeInsetsChange(left, next, top, bottom)
+        }
+        SafeInsetStepper(stringResource(R.string.settings_safe_zone_top, top), top) { next ->
+            actions.onSafeInsetsChange(left, right, next, bottom)
+        }
+        SafeInsetStepper(stringResource(R.string.settings_safe_zone_bottom, bottom), bottom) { next ->
+            actions.onSafeInsetsChange(left, right, top, next)
+        }
+        if (!isAuto) {
+            Spacer(Modifier.height(6.dp))
+            GlassPillButton(
+                text = stringResource(R.string.settings_safe_zone_reset),
+                onClick = { actions.onSafeInsetsChange(0, 0, 0, 0) },
+                height = 40.dp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafeInsetStepper(label: String, value: Int, onChange: (Int) -> Unit) {
+    val palette = HiFi.palette
+    val step = 16
+    val max = SettingsRepository.MAX_SAFE_INSET_DP
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(label, color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        GlassPillButton("−$step", onClick = { onChange((value - step).coerceIn(0, max)) }, height = 40.dp, enabled = value > 0)
+        GlassPillButton("+$step", onClick = { onChange((value + step).coerceIn(0, max)) }, height = 40.dp, enabled = value < max)
     }
 }
 

@@ -9,6 +9,7 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
@@ -103,6 +104,12 @@ fun SyncDialogWindowSystemBars() {
     val darkTheme = HiFi.palette.isDark
     val fullscreen = LocalFullscreenMode.current
     val inMultiWindow = view.context.findActivity()?.isInMultiWindowMode == true
+
+    SideEffect {
+        if (!inMultiWindow || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+        }
+    }
 
     LaunchedEffect(dialogWindow, darkTheme, fullscreen, inMultiWindow) {
         if (!inMultiWindow || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

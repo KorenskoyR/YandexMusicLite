@@ -208,6 +208,7 @@ fun MainScreen(
     var showCrashLog by remember { mutableStateOf(false) }
     var startupPickerHandled by rememberSaveable { mutableStateOf(false) }
     var qualityDetails by remember { mutableStateOf<PlaybackController.QualityDetails?>(null) }
+    var shareTrack by remember { mutableStateOf<TrackDetailsDto?>(null) }
     var trackMenu by remember { mutableStateOf<TrackMenuRequest?>(null) }
     val trackMenuLauncher = remember {
         TrackMenuLauncher { track, playlist -> trackMenu = TrackMenuRequest(track, playlist, pickPlaylist = false) }
@@ -385,7 +386,8 @@ fun MainScreen(
                                 onOpenAccounts = { showAccountDialog = true },
                                 onOpenCrashLog = { showCrashLog = true },
                                 onAddAccount = onNavigateToAuth,
-                                playlistsVm = playlistsVm
+                                playlistsVm = playlistsVm,
+                                onShare = { shareTrack = it }
                             )
                         }
                         }
@@ -474,6 +476,7 @@ fun MainScreen(
                             onCollapse = { isPlayerExpanded = false },
                             onAddToPlaylist = { trackMenu = TrackMenuRequest(track, null, pickPlaylist = true) },
                             onQualityClick = { qualityDetails = viewModel.qualityDetails() },
+                            onShareClick = { shareTrack = track },
                             coverModifier = Modifier.sharedCover(sharedScope, this, enabled = !lite && !track.isRadio)
                         )
                     }
@@ -521,11 +524,13 @@ fun MainScreen(
 
                 if (showCrashLog) CrashLogHost(crashVm) { showCrashLog = false }
                 qualityDetails?.let { details -> QualityDetailsDialog(details) { qualityDetails = null } }
+                shareTrack?.let { target -> com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(target) { shareTrack = null } }
                 trackMenu?.let { request ->
                     TrackMenuHost(
                         request, viewModel, playlistsVm, catalogVm, likedTrackIds, snackbar,
                         onDismiss = { trackMenu = null },
-                        onLeavePlayer = { isPlayerExpanded = false }
+                        onLeavePlayer = { isPlayerExpanded = false },
+                        onShare = { shareTrack = it }
                     )
                 }
                 UpdateHost(updateVm)
@@ -566,6 +571,7 @@ private fun PlayerHost(
     onCollapse: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onQualityClick: () -> Unit,
+    onShareClick: () -> Unit,
     coverModifier: Modifier
 ) {
     val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
@@ -575,6 +581,7 @@ private fun PlayerHost(
     val steeringWheelOnLeft by viewModel.steeringWheelOnLeft.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val shuffled by viewModel.shuffled.collectAsStateWithLifecycle()
+    val isOriginalVersion by viewModel.isOriginalVersion.collectAsStateWithLifecycle()
     val showRepeatAndShuffle = com.korenskoy.yandexmusic.data.player.PlaybackQueue.supportsRepeatAndShuffle(now.source, track.isRadio)
     val stationId = track.idString.removePrefix("radio_")
     FullScreenPlayer(
@@ -616,6 +623,8 @@ private fun PlayerHost(
         shuffled = shuffled,
         onToggleShuffle = viewModel::toggleShuffle,
         showRepeatAndShuffle = showRepeatAndShuffle,
+        onShareClick = onShareClick,
+        isOriginalVersion = isOriginalVersion,
         coverModifier = coverModifier
     )
 }

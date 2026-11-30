@@ -18,6 +18,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiAlertDialog
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -154,7 +155,9 @@ fun FullScreenPlayer(
     onCycleRepeat: () -> Unit = {},
     shuffled: Boolean = false,
     onToggleShuffle: () -> Unit = {},
-    showRepeatAndShuffle: Boolean = false
+    showRepeatAndShuffle: Boolean = false,
+    onShareClick: (() -> Unit)? = null,
+    isOriginalVersion: Boolean = false
 ) {
     val palette = HiFi.palette
     var showQueue by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialQueueOpen) }
@@ -200,7 +203,8 @@ fun FullScreenPlayer(
             onQueue = { showQueue = true },
             onSleepTimer = onSleepTimer,
             onSleepAtEndOfTrack = onSleepAtEndOfTrack,
-            onCancelSleepTimer = onCancelSleepTimer
+            onCancelSleepTimer = onCancelSleepTimer,
+            onShare = onShareClick?.takeUnless { track.isRadio || track.isLocal }
         )
         SleepTimerCaption(state = sleepTimer)
     }
@@ -240,7 +244,30 @@ fun FullScreenPlayer(
             showRepeatAndShuffle = showRepeatAndShuffle
         )
         Spacer(Modifier.height(10.dp))
-        QualityChip(track.isRadio, onQualityClick)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            QualityChip(track.isRadio, onQualityClick)
+            if (isOriginalVersion && !track.isRadio && !track.isLocal) {
+                Box(
+                    Modifier
+                        .height(26.dp)
+                        .background(palette.pillFill, RoundedCornerShape(13.dp))
+                        .border(1.dp, palette.glassBorder, RoundedCornerShape(13.dp))
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.original_version_badge),
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
         if (track.isRadio) {
             HiFiLiveLine(height = 44f)

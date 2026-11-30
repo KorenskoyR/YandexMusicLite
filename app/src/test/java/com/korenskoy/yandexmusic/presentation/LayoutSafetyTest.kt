@@ -383,10 +383,10 @@ class LayoutSafetyTest {
             manifestFile.contains("application/vnd.android.package-archive"))
 
         val buildGradle = File("build.gradle.kts").readText()
-        assertTrue("build.gradle.kts must be versionCode 66",
-            buildGradle.contains("versionCode = 66"))
-        assertTrue("build.gradle.kts must be versionName 1.16.2",
-            buildGradle.contains("versionName = \"1.16.2\""))
+        assertTrue("build.gradle.kts must be versionCode 67",
+            buildGradle.contains("versionCode = 67"))
+        assertTrue("build.gradle.kts must be versionName 1.17.0",
+            buildGradle.contains("versionName = \"1.17.0\""))
     }
 
     @Test

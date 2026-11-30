@@ -9,7 +9,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import com.korenskoy.yandexmusic.presentation.hifi.HiFi
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogDefaults
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ fun DownloadProgressModal(
         label = "progressAnim"
     )
 
+    val palette = HiFi.palette
     AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -54,7 +58,8 @@ fun DownloadProgressModal(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xE61E1E22)) // Glassmorphic translucent background
+                .background(HiFiDialogDefaults.containerColor())
+                .border(1.dp, HiFiDialogDefaults.rimColor(), RoundedCornerShape(24.dp))
                 .padding(24.dp)
         ) {
             Column(
@@ -66,7 +71,7 @@ fun DownloadProgressModal(
                         if (waiting) R.string.download_progress_waiting_title
                         else R.string.download_progress_modal_zagruzka_kollektsii
                     ),
-                    color = Color.White,
+                    color = palette.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -75,8 +80,8 @@ fun DownloadProgressModal(
 
                 Text(
                     text = if (waiting) stringResource(R.string.download_progress_waiting_hint)
-                    else stringResource(R.string.download_progress_count, progressInfo?.current ?: 0, progressInfo?.total ?: 0),
-                    color = Color.White.copy(alpha = 0.7f),
+                    else stringResource(R.string.download_progress_count, progressInfo.current, progressInfo.total),
+                    color = palette.textSecondary,
                     fontSize = 14.sp,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
@@ -89,7 +94,7 @@ fun DownloadProgressModal(
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = progressInfo.currentTrackTitle,
-                        color = Color.White,
+                        color = palette.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -97,7 +102,7 @@ fun DownloadProgressModal(
                     )
                     Text(
                         text = progressInfo.currentArtistName,
-                        color = Color.White.copy(alpha = 0.5f),
+                        color = palette.textTertiary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
