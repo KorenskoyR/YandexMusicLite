@@ -129,14 +129,15 @@ fun ShareTrackDialog(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.Center
         ) {
+            val compactWidth = maxWidth < 340.dp
             val compactHeight = maxHeight < 460.dp
             val qrSize = if (compactHeight) 144.dp else 184.dp
             val coverUrl = track.coverUri.toCoverUrl(CoverSize.Small)
 
             Column(
                 Modifier
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .widthIn(min = 260.dp, max = 440.dp)
+                    .padding(horizontal = if (compactWidth) 10.dp else 16.dp, vertical = 14.dp)
+                    .widthIn(min = 240.dp, max = 440.dp)
                     .fillMaxWidth()
                     .clip(HiFiDialogDefaults.Shape)
                     .background(HiFiDialogDefaults.containerColor())
@@ -264,22 +265,42 @@ fun ShareTrackDialog(
 
                 Spacer(Modifier.height(if (compactHeight) 12.dp else 18.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    GlassPillButton(
-                        text = stringResource(if (copied) R.string.share_track_copied else R.string.share_track_copy),
-                        onClick = copyAction,
-                        modifier = Modifier.weight(1f),
-                        height = 44.dp
-                    )
-                    MetalPillButton(
-                        text = stringResource(R.string.share_track_send),
-                        onClick = sendAction,
-                        modifier = Modifier.weight(1f),
-                        height = 44.dp
-                    )
+                if (compactWidth) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassPillButton(
+                            text = stringResource(if (copied) R.string.share_track_copied else R.string.share_track_copy),
+                            onClick = copyAction,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 44.dp
+                        )
+                        MetalPillButton(
+                            text = stringResource(R.string.share_track_send),
+                            onClick = sendAction,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 44.dp
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassPillButton(
+                            text = stringResource(if (copied) R.string.share_track_copied else R.string.share_track_copy),
+                            onClick = copyAction,
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp
+                        )
+                        MetalPillButton(
+                            text = stringResource(R.string.share_track_send),
+                            onClick = sendAction,
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp
+                        )
+                    }
                 }
             }
         }
