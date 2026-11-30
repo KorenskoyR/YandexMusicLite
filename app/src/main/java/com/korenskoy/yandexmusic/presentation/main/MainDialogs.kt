@@ -42,7 +42,8 @@ internal fun TrackMenuHost(
     likedTrackIds: Set<String>,
     snackbar: SnackbarHostState,
     onDismiss: () -> Unit,
-    onLeavePlayer: () -> Unit
+    onLeavePlayer: () -> Unit,
+    onShare: ((TrackDetailsDto) -> Unit)? = null
 ) {
     val playlists by playlistsVm.playlists.collectAsStateWithLifecycle()
     val playNextDone = stringResource(R.string.track_menu_play_next_done)
@@ -68,6 +69,7 @@ internal fun TrackMenuHost(
         offline = offline.takeUnless { track.isRadio || track.isLocal },
         onDownload = { viewModel.downloadTrack(track) },
         onRemoveDownload = { viewModel.removeTrackFromDevice(track) },
+        onShare = onShare?.let { share -> { share(track) } },
         onOpenArtist = track.artists.firstNotNullOfOrNull { artist -> artist.idString?.let { id -> id to artist.name.orEmpty() } }
             ?.let { (id, name) ->
                 {
@@ -93,6 +95,8 @@ internal fun UpdateHost(updateVm: UpdateViewModel) {
     val status by updateVm.statusMessage.collectAsStateWithLifecycle()
     val mismatch by updateVm.isSignatureMismatch.collectAsStateWithLifecycle()
     val install by updateVm.installState.collectAsStateWithLifecycle()
+    val hasInstallPermission by updateVm.hasInstallPermission.collectAsStateWithLifecycle()
+    val permissionSettingsFailed by updateVm.permissionSettingsFailed.collectAsStateWithLifecycle()
     // Back from the system's "install?" window: the clock for a hung install starts
     LifecycleResumeEffect(Unit) {
         updateVm.onAppResumed()
@@ -103,7 +107,7 @@ internal fun UpdateHost(updateVm: UpdateViewModel) {
         updateInfo = update,
         downloadProgress = progress,
         statusMessage = status,
-        hasInstallPermission = updateVm.canRequestPackageInstalls,
+        hasInstallPermission = hasInstallPermission,
         isSignatureMismatch = mismatch,
         onRequestPermission = { updateVm.openInstallPermissionSettings() },
         onStartDownload = { updateVm.startDownload(update.apkDownloadUrl) },
@@ -114,7 +118,9 @@ internal fun UpdateHost(updateVm: UpdateViewModel) {
         installState = install,
         failedBefore = updateVm.failedBefore(update.versionName),
         onRetry = { updateVm.retryInstall() },
-        onSaveFile = { updateVm.saveDownloadedApk() }
+        onSaveFile = { updateVm.saveDownloadedApk() },
+        permissionSettingsFailed = permissionSettingsFailed,
+        onCopyLink = { updateVm.copyDownloadLink() }
     )
 }
 

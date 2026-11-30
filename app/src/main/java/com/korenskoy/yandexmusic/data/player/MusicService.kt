@@ -20,6 +20,9 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.SessionCommands
 import kotlinx.coroutines.CancellationException
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.domain.model.RepeatMode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import androidx.media3.session.SessionResult
@@ -161,8 +164,41 @@ class MusicService : MediaLibraryService() {
         setupMediaSession()
 
         // Track isPlaying via StateFlow to request/abandon system audio focus without dropping it during player swaps
+        // or short between-track gaps (600 ms debounce prevents nav/assistant apps from stealing focus on track change).
+        var focusAbandonJob: Job? = null
         serviceScope.launch {
-            playerRepository.isPlaying.collect { isPlaying -> focus.onWantsToPlay(isPlaying) }
+            playerRepository.isPlaying.collect { isPlaying ->
+                focusAbandonJob?.cancel()
+                if (isPlaying) {
+                    focus.onWantsToPlay(true)
+                } else {
+                    focusAbandonJob = serviceScope.launch {
+                        delay(600L)
+                        if (!playerRepository.isPlaying.value) focus.onWantsToPlay(false)
+                    }
+                }
+            }
+        }
+
+        // Legacy broadcasts expected by Chinese OEM head units (Lixiang, Changan, Geely, FYT) for launcher widgets/cluster.
+        var lastBroadcastTrackId: String? = null
+        serviceScope.launch {
+            combine(playbackController.currentTrack, playerRepository.isPlaying) { track, playing -> track to playing }
+                .distinctUntilChanged()
+                .collect { (track, playing) ->
+                    if (track != null) {
+                        val action = if (track.idString != lastBroadcastTrackId) {
+                            lastBroadcastTrackId = track.idString
+                            "com.android.music.metachanged"
+                        } else {
+                            "com.android.music.playstatechanged"
+                        }
+                        sendLegacyMediaBroadcast(action, track, playing)
+                        if (action == "com.android.music.metachanged") {
+                            sendLegacyMediaBroadcast("com.android.music.playstatechanged", track, playing)
+                        }
+                    }
+                }
         }
 
         // Equalizer apps hear about the session when the sound starts and after a real pause, never per track
@@ -437,10 +473,13 @@ class MusicService : MediaLibraryService() {
             override fun getAvailableCommands(): Player.Commands {
                 return super.getAvailableCommands().buildUpon()
                     .add(Player.COMMAND_PLAY_PAUSE)
+                    .add(Player.COMMAND_STOP)
                     .add(Player.COMMAND_SEEK_TO_NEXT)
                     .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                     .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                     .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .add(Player.COMMAND_SET_REPEAT_MODE)
+                    .add(Player.COMMAND_SET_SHUFFLE_MODE)
                     .build()
             }
 
@@ -456,6 +495,37 @@ class MusicService : MediaLibraryService() {
                 pendingStart = null
                 // From outside the app: the notification, the lock screen, a headset, a car; who it was is kept
                 playbackController.pause(StopCause.USER_DEVICE, mediaLibrarySession?.controllerForCurrentRequest?.packageName)
+            }
+            override fun stop() {
+                noteKey(R.string.journal_key_pause)
+                pendingStart = null
+                // Car head units (e.g. Voyah Free, Issue #46) send TransportControls.stop() when locking/leaving the car.
+                playbackController.pause(StopCause.USER_DEVICE, mediaLibrarySession?.controllerForCurrentRequest?.packageName)
+                focus.abandon()
+                playbackController.persistNow()
+            }
+            override fun getShuffleModeEnabled(): Boolean = playbackController.shuffled.value
+            override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
+                val track = playbackController.currentTrack.value
+                val supports = PlaybackQueue.supportsRepeatAndShuffle(playbackController.currentSource.value, track?.isRadio == true)
+                if (supports && shuffleModeEnabled != playbackController.shuffled.value) {
+                    playbackController.toggleShuffle()
+                }
+            }
+            override fun getRepeatMode(): Int = when (playbackController.repeatMode.value) {
+                RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+                RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            }
+            override fun setRepeatMode(repeatMode: Int) {
+                val track = playbackController.currentTrack.value
+                if (!PlaybackQueue.supportsRepeatAndShuffle(playbackController.currentSource.value, track?.isRadio == true)) return
+                val mode = when (repeatMode) {
+                    Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+                    Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+                    else -> RepeatMode.OFF
+                }
+                playbackController.setRepeatMode(mode)
             }
             override fun setPlayWhenReady(playWhenReady: Boolean) {
                 if (playWhenReady) {
@@ -496,6 +566,21 @@ class MusicService : MediaLibraryService() {
             override fun seekToPreviousMediaItem() {
                 seekToPrevious()
             }
+        }
+    }
+
+    private fun sendLegacyMediaBroadcast(action: String, track: TrackDetailsDto, playing: Boolean) {
+        runCatching {
+            val intent = Intent(action).apply {
+                putExtra("id", track.idString.toLongOrNull() ?: track.idString.hashCode().toLong())
+                putExtra("artist", track.artists.joinToString { it.name ?: "" }.ifBlank { "Unknown Artist" })
+                putExtra("album", track.albums.firstOrNull()?.title.orEmpty())
+                putExtra("track", track.title.orEmpty())
+                putExtra("duration", track.durationMs ?: 0L)
+                putExtra("position", playerRepository.progress.value)
+                putExtra("playing", playing)
+            }
+            sendBroadcast(intent)
         }
     }
 

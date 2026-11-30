@@ -41,6 +41,13 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import com.korenskoy.yandexmusic.presentation.hifi.LocalFullscreenMode
 import com.korenskoy.yandexmusic.presentation.hifi.applyWindowSystemBars
+import com.korenskoy.yandexmusic.utils.LocalAppWindowSize
+import com.korenskoy.yandexmusic.utils.LocalExtraSafeInsets
+import com.korenskoy.yandexmusic.utils.LocalInterfaceScale
+import com.korenskoy.yandexmusic.utils.clampExtraSafeInsetsPx
+import com.korenskoy.yandexmusic.utils.extraSafeInsetsPadding
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -128,11 +135,25 @@ class MainActivity : ComponentActivity() {
     private var latestDarkTheme: Boolean = true
     private var latestFullscreenMode: Boolean = false
     private var appliedEdgeToEdgeDark: Boolean? = null
+    private var appliedSystemUiKey: Triple<Boolean, Boolean, Boolean>? = null
 
-    private fun applySystemUi(darkTheme: Boolean, fullscreen: Boolean) {
+    private var configTick by mutableIntStateOf(0)
+    private var lastMetricsSignature: String = ""
+
+    private fun refreshMetricsIfChanged() {
+        val m = resources.displayMetrics
+        val signature = "${m.widthPixels}x${m.heightPixels}@${m.densityDpi}/${m.xdpi.toInt()}x${m.ydpi.toInt()}"
+        if (lastMetricsSignature != signature) {
+            lastMetricsSignature = signature
+            configTick++
+        }
+    }
+
+    private fun applySystemUi(darkTheme: Boolean, fullscreen: Boolean, force: Boolean = false) {
         latestDarkTheme = darkTheme
         latestFullscreenMode = fullscreen
         val inMultiWindow = isInMultiWindowMode
+        val key = Triple(darkTheme, fullscreen, inMultiWindow)
         if (appliedEdgeToEdgeDark != darkTheme && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || !inMultiWindow)) {
             appliedEdgeToEdgeDark = darkTheme
             enableEdgeToEdge(
@@ -140,9 +161,11 @@ class MainActivity : ComponentActivity() {
                 navigationBarStyle = if (darkTheme) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.argb(0x28, 0, 0, 0))
             )
         }
+        if (!force && appliedSystemUiKey == key) return
+        appliedSystemUiKey = key
         applyWindowSystemBars(window, darkTheme, fullscreen, inMultiWindow)
         window.decorView.post {
-            if (!isDestroyed) {
+            if (!isDestroyed && appliedSystemUiKey == Triple(latestDarkTheme, latestFullscreenMode, isInMultiWindowMode)) {
                 applyWindowSystemBars(window, latestDarkTheme, latestFullscreenMode, isInMultiWindowMode)
             }
         }
@@ -152,9 +175,10 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             if (appliedLegacyMultiWindow != inMultiWindow) {
                 appliedLegacyMultiWindow = inMultiWindow
+                appliedSystemUiKey = null
                 WindowCompat.setDecorFitsSystemWindows(window, inMultiWindow)
                 if (!inMultiWindow) {
-                    applySystemUi(latestDarkTheme, latestFullscreenMode)
+                    applySystemUi(latestDarkTheme, latestFullscreenMode, force = true)
                 }
             }
             val decor = window.decorView
@@ -164,6 +188,7 @@ class MainActivity : ComponentActivity() {
         }
         if (lastInsetsState != inMultiWindow) {
             lastInsetsState = inMultiWindow
+            appliedSystemUiKey = null
             ViewCompat.requestApplyInsets(window.decorView)
         }
     }
@@ -177,6 +202,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        refreshMetricsIfChanged()
         AppIntegrity.probeUi(applicationContext)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -221,6 +247,10 @@ class MainActivity : ComponentActivity() {
         val lightMinutes by settingsRepository.themeLightMinutes.collectAsStateWithLifecycle(initialValue = ThemePolicy.DEFAULT_LIGHT_MINUTES)
         val darkMinutes by settingsRepository.themeDarkMinutes.collectAsStateWithLifecycle(initialValue = ThemePolicy.DEFAULT_DARK_MINUTES)
         val fullscreenMode by settingsRepository.fullscreenMode.collectAsStateWithLifecycle(initialValue = false)
+        val safeLeftDp by settingsRepository.safeInsetLeftDp.collectAsStateWithLifecycle(initialValue = 0)
+        val safeRightDp by settingsRepository.safeInsetRightDp.collectAsStateWithLifecycle(initialValue = 0)
+        val safeTopDp by settingsRepository.safeInsetTopDp.collectAsStateWithLifecycle(initialValue = 0)
+        val safeBottomDp by settingsRepository.safeInsetBottomDp.collectAsStateWithLifecycle(initialValue = 0)
         val tampered by AppIntegrity.tampered.collectAsStateWithLifecycle()
 
         var nowMinutes by remember { mutableIntStateOf(currentMinuteOfDay()) }
@@ -261,16 +291,39 @@ class MainActivity : ComponentActivity() {
 
         val resources = LocalResources.current
         val baseDensity = LocalDensity.current
+        val rawDrawn = LocalAppWindowSize.current
+        val extraSafeInsets = remember(rawDrawn, baseDensity.density, safeLeftDp, safeRightDp, safeTopDp, safeBottomDp) {
+            val minUsable = (240f * baseDensity.density).toInt()
+            clampExtraSafeInsetsPx(
+                windowWidthPx = rawDrawn.width,
+                windowHeightPx = rawDrawn.height,
+                leftPx = (safeLeftDp * baseDensity.density).roundToInt(),
+                topPx = (safeTopDp * baseDensity.density).roundToInt(),
+                rightPx = (safeRightDp * baseDensity.density).roundToInt(),
+                bottomPx = (safeBottomDp * baseDensity.density).roundToInt(),
+                minUsablePx = minUsable
+            )
+        }
+        val usableDrawn = remember(rawDrawn, extraSafeInsets) {
+            if (rawDrawn.width <= 0 || rawDrawn.height <= 0 || extraSafeInsets.isZero) rawDrawn
+            else IntSize(
+                (rawDrawn.width - extraSafeInsets.left - extraSafeInsets.right).coerceAtLeast(1),
+                (rawDrawn.height - extraSafeInsets.top - extraSafeInsets.bottom).coerceAtLeast(1)
+            )
+        }
         // The window, not the screen: half of it beside a navigator or a launcher's strip holds less. Resized
         // in place (the activity is not recreated for a new size), so read again on every change
-        val window = com.korenskoy.yandexmusic.utils.currentWindowSizePx()
+        val window = if (usableDrawn.width > 0 && usableDrawn.height > 0) usableDrawn else com.korenskoy.yandexmusic.utils.currentWindowSizePx()
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-        val uiScale = remember(uiScaleAuto, uiScaleManual, resources, configuration, window) {
+        val uiScale = remember(uiScaleAuto, uiScaleManual, resources, configuration, window, baseDensity.density, configTick) {
             val info = DisplayScale.analyze(resources.displayMetrics, window.width, window.height)
             DisplayScale.effectiveScale(uiScaleAuto, uiScaleManual, info)
         }
         CompositionLocalProvider(
             LocalDensity provides Density(density = baseDensity.density * uiScale, fontScale = baseDensity.fontScale),
+            LocalInterfaceScale provides uiScale,
+            LocalExtraSafeInsets provides extraSafeInsets,
+            LocalAppWindowSize provides usableDrawn,
             LocalFullscreenMode provides fullscreenMode
         ) {
             YandexMusicTheme(darkTheme = darkTheme) {
@@ -278,7 +331,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = HiFi.palette.ground
                 ) {
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().extraSafeInsetsPadding()) {
                         // Skip the splash when the app is re-entered with a session already on screen
                         AppNavigation(skipSplash = restored, openPlayerSignal = openPlayerSignal, voiceSignal = voiceSignal, launch = launch, waveSignal = waveSignal, tabSignal = tabSignal)
                         if (tampered) {
@@ -293,14 +346,18 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applySystemUi(latestDarkTheme, latestFullscreenMode)
+            refreshMetricsIfChanged()
+            val needsRehide = Build.VERSION.SDK_INT < Build.VERSION_CODES.R && latestFullscreenMode && !isInMultiWindowMode
+            applySystemUi(latestDarkTheme, latestFullscreenMode, force = needsRehide)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        refreshMetricsIfChanged()
         AppIntegrity.probeUi(applicationContext)
-        applySystemUi(latestDarkTheme, latestFullscreenMode)
+        val needsRehide = Build.VERSION.SDK_INT < Build.VERSION_CODES.R && latestFullscreenMode && !isInMultiWindowMode
+        applySystemUi(latestDarkTheme, latestFullscreenMode, force = needsRehide)
     }
 
     private val wheelVoiceTimeout = android.os.Handler(android.os.Looper.getMainLooper())
@@ -348,6 +405,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshMetricsIfChanged()
         applyWindowInsetsMode(isInMultiWindowMode)
     }
 

@@ -1,12 +1,88 @@
 package com.korenskoy.yandexmusic.utils
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
+
+/** Extra physical-pixel insets configured by the user to avoid OEM car side panels (e.g., Li Auto QUICK_BAR). */
+data class ExtraSafeInsetsPx(
+    val left: Int = 0,
+    val top: Int = 0,
+    val right: Int = 0,
+    val bottom: Int = 0
+) {
+    val isZero: Boolean get() = left == 0 && top == 0 && right == 0 && bottom == 0
+}
+
+val LocalExtraSafeInsets = compositionLocalOf { ExtraSafeInsetsPx() }
+val LocalInterfaceScale = compositionLocalOf { 1f }
+
+/**
+ * Clamps manual safe-zone insets so extreme values cannot crush the usable UI area on smaller screens.
+ * Pure; unit-tested.
+ */
+internal fun clampExtraSafeInsetsPx(
+    windowWidthPx: Int,
+    windowHeightPx: Int,
+    leftPx: Int,
+    topPx: Int,
+    rightPx: Int,
+    bottomPx: Int,
+    minUsablePx: Int
+): ExtraSafeInsetsPx {
+    var l = leftPx.coerceAtLeast(0)
+    var r = rightPx.coerceAtLeast(0)
+    var t = topPx.coerceAtLeast(0)
+    var b = bottomPx.coerceAtLeast(0)
+    if (windowWidthPx > 0) {
+        val sideCap = (windowWidthPx * 0.65f).roundToInt()
+        l = l.coerceAtMost(sideCap)
+        r = r.coerceAtMost(sideCap)
+        val maxHoriz = (windowWidthPx - minUsablePx).coerceAtLeast(0)
+        val sumH = l + r
+        if (sumH > maxHoriz && sumH > 0) {
+            val factor = maxHoriz.toFloat() / sumH
+            l = (l * factor).toInt()
+            r = (r * factor).toInt()
+        }
+    }
+    if (windowHeightPx > 0) {
+        val vertCap = (windowHeightPx * 0.50f).roundToInt()
+        t = t.coerceAtMost(vertCap)
+        b = b.coerceAtMost(vertCap)
+        val maxVert = (windowHeightPx - minUsablePx).coerceAtLeast(0)
+        val sumV = t + b
+        if (sumV > maxVert && sumV > 0) {
+            val factor = maxVert.toFloat() / sumV
+            t = (t * factor).toInt()
+            b = (b * factor).toInt()
+        }
+    }
+    return ExtraSafeInsetsPx(left = l, top = t, right = r, bottom = b)
+}
+
+/** Applies user-defined physical-edge safe-zone padding using [LocalExtraSafeInsets]. */
+@Composable
+fun Modifier.extraSafeInsetsPadding(): Modifier {
+    val extra = LocalExtraSafeInsets.current
+    if (extra.isZero) return this
+    val density = LocalDensity.current
+    return with(density) {
+        absolutePadding(
+            left = extra.left.toDp(),
+            top = extra.top.toDp(),
+            right = extra.right.toDp(),
+            bottom = extra.bottom.toDp()
+        )
+    }
+}
 
 /** Size of the app window in dp (multi-window and foldable aware, unlike Configuration.screenWidthDp). */
 data class WindowSizeDp(val widthDp: Int, val heightDp: Int)

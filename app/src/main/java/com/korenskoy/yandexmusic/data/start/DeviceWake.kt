@@ -16,8 +16,17 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import com.korenskoy.yandexmusic.data.player.PlaybackController
+import com.korenskoy.yandexmusic.data.player.StopCause
+import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
@@ -28,19 +37,43 @@ import javax.inject.Singleton
  * sleep is the waking too.
  */
 @Singleton
-class DeviceWake @Inject constructor(@param:ApplicationContext private val context: Context) {
+class DeviceWake @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val playbackController: Provider<PlaybackController>,
+    private val settings: SettingsRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
     private var screenOffAt = 0L
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> screenOffAt = SystemClock.elapsedRealtime()
+            when (val action = intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOffAt = SystemClock.elapsedRealtime()
+                    if (!batteryPresent(context)) {
+                        scope.launch {
+                            if (settings.pauseOnHeadUnitSleep.first()) {
+                                val controller = playbackController.get()
+                                if (controller.isPlaying.value || controller.isStarting.value) {
+                                    controller.pause(StopCause.USER_DEVICE, "SCREEN_OFF")
+                                }
+                            }
+                        }
+                    }
+                }
                 Intent.ACTION_SCREEN_ON -> {
                     val slept = screenOffAt > 0 && SystemClock.elapsedRealtime() - screenOffAt >= WakeRules.LONG_SLEEP_MS
                     if (slept && !batteryPresent(context)) DeviceStartReceiver.onStart(context, "SCREEN_ON")
                 }
-                else -> DeviceStartReceiver.onStart(context, intent.action.orEmpty())
+                else -> if (WakeRules.isSleep(action)) {
+                    val controller = playbackController.get()
+                    if (controller.isPlaying.value || controller.isStarting.value) {
+                        controller.pause(StopCause.USER_DEVICE, action)
+                    }
+                } else {
+                    DeviceStartReceiver.onStart(context, action.orEmpty())
+                }
             }
         }
     }
@@ -51,8 +84,12 @@ class DeviceWake @Inject constructor(@param:ApplicationContext private val conte
         val system = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SHUTDOWN)
         }
-        val vendors = IntentFilter().apply { WakeRules.VENDOR_WAKES.forEach(::addAction) }
+        val vendors = IntentFilter().apply {
+            WakeRules.VENDOR_WAKES.forEach(::addAction)
+            WakeRules.VENDOR_SLEEPS.filter { it != Intent.ACTION_SHUTDOWN }.forEach(::addAction)
+        }
         runCatching {
             ContextCompat.registerReceiver(context, receiver, system, ContextCompat.RECEIVER_NOT_EXPORTED)
             // Sent by the units' own system apps: from outside the app
@@ -87,6 +124,15 @@ object WakeRules {
         "com.carboy.action.ACC_ON"
     )
 
+    /** Ignition off / head-unit sleep or shutdown: pause playback immediately (Issue #46 Voyah/FYT/GLSX). */
+    val VENDOR_SLEEPS = setOf(
+        "com.fyt.boot.ACCOFF",
+        "com.glsx.boot.ACCOFF",
+        "com.cayboy.action.ACC_OFF",
+        "com.carboy.action.ACC_OFF",
+        Intent.ACTION_SHUTDOWN
+    )
+
     /** The screen dark at least this long before it came on: a sleep of the unit, not a glance. */
     const val LONG_SLEEP_MS = 2 * 60_000L
 
@@ -94,6 +140,8 @@ object WakeRules {
     const val ONCE_PER_MS = 60_000L
 
     fun isStart(action: String?): Boolean = action != null && (action in STARTS || action in VENDOR_WAKES || action == "SCREEN_ON")
+
+    fun isSleep(action: String?): Boolean = action != null && action in VENDOR_SLEEPS
 
     /** Whether a start at [now] opens the app, the last having opened it at [lastAt]. */
     fun opens(now: Long, lastAt: Long): Boolean = lastAt == 0L || now - lastAt >= ONCE_PER_MS

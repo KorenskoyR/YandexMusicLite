@@ -867,6 +867,7 @@
     <string name="equalizer_presets">Готовые и свои настройки</string>
     <string name="equalizer_save_mine">Сохранить мою</string>
     <string name="equalizer_edit_preset">Переименовать или удалить</string>
+    <string name="equalizer_custom_hint">Удерживайте свой пресет, чтобы переименовать или удалить</string>
     <string name="equalizer_own_curve">Своя настройка — можно сохранить под своим именем</string>
     <string name="equalizer_own_curve_short">своя настройка</string>
     <string name="equalizer_quick">Басы и верха</string>
@@ -960,4 +961,29 @@
     <string name="tamper_qr_hint">Наведите камеру телефона, чтобы открыть оригинал</string>
     <string name="tamper_no_browser">Не удалось открыть браузер — отсканируйте QR или скопируйте ссылку</string>
     <string name="tamper_copied">Ссылка скопирована</string>
+    <string name="original_version_badge">Оригинал</string>
+    <string name="settings_original_versions">Оригинальные версии треков</string>
+    <string name="settings_original_versions_desc">Подменять цензурированные треки и тексты на оригиналы · база обновляется автоматически</string>
+    <string name="settings_original_versions_refresh">Обновить базу оригиналов</string>
+    <string name="settings_pause_hu_sleep">Пауза при выключении экрана ГУ</string>
+    <string name="settings_pause_hu_sleep_desc">Останавливать музыку при выключении зажигания или экрана магнитолы</string>
+    <string name="settings_safe_zone_title">Безопасная зона экрана</string>
+    <string name="settings_safe_zone_desc">Дополнительные отступы от боковых панелей автомобиля (например, Li Auto)</string>
+    <string name="settings_safe_zone_auto">Авто (0 dp)</string>
+    <string name="settings_safe_zone_liauto">Li Auto (974 dp слева)</string>
+    <string name="settings_safe_zone_left">Отступ слева: %1$d dp</string>
+    <string name="settings_safe_zone_right">Отступ справа: %1$d dp</string>
+    <string name="settings_safe_zone_top">Отступ сверху: %1$d dp</string>
+    <string name="settings_safe_zone_bottom">Отступ снизу: %1$d dp</string>
+    <string name="settings_safe_zone_reset">Сбросить отступы</string>
+    <string name="share_track_title">Поделиться треком</string>
+    <string name="share_track_qr_hint">Наведите камеру телефона, чтобы открыть трек</string>
+    <string name="share_track_copy">Копировать ссылку</string>
+    <string name="share_track_copied">Ссылка на трек скопирована</string>
+    <string name="share_track_send">Поделиться…</string>
+    <string name="cd_share">Поделиться</string>
+    <string name="update_copy_link">Скопировать ссылку</string>
+    <string name="update_link_copied">Ссылка на обновление скопирована</string>
+    <string name="update_share_apk">Открыть / поделиться APK</string>
+    <string name="update_err_settings_unavailable">Настройки установки на этом устройстве недоступны — сохраните APK в «Загрузки» или откройте через проводник</string>
 </resources>

@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -86,7 +87,12 @@ class BluetoothAutoplay @Inject constructor(
                 return@launch
             }
             playback.awaitRestoredSession()
-            playback.play()
+            val startMode = settings.startMusic.first()
+            if (startMode == StartMusic.WAVE && playback.currentSource.value != PlaylistSource.VIBE) {
+                playback.playMyVibe()
+            } else {
+                playback.play()
+            }
         }
     }
 

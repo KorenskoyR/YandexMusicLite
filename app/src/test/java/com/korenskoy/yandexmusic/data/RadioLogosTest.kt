@@ -59,10 +59,10 @@ class RadioLogosTest {
     @Test
     fun includesAllElevenNewStationsForRelease1162() {
         val ids = Regex("""RadioStation\("([^"]+)"""").findAll(repository).map { it.groupValues[1] }.toList()
-        assertTrue("expected >= 47 stations, got ${ids.size}", ids.size >= 47)
+        assertTrue("expected >= 48 stations, got ${ids.size}", ids.size >= 48)
         val expectedNew = listOf(
             "record_mf", "rus_wave", "mayak", "shokolad", "marusya_fm",
-            "dlya_dvoih", "sputnik", "record_rock", "rus_rock", "miliceiskaya", "rodnyh_dorog", "pilot_fm"
+            "dlya_dvoih", "sputnik", "record_rock", "rus_rock", "miliceiskaya", "rodnyh_dorog", "pilot_fm", "nashe_20"
         )
         for (id in expectedNew) {
             assertTrue("missing new station id=$id", id in ids)

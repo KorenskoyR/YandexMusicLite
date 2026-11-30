@@ -228,6 +228,7 @@ class MainViewModel @Inject constructor(
     val currentSource: StateFlow<PlaylistSource> = playbackController.currentSource
     val currentPlaylist: StateFlow<List<TrackDetailsDto>> = playbackController.currentPlaylist
     val currentTrack: StateFlow<TrackDetailsDto?> = playbackController.currentTrack
+    val isOriginalVersion: StateFlow<Boolean> = playbackController.isOriginalVersion
 
     /** The playing track on the device: the player's download button. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -555,7 +556,7 @@ class MainViewModel @Inject constructor(
     val aiMarks: StateFlow<Map<String, String>> = ai.marks
 
     /** The words of tracks for the player and the car. */
-    val lyricsUi = LyricsUi(known = lyrics::known, load = lyrics::of)
+    val lyricsUi = LyricsUi(known = lyrics::known, load = lyrics::of, hasOverride = lyrics::hasOverride)
     val skipAi: StateFlow<Boolean> = settingsRepository.skipAi
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     fun wantAiMark(trackId: String) = ai.want(trackId)

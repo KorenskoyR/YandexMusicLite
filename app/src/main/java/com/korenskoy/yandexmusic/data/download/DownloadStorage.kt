@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.first
 import android.net.Uri
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager.Place
+import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,8 @@ class DownloadStorage @Inject constructor(
     private val card: CardStorage,
     private val usb: UsbStorage,
     private val downloads: TrackDownloadManager,
-    private val settings: SettingsRepository
+    private val settings: SettingsRepository,
+    private val roadReserve: RoadReserve
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(StorageStatus())
@@ -124,7 +126,9 @@ class DownloadStorage @Inject constructor(
                     usbPickerStart = usb.pickerStart()
                 )
             }
+            usb.invalidateCache()
             downloads.refresh()
+            roadReserve.refreshPlace()
         }
     }
 
@@ -151,8 +155,8 @@ class DownloadStorage @Inject constructor(
         choose(place)
         _state.update { it.copy(onCard = place == Place.CARD, onUsb = place == Place.USB, moving = 0 to 0) }
         val done = downloads.moveAll(place) { moved, total -> _state.update { it.copy(moving = moved to total) } }
-        // Could not finish (the card or the drive was taken out): new downloads stay in the phone's memory
-        if (!done && place != Place.INTERNAL) choose(Place.INTERNAL)
+        // Preserve USB choice when flash drive temporarily disconnects instead of silently resetting to internal storage.
+        if (!done && place == Place.CARD) choose(Place.INTERNAL)
         _state.update { it.copy(moving = null) }
         refresh()
     }

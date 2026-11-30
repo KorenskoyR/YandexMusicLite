@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.network
 
 import java.io.IOException
 import android.net.Uri
+import android.os.StatFs
 import android.util.Log
 import com.korenskoy.yandexmusic.data.download.UsbStorage
 import java.io.InputStream
@@ -81,7 +82,22 @@ class TrackDownloadManager @Inject constructor(
     init {
         // Remove leftover temp files from a download the previous process did not finish.
         tracksDir.listFiles()?.filter { it.extension == "tmp" }?.forEach { it.delete() }
+        cardDir()?.listFiles()?.filter { it.extension == "tmp" }?.forEach { it.delete() }
         updateCacheStats()
+    }
+
+    fun isExternalDestination(): Boolean = downloadsToUsb() || downloadsToCard()
+
+    /** Available bytes on the currently active download destination (USB, SD card, or internal storage). */
+    @Suppress("UsableSpace")
+    fun targetFreeBytes(): Long? = when {
+        downloadsToUsb() -> usb?.freeBytes()
+        downloadsToCard() -> card?.freeBytes()
+        else -> {
+            val target = tracksDir.apply { mkdirs() }
+            val stat = runCatching { StatFs(target.path).availableBytes }.getOrDefault(0L)
+            maxOf(stat, target.usableSpace).takeIf { it > 0L }
+        }
     }
 
     /** Re-reads both places, for instance after the card was put in or taken out. */

@@ -22,9 +22,11 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,9 +71,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
@@ -251,7 +257,7 @@ fun MetalPillButton(
     val shadowCol = if (p.isDark) Color.Black else Color(0xFF11141C).copy(alpha = 0.25f)
     Box(
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .shadow(if (p.isDark) 14.dp else 8.dp, CircleShape, ambientColor = shadowCol, spotColor = shadowCol)
             .clip(CircleShape)
@@ -282,7 +288,7 @@ fun GlassPillButton(
 ) {
     Box(
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .hifiGlass(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
@@ -301,17 +307,26 @@ private fun PillLabel(text: String, icon: ImageVector?) {
     val contentCol = HiFi.palette.onMetal
     BoxWithConstraints(contentAlignment = Alignment.Center) {
         val boxWidth = maxWidth
-        val sidePad = if (boxWidth < 130.dp) 10.dp else 14.dp
-        Row(Modifier.padding(horizontal = sidePad), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        val sidePad = when {
+            boxWidth < 85.dp -> 6.dp
+            boxWidth < 130.dp -> 10.dp
+            else -> 14.dp
+        }
+        val allowWrap = boxWidth < 140.dp && text.contains(' ')
+        Row(
+            Modifier.padding(horizontal = sidePad, vertical = if (allowWrap) 4.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
             if (icon != null && boxWidth >= 148.dp) {
                 Icon(icon, contentDescription = null, tint = contentCol, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
             }
             BasicText(
                 text,
-                style = TextStyle(color = contentCol, fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                maxLines = 1,
-                autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 16.sp, stepSize = 0.5.sp)
+                style = TextStyle(color = contentCol, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
+                maxLines = if (allowWrap) 2 else 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 16.sp, stepSize = 0.5.sp)
             )
         }
     }
@@ -319,10 +334,33 @@ private fun PillLabel(text: String, icon: ImageVector?) {
 
 /** Filter/genre pill: anodized when selected, glass otherwise. */
 @Composable
-fun HiFiFilterPill(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+fun HiFiFilterPill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null
+) {
     val p = HiFi.palette
     val shape = RoundedCornerShape(18.dp)
     val txtCol = if (selected) p.textPrimary else p.textPrimary.copy(alpha = 0.86f)
+    val touchModifier = if (onLongClick != null) {
+        @OptIn(ExperimentalFoundationApi::class)
+        Modifier
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = onLongClickLabel
+            )
+            .semantics {
+                this.selected = selected
+                this.role = Role.Tab
+            }
+    } else {
+        Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+    }
     Row(
         modifier = modifier
             .height(36.dp)
@@ -330,7 +368,7 @@ fun HiFiFilterPill(text: String, selected: Boolean, onClick: () -> Unit, modifie
                 if (selected) Modifier.hifiAnodized(shape)
                 else Modifier.hifiGlass(shape, fill = p.pillFill, border = p.glassBorder)
             )
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .then(touchModifier)
             .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -410,10 +448,10 @@ fun HiFiSegmented(options: List<String>, selectedIndex: Int, onSelect: (Int) -> 
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(22.dp))
                         .selectable(selected = selected, role = Role.RadioButton) { onSelect(index) }
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = if (segment < 75.dp) 2.dp else 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    // A long word on a narrow screen shrinks a little rather than being cut
+                    // A long word on a narrow screen shrinks instead of being cut
                     BasicText(
                         label,
                         style = TextStyle(
@@ -422,7 +460,7 @@ fun HiFiSegmented(options: List<String>, selectedIndex: Int, onSelect: (Int) -> 
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                         ),
                         maxLines = 1,
-                        autoSize = TextAutoSize.StepBased(minFontSize = fontSize * 0.75f, maxFontSize = fontSize, stepSize = 0.5.sp)
+                        autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = fontSize, stepSize = 0.5.sp)
                     )
                 }
             }

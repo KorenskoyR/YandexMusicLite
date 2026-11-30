@@ -288,33 +288,47 @@ fun WaveTuneChoices(
 
 @Composable
 private fun TuneChip(text: String, selected: Boolean, height: Dp, fontSize: TextUnit, onClick: () -> Unit) {
+    val palette = HiFi.palette
     val shape = RoundedCornerShape(height / 2)
+    val pickedBrush = remember(palette) {
+        if (palette.isDark) Brush.verticalGradient(listOf(palette.onMetal, palette.steelEdge))
+        else Brush.verticalGradient(listOf(Color(0xFF1D2230), Color(0xFF11141C)))
+    }
+    val pickedBorder = if (palette.isDark) palette.onMetal else palette.accent
     Box(
         Modifier
             .heightIn(min = height)
             .clip(shape)
             .then(
-                if (selected) Modifier.background(PickedFill).border(1.dp, HiFi.OnMetal, shape)
-                else Modifier.background(Color.White.copy(alpha = 0.06f)).border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+                if (selected) Modifier.background(pickedBrush).border(1.dp, pickedBorder, shape)
+                else Modifier.background(palette.pillFill).border(1.dp, palette.glassBorder, shape)
             )
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = height * 0.38f),
         contentAlignment = Alignment.Center
     ) {
-        TuneLabel(text, selected, fontSize, Color.White.copy(alpha = 0.82f))
+        TuneLabel(text, selected, fontSize, palette.textPrimary.copy(alpha = 0.86f))
     }
 }
 
 /** One strip; each option takes room by the width of its word (bold and ticked, as when picked): none is cut. */
 @Composable
 private fun TuneStrip(options: List<String>, selected: Int, onSelect: (Int) -> Unit, height: Dp, fontSize: TextUnit, label: String, widths: List<Dp>) {
+    val palette = HiFi.palette
     val inner = height - 8.dp
+    val troughFill = if (palette.isDark) Color.Black.copy(alpha = 0.42f) else palette.hairline.copy(alpha = 0.14f)
+    val pickedBrush = remember(palette) {
+        if (palette.isDark) Brush.verticalGradient(listOf(palette.onMetal, palette.steelEdge))
+        else Brush.verticalGradient(listOf(Color(0xFF1D2230), Color(0xFF11141C)))
+    }
+    val pickedBorder = if (palette.isDark) palette.onMetal else palette.accent
     Row(
         Modifier
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(height / 2))
-            .background(Color.Black.copy(alpha = 0.42f))
+            .background(troughFill)
+            .border(1.dp, palette.glassBorder, RoundedCornerShape(height / 2))
             .padding(4.dp)
             .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -328,34 +342,28 @@ private fun TuneStrip(options: List<String>, selected: Int, onSelect: (Int) -> U
                     .weight(widths.getOrElse(index) { option.length.dp }.value)
                     .fillMaxHeight()
                     .clip(shape)
-                    .then(if (on) Modifier.background(PickedFill).border(1.dp, HiFi.OnMetal, shape) else Modifier)
+                    .then(if (on) Modifier.background(pickedBrush).border(1.dp, pickedBorder, shape) else Modifier)
                     .selectable(selected = on, role = Role.RadioButton) { onSelect(index) },
                 contentAlignment = Alignment.Center
             ) {
-                TuneLabel(option, on, fontSize, Color.White.copy(alpha = 0.74f))
+                TuneLabel(option, on, fontSize, palette.textPrimary.copy(alpha = 0.78f))
             }
         }
     }
 }
 
-/**
- * A picked option is filled with light metal, its word dark and ticked: an outline alone melts into the dark
- * sheet at a glance from a moving car.
- */
-private val PickedFill = Brush.verticalGradient(listOf(HiFi.OnMetal, HiFi.SteelEdge))
-private val PickedText = Color(0xFF0B0D12)
-
 @Composable
 private fun TuneLabel(text: String, picked: Boolean, fontSize: TextUnit, color: Color) {
+    val pickedTextColor = if (HiFi.palette.isDark) Color(0xFF0B0D12) else Color.White
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (picked) {
             val tick = with(LocalDensity.current) { fontSize.toDp() }
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = PickedText, modifier = Modifier.size(tick + 2.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = pickedTextColor, modifier = Modifier.size(tick + 2.dp))
             Spacer(Modifier.width(4.dp))
         }
         Text(
             text,
-            color = if (picked) PickedText else color,
+            color = if (picked) pickedTextColor else color,
             fontSize = fontSize,
             fontWeight = if (picked) FontWeight.ExtraBold else FontWeight.SemiBold,
             maxLines = 1,

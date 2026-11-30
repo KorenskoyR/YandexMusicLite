@@ -79,7 +79,10 @@ class CarHarmonyTest {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             val baseDensity = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density * scale, baseDensity.fontScale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density * scale, baseDensity.fontScale),
+                com.korenskoy.yandexmusic.utils.LocalInterfaceScale provides scale
+            ) {
                 YandexMusicTheme {
                     Box(Modifier.fillMaxSize()) {
                         CarScreen(

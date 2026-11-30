@@ -249,7 +249,41 @@ class SettingsRepositoryImpl @Inject constructor(
         context.dataStore.edit { it[THEME_DARK_MIN_KEY] = minutes.coerceIn(0, 24 * 60 - 1) }
     }
 
+    private fun intPref(name: String, default: Int, min: Int, max: Int): Pair<Flow<Int>, suspend (Int) -> Unit> {
+        val key = intPreferencesKey(name)
+        return context.dataStore.data.map { (it[key] ?: default).coerceIn(min, max) } to
+            { value -> context.dataStore.edit { it[key] = value.coerceIn(min, max) } }
+    }
+
     private val fullscreenPref = bool("fullscreen_mode", false)
     override val fullscreenMode = fullscreenPref.first
     override suspend fun setFullscreenMode(enabled: Boolean) = fullscreenPref.second(enabled)
+
+    private val pauseOnHuSleepPref = bool("pause_on_hu_sleep", true)
+    override val pauseOnHeadUnitSleep = pauseOnHuSleepPref.first
+    override suspend fun setPauseOnHeadUnitSleep(enabled: Boolean) = pauseOnHuSleepPref.second(enabled)
+
+    private val shufflePinnedPref = bool("shuffle_pinned", false)
+    override val shufflePinned = shufflePinnedPref.first
+    override suspend fun setShufflePinned(enabled: Boolean) = shufflePinnedPref.second(enabled)
+
+    private val censorBypassPref = bool("censor_bypass_enabled", true)
+    override val censorBypassEnabled = censorBypassPref.first
+    override suspend fun setCensorBypassEnabled(enabled: Boolean) = censorBypassPref.second(enabled)
+
+    private val safeLeftPref = intPref("safe_inset_left_dp", 0, 0, SettingsRepository.MAX_SAFE_INSET_DP)
+    override val safeInsetLeftDp = safeLeftPref.first
+    override suspend fun setSafeInsetLeftDp(dp: Int) = safeLeftPref.second(dp)
+
+    private val safeRightPref = intPref("safe_inset_right_dp", 0, 0, SettingsRepository.MAX_SAFE_INSET_DP)
+    override val safeInsetRightDp = safeRightPref.first
+    override suspend fun setSafeInsetRightDp(dp: Int) = safeRightPref.second(dp)
+
+    private val safeTopPref = intPref("safe_inset_top_dp", 0, 0, SettingsRepository.MAX_SAFE_INSET_DP)
+    override val safeInsetTopDp = safeTopPref.first
+    override suspend fun setSafeInsetTopDp(dp: Int) = safeTopPref.second(dp)
+
+    private val safeBottomPref = intPref("safe_inset_bottom_dp", 0, 0, SettingsRepository.MAX_SAFE_INSET_DP)
+    override val safeInsetBottomDp = safeBottomPref.first
+    override suspend fun setSafeInsetBottomDp(dp: Int) = safeBottomPref.second(dp)
 }

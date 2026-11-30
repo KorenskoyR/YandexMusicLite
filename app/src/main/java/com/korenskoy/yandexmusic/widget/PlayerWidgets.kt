@@ -78,9 +78,9 @@ fun PlayerWidgetContent(now: WidgetNow) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (spec.showCover) {
-                    val noteDp = (spec.cover * 0.44f).roundToInt().coerceAtLeast(24).toFloat()
+                    val noteDp = (spec.cover * 0.44f).roundToInt().coerceAtLeast(18).toFloat()
                     CoverArtBox(now, side = spec.cover, cornerDp = spec.coverRadius, noteSize = noteDp, theme = theme)
-                    Spacer(GlanceModifier.width(if (spec.cover >= 140f) 18.dp else 14.dp))
+                    Spacer(GlanceModifier.width(if (spec.cover >= 140f) 18.dp else if (spec.cover < 44f) 10.dp else 14.dp))
                 }
                 Column(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                     if (spec.showSource) {

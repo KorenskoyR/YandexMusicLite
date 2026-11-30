@@ -38,7 +38,8 @@ object CrashLog {
 
     fun record(context: Context, thread: Thread, error: Throwable, now: Date = Date()) {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
-        val stack = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
+        val rawStack = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
+        val stack = truncateStackTrace(rawStack)
         val text = buildString {
             appendLine("Время: " + SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(now))
             appendLine("Версия: " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
@@ -92,6 +93,21 @@ object CrashLog {
 
     fun clear(context: Context) {
         File(context.filesDir, DIR).deleteRecursively()
+    }
+
+    internal fun truncateStackTrace(raw: String, maxLines: Int = 120): String {
+        val lines = raw.lines()
+        if (lines.size <= maxLines) return raw
+        val headCount = 65
+        val tailCount = 45
+        val omitted = lines.size - headCount - tailCount
+        return buildString {
+            lines.take(headCount).forEach { appendLine(it) }
+            appendLine("... ($omitted frames omitted) ...")
+            lines.takeLast(tailCount).forEachIndexed { idx, line ->
+                if (idx == tailCount - 1) append(line) else appendLine(line)
+            }
+        }
     }
 
     /** OAuth tokens (y0_…, "OAuth …", access_token=…) never get into a report. */

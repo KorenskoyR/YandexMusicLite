@@ -84,8 +84,9 @@ private val PLAYER_TIER_LARGE = ButtonTier(chip = 52f, knob = 64f, react = 46f, 
 private val PLAYER_TIER_MEDIUM = ButtonTier(chip = 44f, knob = 52f, react = 40f, gap = 8f)
 private val PLAYER_TIER_SMALL = ButtonTier(chip = 42f, knob = 48f, react = 38f, gap = 6f)
 private val PLAYER_TIER_COMPACT = ButtonTier(chip = 38f, knob = 44f, react = 36f, gap = 6f)
+private val PLAYER_TIER_MICRO = ButtonTier(chip = 34f, knob = 38f, react = 32f, gap = 5f)
 
-private val PLAYER_TIERS = listOf(PLAYER_TIER_MEDIUM, PLAYER_TIER_SMALL, PLAYER_TIER_COMPACT)
+private val PLAYER_TIERS = listOf(PLAYER_TIER_MEDIUM, PLAYER_TIER_SMALL, PLAYER_TIER_COMPACT, PLAYER_TIER_MICRO)
 
 private data class CoverStage(val prev: Float, val knob: Float, val next: Float, val gap: Float)
 
@@ -172,12 +173,17 @@ internal fun playerSpec(w: Float, h: Float, fontScale: Float, canReact: Boolean,
     val largeCanvas = h >= 300f && w >= 400f
     val pad = when {
         largeCanvas -> 20f
-        h >= 145f && w >= 250f -> 14f
+        h >= 235f && w >= 250f -> 14f
+        h >= 145f && w >= 250f -> 12f
+        h <= 96f -> 6f
+        h <= 115f -> 8f
         else -> 10f
     }
     val sectionGap = when {
         largeCanvas -> 14f
-        h >= 170f -> 10f
+        h >= 235f -> 10f
+        h <= 115f -> 4f
+        h >= 170f -> 8f
         else -> 6f
     }
     val innerW = (w - 2f * pad).coerceAtLeast(60f)
@@ -188,11 +194,13 @@ internal fun playerSpec(w: Float, h: Float, fontScale: Float, canReact: Boolean,
     val titleSp = when {
         h >= 250f && w >= 380f -> 22f
         h >= 175f && w >= 280f -> 17f
+        h <= 115f -> 14f
         else -> 15f
     }
     val artistSp = when {
         h >= 250f && w >= 380f -> 15f
         h >= 175f && w >= 280f -> 13f
+        h <= 115f -> 11f
         else -> 12f
     }
     val sourceSp = when {
@@ -206,7 +214,7 @@ internal fun playerSpec(w: Float, h: Float, fontScale: Float, canReact: Boolean,
     fun calcTop(): Float {
         val barTopGap = if (showBar) 4f else 0f
         val barH = if (showBar) 4f else 0f
-        val timesH = if (showBar && showTimes) widgetLineDp(11f, fontScale) else 0f
+        val timesH = if (showBar && showTimes) 4f + widgetLineDp(11f, fontScale) else 0f
         return innerH - buttons.knob - sectionGap - barTopGap - barH - timesH
     }
 
@@ -229,8 +237,8 @@ internal fun playerSpec(w: Float, h: Float, fontScale: Float, canReact: Boolean,
     val showSource = baseText + srcH <= top
     val usedWithSource = baseText + if (showSource) srcH else 0f
     val titleLines = if (usedWithSource + titleOne <= top) 2 else 1
-    val showCover = w >= 240f && top >= 48f
-    val cover = if (showCover) minOf(top, 0.52f * innerW, 232f).coerceAtLeast(44f) else 0f
+    val showCover = w >= 220f && top >= 32f
+    val cover = if (showCover) minOf(top, 0.52f * innerW, 232f).coerceAtLeast(32f) else 0f
     val coverRadius = when {
         cover >= 140f -> 18f
         cover >= 80f -> 14f
@@ -266,9 +274,10 @@ private fun threeButtonWidth(tier: ButtonTier): Float =
 private fun basePlayerTierFor(h: Float, innerW: Float): ButtonTier {
     if (h >= 260f && innerW >= 360f) return PLAYER_TIER_LARGE
     return when {
-        h >= 175f -> PLAYER_TIER_MEDIUM
+        h >= 235f -> PLAYER_TIER_MEDIUM
         h >= 145f -> PLAYER_TIER_SMALL
-        else -> PLAYER_TIER_COMPACT
+        h >= 100f -> PLAYER_TIER_COMPACT
+        else -> PLAYER_TIER_MICRO
     }
 }
 
@@ -284,7 +293,7 @@ private fun pickPlayerButtons(innerW: Float, h: Float, canReact: Boolean, allowF
             )
         }
     }
-    val fitThree = candidates.firstOrNull { threeButtonWidth(it) <= innerW } ?: PLAYER_TIER_COMPACT
+    val fitThree = candidates.firstOrNull { threeButtonWidth(it) <= innerW } ?: PLAYER_TIER_MICRO
     val showHeaderHeart = canReact && innerW >= 180f
     return ChosenPlayerButtons(
         knob = fitThree.knob, chip = fitThree.chip, react = fitThree.react, gap = fitThree.gap,

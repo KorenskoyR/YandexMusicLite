@@ -29,6 +29,10 @@ class AfterRest(
         pausedAt = null
     }
 
+    /** Total milliseconds elapsed since pause started, or null if not paused. */
+    @Synchronized
+    fun pausedFor(): Long? = pausedAt?.let { elapsed() - it }
+
     /** How long the pause has lasted when the loaded track should be opened afresh; null — it plays on as it is. */
     @Synchronized
     fun staleFor(): Long? {

@@ -62,6 +62,7 @@ class RadioStreamsTest {
     fun theStreamsThatGotBetterStayBetter() {
         val byId = stations.associate { it.first to it.third }
         assertEquals("MP3 256", byId["nashe_radio"])
+        assertEquals("MP3 256", byId["nashe_20"])
         assertEquals("MP3 256", byId["rock_fm"])
         assertEquals("MP3 320", byId["dorojnoe"])
         assertTrue("Love Radio's stream is gone (404): not listed", "love_radio" !in byId)
