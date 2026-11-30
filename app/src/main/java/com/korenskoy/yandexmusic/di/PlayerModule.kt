@@ -39,6 +39,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import javax.inject.Singleton
 
 @OptIn(UnstableApi::class)
@@ -150,7 +152,8 @@ object PlayerModule {
         equalizer: SystemEqualizer,
         appEqualizer: AppEqualizer,
         card: CardStorage,
-        journal: PlaybackJournal
+        journal: PlaybackJournal,
+        @UpdateClient artworkClient: OkHttpClient
     ): PlayerRepository {
         val renewal = Renewal(
             renew = { trackId -> renewedLink(preloadManager, trackId) },
@@ -165,7 +168,19 @@ object PlayerModule {
             playerA, playerB, downloadManager, preloadManager, wakeLockHelper, journal,
             readArtwork = { uri -> context.contentResolver.openInputStream(uri.toUri())?.use { it.readBytes() } },
             flows = flows,
-            outputRoute = { AudioOutputs.current(context) }
+            outputRoute = { AudioOutputs.current(context) },
+            fetchArtwork = { coverUrl ->
+                runCatching {
+                    val req = Request.Builder().url(coverUrl).build()
+                    artworkClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val len = resp.body.contentLength()
+                        if (len > 512 * 1024) return@use null
+                        val bytes = resp.body.bytes()
+                        bytes.takeIf { it.isNotEmpty() && it.size <= 512 * 1024 }
+                    }
+                }.getOrNull()
+            }
         )
     }
 

@@ -155,6 +155,7 @@ class PlaybackJournal(
     private var playing = false
     private var playingSince = 0L
     private var killNotice: Event? = null
+    private var lastPlayedPublishAt = 0L
 
     init {
         store?.load()?.let(::restore)
@@ -167,7 +168,7 @@ class PlaybackJournal(
         publish()
     }
 
-    /** [ms] more of music heard. */
+    /** [ms] more of music heard. Throttles Snapshot rebuilds so 100ms progress ticks don't spam GC on Main thread. */
     @Synchronized
     fun addPlayed(ms: Long) {
         if (ms <= 0L) return
@@ -180,7 +181,10 @@ class PlaybackJournal(
         } else {
             played.addLast(at to ms)
         }
-        publish(save = false)
+        if (lastPlayedPublishAt == 0L || at - lastPlayedPublishAt >= 5_000L) {
+            lastPlayedPublishAt = at
+            publish(save = false)
+        }
     }
 
     /** The next pause is for [cause]: said just before the player is paused. */

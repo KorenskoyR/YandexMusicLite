@@ -192,23 +192,34 @@ class GitHubUpdateManager @Inject constructor(
         }
 
     /**
-     * Opens Android system settings for allowing installation of unknown apps for this package.
+     * Opens Android system settings for allowing installation of unknown apps for this package,
+     * falling back across manufacturer-specific settings screens when the primary screen is missing or blocked.
      */
-    fun openInstallPermissionSettings() {
-        try {
-            val settingsIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                    data = "package:${context.packageName}".toUri()
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-            } else {
-                // Android 7.1: the switch is in "Безопасность"
-                Intent(Settings.ACTION_SECURITY_SETTINGS).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
-            }
-            context.startActivity(settingsIntent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to launch unknown sources settings", e)
+    fun openInstallPermissionSettings(): Boolean {
+        val candidates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            listOf(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri()),
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+                Intent(Settings.ACTION_SECURITY_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+        } else {
+            listOf(
+                Intent(Settings.ACTION_SECURITY_SETTINGS),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+                Intent(Settings.ACTION_SETTINGS)
+            )
         }
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolved = runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(true)
+            if (!resolved) continue
+            val launched = runCatching { context.startActivity(intent) }.isSuccess
+            if (launched) return true
+        }
+        Log.e(TAG, "Failed to launch any unknown sources settings fallback")
+        return false
     }
 
     /**

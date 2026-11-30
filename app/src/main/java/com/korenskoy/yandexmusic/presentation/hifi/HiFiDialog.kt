@@ -1,8 +1,12 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import com.korenskoy.yandexmusic.utils.LocalExtraSafeInsets
+import com.korenskoy.yandexmusic.utils.LocalInterfaceScale
+import com.korenskoy.yandexmusic.utils.extraSafeInsetsPadding
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -40,8 +44,10 @@ import androidx.compose.ui.unit.sp
 
 /** The Hi-Fi dialog surface: the same dark sheet as Settings, a thin light rim, no tonal tint. */
 object HiFiDialogDefaults {
+    @Deprecated("Use containerColor() for theme support")
     val Container = Color(0xFF15171F)
     val Shape = RoundedCornerShape(28.dp)
+    @Deprecated("Use rimColor() for theme support")
     val Rim = Color.White.copy(alpha = 0.10f)
 
     /** Text fields inside dialogs: recessed well matching current theme, steel focus rim. */
@@ -84,9 +90,23 @@ fun AppDialog(
     content: @Composable () -> Unit
 ) {
     val appDensity = LocalDensity.current
+    val appScale = LocalInterfaceScale.current
+    val extraInsets = LocalExtraSafeInsets.current
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
         SyncDialogWindowSystemBars()
-        CompositionLocalProvider(LocalDensity provides appDensity, content = content)
+        CompositionLocalProvider(
+            LocalDensity provides appDensity,
+            LocalInterfaceScale provides appScale,
+            LocalExtraSafeInsets provides extraInsets
+        ) {
+            if (extraInsets.isZero) {
+                content()
+            } else {
+                Box(Modifier.fillMaxSize().extraSafeInsetsPadding(), contentAlignment = Alignment.Center) {
+                    content()
+                }
+            }
+        }
     }
 }
 
@@ -113,32 +133,36 @@ fun HiFiAlertDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Column(
-            Modifier
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 16.dp)
-                .widthIn(min = 240.dp, max = 560.dp)
-                .clip(HiFiDialogDefaults.Shape)
-                .background(palette.dialogContainer)
-                .border(1.dp, palette.hairline, HiFiDialogDefaults.Shape)
-                .padding(22.dp)
+        Box(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.Center
         ) {
-            Text(title, color = palette.textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
-            if (content != null) {
-                Spacer(Modifier.height(16.dp))
-                Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    CompositionLocalProvider(LocalContentColor provides palette.textSecondary) { content() }
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-            FlowRow(
-                Modifier.align(Alignment.End),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
+            Column(
+                Modifier
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
+                    .widthIn(min = 240.dp, max = 560.dp)
+                    .clip(HiFiDialogDefaults.Shape)
+                    .background(palette.dialogContainer)
+                    .border(1.dp, palette.hairline, HiFiDialogDefaults.Shape)
+                    .padding(22.dp)
             ) {
-                dismiss?.invoke()
-                confirm()
+                Text(title, color = palette.textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                if (content != null) {
+                    Spacer(Modifier.height(16.dp))
+                    Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        CompositionLocalProvider(LocalContentColor provides palette.textSecondary) { content() }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+                FlowRow(
+                    Modifier.align(Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    dismiss?.invoke()
+                    confirm()
+                }
             }
         }
     }

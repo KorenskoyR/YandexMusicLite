@@ -85,7 +85,15 @@ data class SettingsUiState(
     val themeScheduleType: ThemeScheduleType = ThemeScheduleType.CUSTOM,
     val themeLightMinutes: Int = ThemePolicy.DEFAULT_LIGHT_MINUTES,
     val themeDarkMinutes: Int = ThemePolicy.DEFAULT_DARK_MINUTES,
-    val fullscreenMode: Boolean = false
+    val fullscreenMode: Boolean = false,
+    val pauseOnHeadUnitSleep: Boolean = true,
+    val censorBypassEnabled: Boolean = true,
+    val censorBypassTrackCount: Int = 0,
+    val censorBypassRefreshing: Boolean = false,
+    val safeInsetLeftDp: Int = 0,
+    val safeInsetRightDp: Int = 0,
+    val safeInsetTopDp: Int = 0,
+    val safeInsetBottomDp: Int = 0
 )
 
 /** What the settings can do. Every action has a harmless default, so previews and tests pass only what they need. */
@@ -140,5 +148,9 @@ data class SettingsActions(
     val onThemeScheduleTypeChange: (ThemeScheduleType) -> Unit = {},
     val onThemeLightMinutesChange: (Int) -> Unit = {},
     val onThemeDarkMinutesChange: (Int) -> Unit = {},
-    val onFullscreenModeChange: (Boolean) -> Unit = {}
+    val onFullscreenModeChange: (Boolean) -> Unit = {},
+    val onPauseOnHeadUnitSleepChange: (Boolean) -> Unit = {},
+    val onCensorBypassChange: (Boolean) -> Unit = {},
+    val onRefreshCensorBypass: () -> Unit = {},
+    val onSafeInsetsChange: (left: Int, right: Int, top: Int, bottom: Int) -> Unit = { _, _, _, _ -> }
 )

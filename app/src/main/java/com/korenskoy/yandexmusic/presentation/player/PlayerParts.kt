@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.presentation.player
 
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
@@ -158,7 +159,8 @@ internal fun PlayerHeader(
     onQueue: () -> Unit,
     onSleepTimer: (Int) -> Unit,
     onSleepAtEndOfTrack: () -> Unit,
-    onCancelSleepTimer: () -> Unit
+    onCancelSleepTimer: () -> Unit,
+    onShare: (() -> Unit)? = null
 ) {
     val palette = HiFi.palette
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -172,8 +174,14 @@ internal fun PlayerHeader(
         GlassCircleButton(onClick = onCollapse, contentDescription = stringResource(R.string.cd_svernut_pleer), size = 44.dp) {
             Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(28.dp))
         }
-        // Balances the two buttons on the right, so the caption stays in the middle
-        if (balanced) Spacer(Modifier.width(44.dp))
+        // Share button beside Collapse (or balancing spacer when Share is unavailable)
+        if (onShare != null) {
+            GlassCircleButton(onClick = onShare, contentDescription = stringResource(R.string.cd_share), size = 44.dp) {
+                Icon(Icons.Rounded.Share, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+            }
+        } else if (balanced) {
+            Spacer(Modifier.width(44.dp))
+        }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             // A narrow window (a split screen, a player lying in 480 dp): the caption shrinks rather than gets cut
             androidx.compose.foundation.text.BasicText(
@@ -243,8 +251,8 @@ private fun SleepTimerButton(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             shape = RoundedCornerShape(18.dp),
-            containerColor = HiFiDialogDefaults.Container,
-            border = BorderStroke(1.dp, HiFiDialogDefaults.Rim)
+            containerColor = HiFiDialogDefaults.containerColor(),
+            border = BorderStroke(1.dp, HiFiDialogDefaults.rimColor())
         ) {
         AppScale(appDensity) {
             val colors = MenuDefaults.itemColors(textColor = palette.textPrimary)

@@ -212,22 +212,42 @@ fun CatalogPageScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Cover(
-                        uri = if (isArtist) state.artist?.artist?.coverUri else state.album?.coverUri,
-                        placeholder = if (isArtist) Icons.Default.Person else Icons.Default.Album,
-                        shape = if (isArtist) CircleShape else RoundedCornerShape(12.dp),
-                        size = 112.dp
-                    )
-                    Spacer(Modifier.width(16.dp))
-                    Column {
+                val isUltraNarrow = com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp < 260
+                if (isUltraNarrow) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Cover(
+                            uri = if (isArtist) state.artist?.artist?.coverUri else state.album?.coverUri,
+                            placeholder = if (isArtist) Icons.Default.Person else Icons.Default.Album,
+                            shape = if (isArtist) CircleShape else RoundedCornerShape(12.dp),
+                            size = 84.dp
+                        )
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             text = state.artist?.artist?.name ?: state.album?.title ?: state.page.title,
-                            style = HiFiType.LargeTitle.copy(fontSize = 26.sp, lineHeight = 32.sp),
+                            style = HiFiType.LargeTitle.copy(fontSize = 20.sp, lineHeight = 25.sp),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         state.album?.let { album -> AlbumSubtitle(album, actions); OfflineCaption(offline) }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Cover(
+                            uri = if (isArtist) state.artist?.artist?.coverUri else state.album?.coverUri,
+                            placeholder = if (isArtist) Icons.Default.Person else Icons.Default.Album,
+                            shape = if (isArtist) CircleShape else RoundedCornerShape(12.dp),
+                            size = 112.dp
+                        )
+                        Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text(
+                                text = state.artist?.artist?.name ?: state.album?.title ?: state.page.title,
+                                style = HiFiType.LargeTitle.copy(fontSize = 26.sp, lineHeight = 32.sp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            state.album?.let { album -> AlbumSubtitle(album, actions); OfflineCaption(offline) }
+                        }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -303,13 +323,16 @@ private fun AlbumSubtitle(album: AlbumDto, actions: CatalogActions) {
     val palette = HiFi.palette
     val artist = album.artists.firstOrNull { it.idString != null }
     if (artist != null) {
-        Text(
+        androidx.compose.foundation.text.BasicText(
             text = album.artists.joinToString { it.name.orEmpty() },
-            color = palette.textPrimary.copy(alpha = 0.88f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            style = androidx.compose.ui.text.TextStyle(
+                color = palette.textPrimary.copy(alpha = 0.88f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp, stepSize = 0.5.sp),
             modifier = Modifier.clickable(role = Role.Button) { artist.idString?.let { actions.onOpenArtist(it, artist.name.orEmpty()) } }
         )
     }

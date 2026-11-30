@@ -10,6 +10,7 @@ import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 interface SettingsRepository {
     val isDarkTheme: Flow<Boolean>
@@ -145,7 +146,30 @@ interface SettingsRepository {
     val fullscreenMode: Flow<Boolean>
     suspend fun setFullscreenMode(enabled: Boolean)
 
+    /** Pause playback when head unit screen turns off or sends ACCOFF (battery-less devices only). */
+    val pauseOnHeadUnitSleep: Flow<Boolean> get() = flowOf(true)
+    suspend fun setPauseOnHeadUnitSleep(enabled: Boolean) {}
+
+    /** Pinned shuffle mode preserved across albums, playlists and search queues. */
+    val shufflePinned: Flow<Boolean> get() = flowOf(false)
+    suspend fun setShufflePinned(enabled: Boolean) {}
+
+    /** Play uncensored original versions of tracks when available (default on). */
+    val censorBypassEnabled: Flow<Boolean> get() = flowOf(true)
+    suspend fun setCensorBypassEnabled(enabled: Boolean) {}
+
+    /** Manual extra screen safe-zone insets in dp (compensates OEM panels like Li Auto QUICK_BAR). */
+    val safeInsetLeftDp: Flow<Int> get() = flowOf(0)
+    suspend fun setSafeInsetLeftDp(dp: Int) {}
+    val safeInsetRightDp: Flow<Int> get() = flowOf(0)
+    suspend fun setSafeInsetRightDp(dp: Int) {}
+    val safeInsetTopDp: Flow<Int> get() = flowOf(0)
+    suspend fun setSafeInsetTopDp(dp: Int) {}
+    val safeInsetBottomDp: Flow<Int> get() = flowOf(0)
+    suspend fun setSafeInsetBottomDp(dp: Int) {}
+
     companion object {
+        const val MAX_SAFE_INSET_DP = 1200
         const val DEFAULT_CROSSFADE_SECONDS = 3
         const val MAX_CROSSFADE_SECONDS = 12
         /** Left-hand drive is the global majority, so it is the default. */

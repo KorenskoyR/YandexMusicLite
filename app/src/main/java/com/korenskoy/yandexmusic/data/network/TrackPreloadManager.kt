@@ -16,13 +16,23 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 @Singleton
-class TrackPreloadManager @Inject constructor(
+class TrackPreloadManager(
     private val api: YandexMusicApi,
     private val downloadManager: TrackDownloadManager,
     private val okHttpClient: OkHttpClient,
     private val authRepository: com.korenskoy.yandexmusic.domain.repository.AuthRepository,
-    private val soundMode: com.korenskoy.yandexmusic.data.player.SoundMode
+    private val soundMode: com.korenskoy.yandexmusic.data.player.SoundMode,
+    private val isOnline: () -> Boolean = { true }
 ) {
+    @Inject
+    constructor(
+        api: YandexMusicApi,
+        downloadManager: TrackDownloadManager,
+        okHttpClient: OkHttpClient,
+        authRepository: com.korenskoy.yandexmusic.domain.repository.AuthRepository,
+        soundMode: com.korenskoy.yandexmusic.data.player.SoundMode,
+        networkMonitor: NetworkMonitor
+    ) : this(api, downloadManager, okHttpClient, authRepository, soundMode, networkMonitor::isCurrentlyConnected)
     private data class CachedTrackUrl(val url: String, val fetchedAtMs: Long)
 
     /**
@@ -149,8 +159,13 @@ class TrackPreloadManager @Inject constructor(
     /** Main-thread friendly [playableCopy]: answers from memory. */
     fun hasPlayableCopy(trackId: String): Boolean = downloadManager.isKnownDownloaded(trackId) && !isSilentCopy(trackId)
 
-    private fun isSilentCopy(trackId: String): Boolean =
-        soundMode.compatible.value && downloadManager.downloadedQuality(trackId)?.isLossless == true
+    private fun isSilentCopy(trackId: String): Boolean {
+        if (!soundMode.compatible.value) return false
+        if (downloadManager.downloadedQuality(trackId)?.isLossless != true) return false
+        // In offline mode, play the already downloaded copy instead of trying to stream online.
+        if (!isOnline()) return false
+        return true
+    }
 
     /** Tries the offered variants from the best down until one gives a link. */
     private suspend fun resolveBest(trackId: String): ResolvedStream? {

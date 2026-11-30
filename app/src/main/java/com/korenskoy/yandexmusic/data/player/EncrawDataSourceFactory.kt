@@ -7,6 +7,7 @@ import androidx.media3.datasource.AesCipherDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.korenskoy.yandexmusic.data.network.EncrawDecryptor
 
@@ -20,7 +21,12 @@ class EncrawDataSourceFactory(
     context: Context
 ) : DataSource.Factory {
 
-    private val defaultFactory = DefaultDataSource.Factory(context)
+    private val httpFactory = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(15_000)
+
+    private val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
 
     override fun createDataSource(): DataSource {
         return EncrawDataSource(defaultFactory.createDataSource())

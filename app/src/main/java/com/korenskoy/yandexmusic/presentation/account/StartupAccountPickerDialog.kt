@@ -82,7 +82,7 @@ fun StartupAccountPickerDialog(
                         ),
                         RoundedCornerShape(28.dp)
                     ),
-                color = HiFiDialogDefaults.Container,
+                color = HiFiDialogDefaults.containerColor(),
                 tonalElevation = 0.dp
             ) {
                 val palette = HiFi.palette

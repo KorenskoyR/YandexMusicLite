@@ -81,7 +81,9 @@ fun UpdateDialog(
     /** An earlier try at this version did not finish: the file is offered beside "Установить". */
     failedBefore: Boolean = false,
     onRetry: () -> Unit = {},
-    onSaveFile: () -> Unit = {}
+    onSaveFile: () -> Unit = {},
+    permissionSettingsFailed: Boolean = false,
+    onCopyLink: () -> Unit = {}
 ) {
     val installFailed = installState is InstallState.Failed || installState == InstallState.NoAnswer
     val installing = installState == InstallState.Started || installState == InstallState.Confirming
@@ -105,7 +107,7 @@ fun UpdateDialog(
                 .padding(margin)
                 .widthIn(max = 480.dp)
                 .clip(RoundedCornerShape(28.dp))
-                .background(HiFiDialogDefaults.Container)
+                .background(HiFiDialogDefaults.containerColor())
                 .border(
                     BorderStroke(
                         1.2.dp,
@@ -380,7 +382,7 @@ fun UpdateDialog(
                         }
                     }
 
-                    val offerFile = downloadProgress >= 2f && (installFailed || failedBefore)
+                    val offerFile = downloadProgress >= 2f && (!hasInstallPermission || installFailed || failedBefore || permissionSettingsFailed)
                     if (offerFile && !isSignatureMismatch) {
                         Box(
                             modifier = Modifier
@@ -392,6 +394,36 @@ fun UpdateDialog(
                         ) {
                             Text(
                                 text = stringResource(R.string.update_save_file),
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.pillFill)
+                                .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
+                                .clickable { onShareOrSave() }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_share_apk),
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.pillFill)
+                                .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
+                                .clickable { onCopyLink() }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_copy_link),
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold

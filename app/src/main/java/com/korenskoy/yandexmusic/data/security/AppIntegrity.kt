@@ -5,9 +5,13 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import com.korenskoy.yandexmusic.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.security.MessageDigest
 
 /**
@@ -18,6 +22,9 @@ object AppIntegrity {
 
     private val _tampered = MutableStateFlow(false)
     val tampered: StateFlow<Boolean> = _tampered.asStateFlow()
+    private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var cachedProbeDone = false
 
     internal data class IntegrityReport(
         val isValid: Boolean,
@@ -101,10 +108,14 @@ object AppIntegrity {
     }
 
     fun probeUi(context: Context) {
-        if (BuildConfig.DEBUG) return
-        val report = runCatching { inspectContext(context) }.getOrNull()
-        if (report == null || !report.isValid) {
-            _tampered.value = true
+        if (BuildConfig.DEBUG || cachedProbeDone) return
+        cachedProbeDone = true
+        val appContext = context.applicationContext
+        probeScope.launch {
+            val report = runCatching { inspectContext(appContext) }.getOrNull()
+            if (report == null || !report.isValid) {
+                _tampered.value = true
+            }
         }
     }
 

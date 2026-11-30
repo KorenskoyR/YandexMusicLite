@@ -47,6 +47,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,7 +138,17 @@ internal fun SettingsRow(
         IconPlaque(icon, size = 32.dp, danger = danger)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = if (danger) palette.danger else palette.textPrimary, fontSize = 16.sp, fontWeight = if (danger) FontWeight.SemiBold else FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            BasicText(
+                text = title,
+                style = TextStyle(
+                    color = if (danger) palette.danger else palette.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = if (danger) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = if (value != null) 2 else 3,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp, stepSize = 0.5.sp)
+            )
             if (subtitle != null) Text(subtitle, color = palette.textTertiary, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         if (value != null) {

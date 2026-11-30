@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import com.korenskoy.yandexmusic.utils.prefetchCovers
 import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.data.ai.AiMarks
+import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
 import com.korenskoy.yandexmusic.data.local.LocalArtProvider
 import com.korenskoy.yandexmusic.data.local.LocalMusicRepository
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
@@ -92,7 +93,8 @@ class PlaybackController @Inject constructor(
     private val reserve: RoadReserve,
     private val journal: PlaybackJournal,
     private val localMusic: LocalMusicRepository,
-    private val aiMarks: AiMarks
+    private val aiMarks: AiMarks,
+    private val censorBypass: CensorBypassRepository
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
@@ -114,6 +116,12 @@ class PlaybackController @Inject constructor(
     private val _shuffled = MutableStateFlow(false)
     val shuffled: StateFlow<Boolean> = _shuffled.asStateFlow()
     private var orderBeforeShuffle: List<TrackDetailsDto>? = null
+    @Volatile
+    private var shufflePinned = false
+
+    private val _isOriginalVersion = MutableStateFlow(false)
+    val isOriginalVersion: StateFlow<Boolean> = _isOriginalVersion.asStateFlow()
+    private val failedBypassTrackIds = mutableSetOf<String>()
 
     private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
     val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
@@ -328,6 +336,10 @@ class PlaybackController @Inject constructor(
     private var startRequestId = 0L
     private var retriedTrackId: String? = null
     private var consecutiveFailedTracks = 0
+    private var radioRetryCount = 0
+    private var radioRetryJob: Job? = null
+    private var offlineSkipDepth = 0
+    private var isInitialVibeWaitJob: Job? = null
     /** Completes once the saved session (if any) has been loaded from disk. */
     private val sessionRestored = CompletableDeferred<Unit>()
 
@@ -343,6 +355,12 @@ class PlaybackController @Inject constructor(
         settingsRepository.crossfadeSeconds
             .onEach { playerRepository.setCrossfadeDuration(it * 1000L) }
             .launchIn(scope)
+        settingsRepository.shufflePinned
+            .onEach { shufflePinned = it }
+            .launchIn(scope)
+        censorBypass.trackCount
+            .onEach { failedBypassTrackIds.clear() }
+            .launchIn(scope)
 
         // Another track in the player: not heard yet, whichever way it started (a crossfade, a source of its own)
         playerRepository.currentTrackId.onEach { heard.onStart() }.launchIn(scope)
@@ -356,10 +374,13 @@ class PlaybackController @Inject constructor(
                 if (audible) {
                     _isStarting.value = false
                     consecutiveFailedTracks = 0
+                    radioRetryCount = 0
+                    offlineSkipDepth = 0
                     retriedTrackId = null
                     heard.onAudible(playerRepository.currentTrackId.value)
                     if (streamingTrackId != null && streamingTrackId == _currentTrack.value?.idString) {
                         blockedStreamHost = null
+                        blockedStreamHostAtMs = 0L
                         streamReturn.onAudible()
                         updateLink(LinkReason.STREAM_SOUNDS) { onStreamAudible() }
                     }
@@ -384,17 +405,19 @@ class PlaybackController @Inject constructor(
                 bufferingWatchdog?.cancel()
                 stallWatchdog?.cancel()
                 if (buffering) {
-                    val trackId = _currentTrack.value?.idString
+                    val currentTrackSnap = _currentTrack.value
+                    val trackId = currentTrackSnap?.idString
+                    val isLiveRadio = currentTrackSnap?.isRadio == true
                     stallWatchdog = scope.launch {
                         delay(LINK_STALL_MS)
                         val stalled = _currentTrack.value?.takeIf { it.idString == trackId && it.isStreamed }
                         if (isBuffering.value && stalled != null) onStreamStalled(stalled)
                     }
                     bufferingWatchdog = scope.launch {
-                        delay(BUFFERING_TIMEOUT_MS)
+                        delay(if (isLiveRadio) RADIO_BUFFERING_TIMEOUT_MS else BUFFERING_TIMEOUT_MS)
                         if (isBuffering.value && _currentTrack.value?.idString == trackId && trackId != null) {
                             Log.w(TAG, "Buffering watchdog fired for $trackId")
-                            onPlaybackFailure(PlaybackFailure(trackId, progress.value, "BUFFERING_TIMEOUT"))
+                            onPlaybackFailure(PlaybackFailure(trackId, if (isLiveRadio) 0L else progress.value, "BUFFERING_TIMEOUT"))
                         }
                     }
                 }
@@ -454,19 +477,36 @@ class PlaybackController @Inject constructor(
             }
         }
         currentChosen = chosen
+        if (chosen) {
+            offlineSkipDepth = 0
+            radioRetryCount = 0
+        }
+        radioRetryJob?.cancel()
+        isInitialVibeWaitJob?.cancel()
         startRequestId++
         waitingForConnection = false
-        // A context chosen on purpose: there is nothing to go back to any more
+        // A context chosen on purpose: preserve pinned shuffle across finite collections unless user switched back to Wave/Radio.
+        var effectivePlaylist = playlist
         source?.let {
+            val sameQueue = it == _currentSource.value && playlist == _currentPlaylist.value
             _currentSource.value = it
             returnPoint = null
-            _shuffled.value = false
-            orderBeforeShuffle = null
+            if (!sameQueue) {
+                if (PlaybackQueue.supportsRepeatAndShuffle(it, track.isRadio) && shufflePinned) {
+                    orderBeforeShuffle = playlist
+                    effectivePlaylist = PlaybackQueue.shuffledAround(playlist, trackId, { item -> item.idString })
+                    _shuffled.value = true
+                } else {
+                    _shuffled.value = false
+                    orderBeforeShuffle = null
+                }
+            }
+            if (it != PlaylistSource.RADIO) radioRetryCount = 0
             if (it == PlaylistSource.RADIO || it == PlaylistSource.VIBE) {
                 _repeatMode.value = RepeatMode.OFF
             }
         }
-        _currentPlaylist.value = playlist
+        _currentPlaylist.value = effectivePlaylist
         _currentTrack.value = track
         restoredPositionMs.value = startPositionMs
 
@@ -479,14 +519,14 @@ class PlaybackController @Inject constructor(
             reserve.markPlayed(trackId)
         }
 
-        val currentIndex = playlist.indexOfFirst { it.idString == trackId }
+        val currentIndex = effectivePlaylist.indexOfFirst { it.idString == trackId }
         // The user's own files need no links
-        val upcoming = playlist.drop(currentIndex + 1).take(3).filterNot { it.isLocal || it.isRadio }.map { it.idString }
+        val upcoming = effectivePlaylist.drop(currentIndex + 1).take(3).filterNot { it.isLocal || it.isRadio }.map { it.idString }
         if (upcoming.isNotEmpty()) preloadManager.preloadTracks(upcoming)
-        playlist.getOrNull(currentIndex + 1)?.let { prepareStandbyWhenSettled(it) }
+        effectivePlaylist.getOrNull(currentIndex + 1)?.let { prepareStandbyWhenSettled(it) }
 
         // Continuous queue auto-refill: fewer than 20 tracks left in My Wave
-        if (_currentSource.value == PlaylistSource.VIBE && playlist.size - currentIndex <= 20) {
+        if (_currentSource.value == PlaylistSource.VIBE && effectivePlaylist.size - currentIndex <= 20) {
             wave.fetchMore()
         }
         if (_currentSource.value == PlaylistSource.VIBE && track.isStreamed) {
@@ -514,8 +554,31 @@ class PlaybackController @Inject constructor(
 
     fun playMyVibe() {
         if (blocked()) return
+        if (networkMonitor.isCurrentlyConnected() && blockedStreamHost != null) {
+            blockedStreamHost = null
+            blockedStreamHostAtMs = 0L
+        }
         if (isOffline()) {
-            playOfflineMix(ReturnPoint(PlaylistSource.VIBE, emptyList(), null))
+            isInitialVibeWaitJob?.cancel()
+            _currentSource.value = PlaylistSource.VIBE
+            _isStarting.value = true
+            val request = ++startRequestId
+            isInitialVibeWaitJob = scope.launch {
+                val recovered = withTimeoutOrNull(INITIAL_VIBE_WAIT_MS) {
+                    networkMonitor.isConnectedFlow.first { it }
+                    serverAnswersNow()
+                } == true
+                if (request != startRequestId) return@launch
+                if (recovered) {
+                    blockedStreamHost = null
+                    blockedStreamHostAtMs = 0L
+                    updateLink(LinkReason.SERVER_ANSWERED) { onServerReachable() }
+                    playMyVibe()
+                } else {
+                    _isStarting.value = false
+                    playOfflineMix(ReturnPoint(PlaylistSource.VIBE, emptyList(), null))
+                }
+            }
             return
         }
         _currentSource.value = PlaylistSource.VIBE
@@ -572,7 +635,10 @@ class PlaybackController @Inject constructor(
             updateQueueKeepingStandby { queue -> PlaybackQueue.shuffledAround(queue, currentId, { it.idString }) }
             _shuffled.value = true
         }
-        scope.launch { persistSession() }
+        scope.launch {
+            settingsRepository.setShufflePinned(_shuffled.value)
+            persistSession()
+        }
     }
 
     fun cycleRepeatMode() {
@@ -621,6 +687,11 @@ class PlaybackController @Inject constructor(
 
     fun play() {
         if (blocked()) return
+        offlineSkipDepth = 0
+        if (networkMonitor.isCurrentlyConnected() && blockedStreamHost != null) {
+            blockedStreamHost = null
+            blockedStreamHostAtMs = 0L
+        }
         val current = _currentTrack.value
         if (current == null) {
             playMyVibe()
@@ -629,6 +700,15 @@ class PlaybackController @Inject constructor(
         // A start is already in flight (e.g. a second Play from a headset): don't restart it
         if (_isStarting.value) return
         if (playerRepository.currentTrackId.value == current.idString) {
+            if (current.isRadio) {
+                val pausedMs = afterRest.pausedFor()
+                if (pausedMs != null && pausedMs >= RADIO_RECONNECT_PAUSE_MS) {
+                    afterRest.onPlaying()
+                    journal.record(PlaybackJournal.Kind.REOPENED_AFTER_REST, title = current.title, valueMs = pausedMs)
+                    resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
+                    return
+                }
+            }
             // The head unit slept with the track paused: its link and sound output are gone, it opens afresh
             val rested = afterRest.staleFor()
             if (rested == null) {
@@ -1073,6 +1153,7 @@ class PlaybackController @Inject constructor(
         val coverUrl = coverUrlFor(track)
         _isStarting.value = true
         _streamQuality.value = null
+        _isOriginalVersion.value = false
 
         if (track.isRadio) {
             val station = stationFor(trackId)
@@ -1080,12 +1161,22 @@ class PlaybackController @Inject constructor(
                 _isStarting.value = false
                 return
             }
-            playerRepository.playTrack(trackId, station.streamUrl, title, artist, coverUrl, crossfade, 0L)
+            playerRepository.playTrack(trackId, station.streamUrl, title, artist, coverUrl, crossfade, 0L, track.albums.firstOrNull()?.title)
             return
         }
         if (track.isLocal) {
             playLocalFile(track, crossfade, startPositionMs)
             return
+        }
+        if (!isOffline() && trackId !in failedBypassTrackIds) {
+            censorBypass.audioUrlFor(trackId)?.let { bypassUrl ->
+                _isOriginalVersion.value = true
+                _streamQuality.value = context.getString(R.string.original_version_badge)
+                streamingTrackId = trackId
+                playingCopyId = null
+                playerRepository.playTrack(trackId, bypassUrl, title, artist, coverUrl, crossfade, startPositionMs, track.albums.firstOrNull()?.title)
+                return
+            }
         }
 
         val downloaded = preloadManager.hasPlayableCopy(trackId)
@@ -1093,7 +1184,7 @@ class PlaybackController @Inject constructor(
             publishQuality(trackId)
             streamingTrackId = null
             playingCopyId = null
-            playerRepository.playTrack(trackId, "", title, artist, coverUrl, crossfade, startPositionMs)
+            playerRepository.playTrack(trackId, "", title, artist, coverUrl, crossfade, startPositionMs, track.albums.firstOrNull()?.title)
             return
         }
         when (RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(trackId))) {
@@ -1133,7 +1224,7 @@ class PlaybackController @Inject constructor(
         _streamQuality.value = localMusic.qualityOf(track.idString)
         streamingTrackId = null
         playingCopyId = null
-        playerRepository.playTrack(track.idString, uri, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs)
+        playerRepository.playTrack(track.idString, uri, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs, track.albums.firstOrNull()?.title)
     }
 
     /**
@@ -1178,7 +1269,7 @@ class PlaybackController @Inject constructor(
             streamingTrackId = trackId
             playingCopyId = null
             journal.record(PlaybackJournal.Kind.LIGHT, track.title)
-            playerRepository.playTrack(trackId, light.url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs)
+            playerRepository.playTrack(trackId, light.url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs, track.albums.firstOrNull()?.title)
         }
     }
 
@@ -1252,13 +1343,14 @@ class PlaybackController @Inject constructor(
         publishQuality(trackId)
         streamingTrackId = trackId
         playingCopyId = null
-        playerRepository.playTrack(trackId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs)
+        playerRepository.playTrack(trackId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs, track.albums.firstOrNull()?.title)
     }
 
     private fun playCopy(track: TrackDetailsDto, crossfade: Boolean, startPositionMs: Long) {
         val trackId = track.idString
         val file = reserve.fileOf(trackId)
         if (file == null) {
+            reserve.evictInMemory(trackId)
             scope.launch { reserve.remove(trackId) }
             _isStarting.value = false
             skipToNextOnDevice(track)
@@ -1269,7 +1361,7 @@ class PlaybackController @Inject constructor(
         _streamQuality.value = reserve.qualityOf(trackId)?.let { context.getString(R.string.quality_from_cache, it.codec.uppercase(), it.bitrateKbps) }
         streamingTrackId = null
         playingCopyId = trackId
-        playerRepository.playTrack(trackId, file.toUri().toString(), track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs)
+        playerRepository.playTrack(trackId, file.toUri().toString(), track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs, track.albums.firstOrNull()?.title)
     }
 
     /**
@@ -1373,7 +1465,7 @@ class PlaybackController @Inject constructor(
             streamingTrackId = null
             playingCopyId = trackId
             journal.record(PlaybackJournal.Kind.COPY, track.title, progress.value)
-            playerRepository.switchSource(trackId, copy, track.title, artist, coverUrlFor(track))
+            playerRepository.switchSource(trackId, copy, track.title, artist, coverUrlFor(track), track.albums.firstOrNull()?.title)
             return true
         }
         val playing = preloadManager.qualityOf(trackId)
@@ -1383,7 +1475,7 @@ class PlaybackController @Inject constructor(
             if (_currentTrack.value?.idString != trackId || !steadiness.uneven) return@launch
             _streamQuality.value = context.getString(R.string.quality_light, light.quality.codec.uppercase(), light.quality.bitrateKbps)
             journal.record(PlaybackJournal.Kind.LIGHT, track.title)
-            playerRepository.switchSource(trackId, light.url, track.title, artist, coverUrlFor(track))
+            playerRepository.switchSource(trackId, light.url, track.title, artist, coverUrlFor(track), track.albums.firstOrNull()?.title)
         }
         return true
     }
@@ -1405,21 +1497,33 @@ class PlaybackController @Inject constructor(
         val reachable = networkMonitor.isCurrentlyConnected() &&
             (networkMonitor.isYandexReachable(SERVER_CHECK_TIMEOUT_MS) || networkMonitor.isYandexReachable(SERVER_CHECK_TIMEOUT_MS))
         // The service answers, but the server of the stream does not: a network that lets only some addresses
-        // through ("белые списки"). The music goes on from what is on the device, not track after failing track
+        // through ("белые списки"). Only set temporary TTL block — never poison global link as NONE if API answers.
         val streamsBlocked = reachable && streamHost != null && !streamServerAnswers(streamHost)
         blockedStreamHost = if (streamsBlocked) streamHost else null
+        blockedStreamHostAtMs = if (streamsBlocked) SystemClock.elapsedRealtime() else 0L
         val reason = when {
             streamsBlocked -> LinkReason.STREAMS_BLOCKED
             reachable -> why
             else -> LinkReason.SERVER_SILENT
         }
-        updateLink(reason) { onTrouble(reachable && !streamsBlocked) }
+        updateLink(reason) { onTrouble(reachable) }
+    }
+
+    private fun activeBlockedStreamHost(): String? {
+        val host = blockedStreamHost ?: return null
+        val setAt = blockedStreamHostAtMs
+        if (setAt > 0L && SystemClock.elapsedRealtime() - setAt >= BLOCKED_STREAM_TTL_MS) {
+            blockedStreamHost = null
+            blockedStreamHostAtMs = 0L
+            return null
+        }
+        return host
     }
 
     /** The server the streams come from answers at all (twice, as for the service). */
     /** The link is back: connected, Yandex answers, and the stream server that was blocked answers too. */
     private suspend fun serverAnswersAgain(): Boolean {
-        val blocked = blockedStreamHost
+        val blocked = activeBlockedStreamHost()
         return networkMonitor.isCurrentlyConnected() && networkMonitor.isYandexReachable(SERVER_CHECK_TIMEOUT_MS) &&
             (blocked == null || streamServerAnswers(blocked))
     }
@@ -1434,6 +1538,8 @@ class PlaybackController @Inject constructor(
     /** The server of streams found not answering while the service did; null while streams get through. */
     @Volatile
     private var blockedStreamHost: String? = null
+    @Volatile
+    private var blockedStreamHostAtMs: Long = 0L
 
     /** Whether the streams may be tried again after they failed, and how long to wait (see [StreamReturn]). */
     private val streamReturn = StreamReturn { SystemClock.elapsedRealtime() }
@@ -1468,6 +1574,9 @@ class PlaybackController @Inject constructor(
                     waitingForConnection = false
                     play()
                 }
+                if (state == LinkState.GOOD && returnPoint?.source == PlaylistSource.VIBE) {
+                    returnFromOfflineMix()
+                }
                 // Soon at first (a short drop), then every half-minute
                 var pause = SERVER_CHECK_FIRST_MS
                 while (state == LinkState.NONE) {
@@ -1475,6 +1584,7 @@ class PlaybackController @Inject constructor(
                     pause = SERVER_CHECK_INTERVAL_MS
                     if (serverAnswersAgain()) {
                         blockedStreamHost = null
+                        blockedStreamHostAtMs = 0L
                         updateLink(LinkReason.SERVER_ANSWERED) { onServerReachable() }
                     }
                 }
@@ -1548,6 +1658,13 @@ class PlaybackController @Inject constructor(
             onLocalFailure(current, failure)
             return
         }
+        if (_isOriginalVersion.value) {
+            failedBypassTrackIds += failure.trackId
+            _isOriginalVersion.value = false
+            Log.w(TAG, "Original version failed for ${failure.trackId}, falling back to default stream")
+            resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
+            return
+        }
 
         preloadManager.evictUrl(failure.trackId)
         if (failure.reason == STUCK_OUTPUT) {
@@ -1572,12 +1689,20 @@ class PlaybackController @Inject constructor(
             hasCopy = !copyFailed && reserve.has(failure.trackId),
             weakLink = _linkState.value == LinkState.WEAK,
             networkFailure = networkFailure,
-            deviceHasMusic = networkFailure && deviceHasMusic()
+            deviceHasMusic = networkFailure && deviceHasMusic(),
+            radioRetryCount = if (current.isRadio) radioRetryCount else null
         )
         // The streams failed the music: the way back to them is a trial, and not at once
         if (networkFailure && current.isStreamed) streamReturn.onStreamsFailed()
-        journal.record(PlaybackJournal.Kind.ERROR, current.title, failure.positionMs, action.ordinal, failure.reason)
-        if (PlaybackQueue.isNetworkFailure(failure.reason) && failure.streamHost != null) {
+        journal.record(
+            PlaybackJournal.Kind.ERROR,
+            current.title,
+            if (current.isRadio) 0L else failure.positionMs,
+            action.ordinal,
+            if (current.isRadio && action == Recovery.RETRY) "RADIO_RECONNECT" else failure.reason
+        )
+        // Radio CDN hosts should not poison Yandex Music connectivity state.
+        if (!current.isRadio && PlaybackQueue.isNetworkFailure(failure.reason) && failure.streamHost != null) {
             scope.launch { reportTrouble(LinkReason.STREAM_FAILED, failure.streamHost) }
         }
         when (action) {
@@ -1597,19 +1722,32 @@ class PlaybackController @Inject constructor(
                 }
             }
             Recovery.RETRY -> {
-                retriedTrackId = failure.trackId
-                Log.w(TAG, "Retrying ${failure.trackId} from ${failure.positionMs} ms after ${failure.reason}")
-                resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
+                if (current.isRadio) {
+                    val attempt = ++radioRetryCount
+                    radioRetryJob?.cancel()
+                    radioRetryJob = scope.launch {
+                        delay(1_500L * attempt)
+                        if (_currentTrack.value?.idString == current.idString) {
+                            Log.w(TAG, "Reconnecting live radio ${current.idString} (attempt $attempt)")
+                            resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
+                        }
+                    }
+                } else {
+                    retriedTrackId = failure.trackId
+                    Log.w(TAG, "Retrying ${failure.trackId} from ${failure.positionMs} ms after ${failure.reason}")
+                    resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
+                }
             }
             Recovery.STOP -> {
                 consecutiveFailedTracks = 0
+                radioRetryCount = 0
                 retriedTrackId = null
                 _isStarting.value = false
                 playerRepository.stop()
                 // A station that went silent with the connection comes back with it
                 waitingForConnection = isOffline()
                 // Keep the track on screen so Play retries it
-                restoredPositionMs.value = failure.positionMs
+                restoredPositionMs.value = if (current.isRadio) 0L else failure.positionMs
                 showMessage(context.getString(if (current.isRadio) R.string.msg_station_unavailable else R.string.msg_playback_failed))
             }
             Recovery.SKIP -> {
@@ -1686,15 +1824,30 @@ class PlaybackController @Inject constructor(
      * No connection and the queue has nothing more on the device: the rest of the reserve (what has not
      * been heard first), then the downloads, shuffled. With nothing at all the music waits for the connection.
      */
-    private fun playOfflineMix(leaving: ReturnPoint, emptyMessage: Int = R.string.msg_offline_no_downloads, playingMessage: Int? = null) {
+    private fun playOfflineMix(
+        leaving: ReturnPoint,
+        emptyMessage: Int = R.string.msg_offline_no_downloads,
+        playingMessage: Int? = null,
+        excludeTrackId: String? = null
+    ) {
+        if (++offlineSkipDepth > MAX_OFFLINE_SKIP_DEPTH) {
+            offlineSkipDepth = 0
+            _isStarting.value = false
+            waitingForConnection = true
+            journal.expectPause(StopCause.OFFLINE)
+            playerRepository.pause()
+            showMessage(context.getString(emptyMessage))
+            return
+        }
         val reserved = ReservePolicy.playOrder(reserve.entries.value.values) { it in recentPlayedTrackIds }
             .map { it.track }
-            .filterNot { preloadManager.hasPlayableCopy(it.idString) }
-        val downloaded = libraryTracks.filter { preloadManager.hasPlayableCopy(it.idString) }.shuffled()
+            .filter { it.idString != excludeTrackId && !preloadManager.hasPlayableCopy(it.idString) && reserve.fileOf(it.idString) != null }
+        val downloaded = libraryTracks.filter { it.idString != excludeTrackId && preloadManager.hasPlayableCopy(it.idString) }.shuffled()
         // Nothing of the service on the device: the user's own music plays rather than silence
         val own = if (reserved.isEmpty() && downloaded.isEmpty()) localMusic.toDtos(localMusic.library.value.tracks).shuffled() else emptyList()
         val mix = (reserved + downloaded + own).distinctBy { it.idString }
         if (mix.isEmpty()) {
+            offlineSkipDepth = 0
             _isStarting.value = false
             waitingForConnection = true
             journal.expectPause(StopCause.OFFLINE)
@@ -1717,7 +1870,7 @@ class PlaybackController @Inject constructor(
     private fun onWaveStuck() {
         _isStarting.value = false
         val why = when {
-            blockedStreamHost != null -> WAVE_STUCK_BLOCKED
+            activeBlockedStreamHost() != null -> WAVE_STUCK_BLOCKED
             isOffline() -> WAVE_STUCK_OFFLINE
             else -> WAVE_STUCK_NOTHING_NEW
         }
@@ -1732,15 +1885,29 @@ class PlaybackController @Inject constructor(
     /** The next track after [from] that is on the device, otherwise the mix of what is. */
     private fun skipToNextOnDevice(from: TrackDetailsDto) {
         if (from.isRadio) {
+            offlineSkipDepth = 0
             playerRepository.stop()
             waitingForConnection = true
             showMessage(context.getString(R.string.msg_station_unavailable))
             return
         }
+        if (++offlineSkipDepth > MAX_OFFLINE_SKIP_DEPTH) {
+            offlineSkipDepth = 0
+            _isStarting.value = false
+            waitingForConnection = true
+            journal.expectPause(StopCause.OFFLINE)
+            playerRepository.pause()
+            showMessage(context.getString(R.string.msg_offline_no_downloads))
+            return
+        }
         val queue = _currentPlaylist.value
         val start = queue.indexOfFirst { it.idString == from.idString }
-        val next = PlaybackQueue.nextMatching(queue, start) { isOnDevice(it) }
-        if (next != null) playTrack(queue[next].idString, queue, chosen = false) else playOfflineMix(ReturnPoint(_currentSource.value, queue, from.idString))
+        val next = PlaybackQueue.nextMatching(queue, start) { it.idString != from.idString && isOnDevice(it) }
+        if (next != null) {
+            playTrack(queue[next].idString, queue, chosen = false)
+        } else {
+            playOfflineMix(ReturnPoint(_currentSource.value, queue, from.idString), excludeTrackId = from.idString)
+        }
     }
 
     private fun prepareNextTrackInQueue() {
@@ -1770,7 +1937,11 @@ class PlaybackController @Inject constructor(
      */
     private fun prepareStandbyWhenSettled(track: TrackDetailsDto) {
         standbyJob?.cancel()
-        val current = _currentTrack.value?.idString
+        val currentTrack = _currentTrack.value
+        val current = currentTrack?.idString
+        // Avoid spinning up a second decoder/AudioTrack on the very first second for local/downloaded tracks;
+        // PlayerRepositoryImpl's prepareNextTrackEvent fires 25s before track end.
+        if (current != null && (currentTrack.isLocal || preloadManager.hasPlayableCopy(current))) return
         standbyJob = scope.launch {
             while (playerRepository.inTransition || playerRepository.bufferedAheadMs < RESERVE_HEADROOM_MS || playerRepository.currentTrackId.value != current) {
                 if (_currentTrack.value?.idString != current) return@launch
@@ -1788,17 +1959,22 @@ class PlaybackController @Inject constructor(
             val nextId = track.idString
             val url = when {
                 track.isLocal -> track.localUri ?: return@launch
+                currentLink() != LinkState.NONE && nextId !in failedBypassTrackIds ->
+                    censorBypass.audioUrlFor(nextId) ?: when {
+                        preloadManager.hasPlayableCopy(nextId) -> ""
+                        RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(nextId)) == TrackOrigin.COPY -> copyUri(nextId) ?: return@launch
+                        smoothOrigin(nextId) == SmoothOrigin.COPY -> copyUri(nextId) ?: return@launch
+                        smoothOrigin(nextId) == SmoothOrigin.LIGHT_STREAM -> lightStream(nextId)?.url ?: return@launch
+                        else -> preloadManager.getOrFetchUrl(nextId)?.let { stream ->
+                            val copy = reserve.qualityOf(nextId)
+                            if (copy != null && RoadPlan.copyIsEnough(preloadManager.qualityOf(nextId), copy)) copyUri(nextId) ?: stream else stream
+                        } ?: return@launch
+                    }
                 preloadManager.hasPlayableCopy(nextId) -> ""
                 RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(nextId)) == TrackOrigin.COPY -> copyUri(nextId) ?: return@launch
-                currentLink() == LinkState.NONE -> return@launch
-                smoothOrigin(nextId) == SmoothOrigin.COPY -> copyUri(nextId) ?: return@launch
-                smoothOrigin(nextId) == SmoothOrigin.LIGHT_STREAM -> lightStream(nextId)?.url ?: return@launch
-                else -> preloadManager.getOrFetchUrl(nextId)?.let { stream ->
-                    val copy = reserve.qualityOf(nextId)
-                    if (copy != null && RoadPlan.copyIsEnough(preloadManager.qualityOf(nextId), copy)) copyUri(nextId) ?: stream else stream
-                } ?: return@launch
+                else -> return@launch
             }
-            playerRepository.prepareNextTrack(nextId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track))
+            playerRepository.prepareNextTrack(nextId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), track.albums.firstOrNull()?.title)
         }
     }
 
@@ -1900,7 +2076,8 @@ class PlaybackController @Inject constructor(
                 queue = PlaybackQueue.snapshotWindow(queue, index).ifEmpty { listOf(current) },
                 currentTrackId = current.idString,
                 positionMs = progress.value,
-                waveSeed = _waveSeed.value.takeIf { _currentSource.value == PlaylistSource.VIBE }
+                waveSeed = _waveSeed.value.takeIf { _currentSource.value == PlaylistSource.VIBE },
+                shuffled = _shuffled.value
             )
         )
     }
@@ -1937,6 +2114,7 @@ class PlaybackController @Inject constructor(
             queue
         }
         _currentTrack.value = track
+        _shuffled.value = snapshot.shuffled && PlaybackQueue.supportsRepeatAndShuffle(source, track.isRadio)
         restoredPositionMs.value = if (track.isRadio) 0L else snapshot.positionMs
     }
 
@@ -1972,6 +2150,11 @@ class PlaybackController @Inject constructor(
         private const val RESUMPTION_START_TIMEOUT_MS = 4_000L
         /** Longest a stream may keep buffering before we treat the stall as a failure and recover. */
         private const val BUFFERING_TIMEOUT_MS = 15_000L
+        private const val RADIO_BUFFERING_TIMEOUT_MS = 30_000L
+        private const val RADIO_RECONNECT_PAUSE_MS = 8_000L
+        private const val INITIAL_VIBE_WAIT_MS = 5_000L
+        private const val BLOCKED_STREAM_TTL_MS = 180_000L
+        private const val MAX_OFFLINE_SKIP_DEPTH = 8
         /** The player's buffer is empty and the music stands: the moment to look at the link. */
         private const val LINK_STALL_MS = 6_000L
 
@@ -2003,6 +2186,6 @@ class PlaybackController @Inject constructor(
         private const val TRACK_SETTLE_MS = 30_000L
         private const val STANDBY_POLL_MS = 500L
         /** Long enough for a slow link to answer: a weak link must not read as no link. */
-        private const val SERVER_CHECK_TIMEOUT_MS = 4_000
+        private const val SERVER_CHECK_TIMEOUT_MS = 6_000
     }
 }

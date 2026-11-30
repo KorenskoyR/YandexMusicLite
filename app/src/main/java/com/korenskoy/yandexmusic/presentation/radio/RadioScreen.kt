@@ -462,9 +462,10 @@ private fun TuningWindow(selected: RadioStation, stations: List<RadioStation>, o
                     drawLine(Color.White, Offset(nx, 0f), Offset(nx, scaleTop + 22.dp.toPx()), 2.dp.toPx())
                 }
         )
+        val dialSize = if (com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp < 240) 9.sp else 11.sp
         Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).offset { IntOffset(0, 0) }, horizontalArrangement = Arrangement.SpaceBetween) {
             listOf("88", "92", "96", "100", "104", "108").forEach {
-                Text(it, color = Color.White.copy(alpha = 0.70f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(it, color = Color.White.copy(alpha = 0.70f), fontSize = dialSize, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }

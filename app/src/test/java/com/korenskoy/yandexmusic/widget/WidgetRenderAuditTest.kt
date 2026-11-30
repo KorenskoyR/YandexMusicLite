@@ -377,7 +377,12 @@ class WidgetRenderAuditTest {
                 }
             }
         }
-        if (result.isNotEmpty()) return result.toList()
+        if (result.isNotEmpty()) {
+            // Ensure compact 4x2 Issue #44 resize profiles are always verified alongside the 24 grids
+            result.add(Profile("player", 320, 88))
+            result.add(Profile("player", 320, 110))
+            return result.toList()
+        }
         return fallbackWidgetProfiles()
     }
 
@@ -394,7 +399,19 @@ class WidgetRenderAuditTest {
             intArrayOf(420, 96, 420, 200, 200, 200),
             intArrayOf(460, 96, 460, 190, 220, 190),
             intArrayOf(340, 64, 340, 170, 340, 170),
-            intArrayOf(180, 60, 180, 110, 180, 320)
+            intArrayOf(180, 60, 180, 110, 180, 320),
+            intArrayOf(540, 112, 540, 240, 240, 240),
+            intArrayOf(320, 76, 320, 160, 160, 160),
+            intArrayOf(520, 96, 520, 200, 220, 200),
+            intArrayOf(360, 64, 360, 150, 150, 150),
+            intArrayOf(480, 104, 480, 220, 220, 220),
+            intArrayOf(300, 72, 300, 160, 160, 160),
+            intArrayOf(296, 68, 296, 148, 144, 148),
+            intArrayOf(384, 92, 384, 196, 192, 196),
+            intArrayOf(280, 68, 280, 144, 136, 144),
+            intArrayOf(580, 124, 580, 268, 268, 268),
+            intArrayOf(500, 112, 500, 232, 232, 232),
+            intArrayOf(420, 96, 420, 208, 200, 208)
         )
         val out = linkedSetOf<Profile>()
         for (g in grids) {
@@ -402,6 +419,8 @@ class WidgetRenderAuditTest {
             out.add(Profile("player", g[2], g[3]))
             out.add(Profile("cover", g[4], g[5]))
         }
+        out.add(Profile("player", 320, 88))
+        out.add(Profile("player", 320, 110))
         return out.toList()
     }
 
@@ -417,6 +436,8 @@ class WidgetRenderAuditTest {
             Profile("player", 472, 353),
             Profile("player", 540, 250),
             Profile("player", 320, 160),
+            Profile("player", 320, 110),
+            Profile("player", 320, 88),
             Profile("player", 250, 110),
             Profile("player", 180, 110),
             Profile("cover", 216, 353),
@@ -432,6 +453,7 @@ class WidgetRenderAuditTest {
             Profile("line", 320, 72),
             Profile("line", 472, 157),
             Profile("player", 320, 160),
+            Profile("player", 320, 110),
             Profile("player", 472, 353),
             Profile("cover", 160, 160),
             Profile("cover", 216, 353),

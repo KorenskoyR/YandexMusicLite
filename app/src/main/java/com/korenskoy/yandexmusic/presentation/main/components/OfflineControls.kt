@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.download.OfflineState
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
+import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 
 /**
@@ -47,9 +48,10 @@ fun OfflineButton(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp
 ) {
+    val palette = HiFi.palette
     when (state) {
         OfflineState.None -> GlassCircleButton(onClick = onDownload, contentDescription = stringResource(R.string.offline_download_cd), modifier = modifier, size = size) {
-            Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            Icon(Icons.Rounded.Download, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
         }
         is OfflineState.Downloading -> {
             val fraction by animateFloatAsState(
@@ -60,14 +62,14 @@ fun OfflineButton(
             GlassCircleButton(onClick = onStop, contentDescription = stringResource(R.string.offline_stop_cd, state.done, state.total), modifier = modifier, size = size) {
                 Canvas(Modifier.fillMaxSize().padding(3.dp)) {
                     val stroke = 3.dp.toPx()
-                    drawArc(Color.White.copy(alpha = 0.14f), 0f, 360f, false, style = Stroke(stroke))
-                    drawArc(Color.White.copy(alpha = 0.92f), -90f, 360f * fraction.coerceAtLeast(0.02f), false, style = Stroke(stroke, cap = StrokeCap.Round))
+                    drawArc(palette.textPrimary.copy(alpha = 0.16f), 0f, 360f, false, style = Stroke(stroke))
+                    drawArc(palette.textPrimary.copy(alpha = 0.92f), -90f, 360f * fraction.coerceAtLeast(0.02f), false, style = Stroke(stroke, cap = StrokeCap.Round))
                 }
-                Box(Modifier.align(Alignment.Center).size(13.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
+                Box(Modifier.align(Alignment.Center).size(13.dp).clip(RoundedCornerShape(3.dp)).background(palette.textPrimary))
             }
         }
         is OfflineState.Done -> GlassCircleButton(onClick = onAskRemove, contentDescription = stringResource(R.string.offline_done_cd), modifier = modifier, size = size) {
-            Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+            Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -75,27 +77,28 @@ fun OfflineButton(
 /** Under the playlist's title: "Скачиваем: 3 из 34" while it downloads, "Скачан · 412 МБ" once it is on the device. */
 @Composable
 fun OfflineCaption(state: OfflineState) {
+    val palette = HiFi.palette
     when (state) {
         OfflineState.None -> Unit
         is OfflineState.Downloading -> {
             Text(
                 stringResource(R.string.offline_downloading, state.done, state.total),
-                color = Color.White.copy(alpha = 0.86f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary.copy(alpha = 0.86f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 6.dp)
             )
-            Text(stringResource(R.string.offline_downloading_hint), color = Color.White.copy(alpha = 0.56f), fontSize = 12.sp)
+            Text(stringResource(R.string.offline_downloading_hint), color = palette.textSecondary, fontSize = 12.sp)
         }
         is OfflineState.Done -> {
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = Color.White.copy(alpha = 0.86f), modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     if (state.complete) stringResource(R.string.offline_done, formatSize(state.bytes))
                     else stringResource(R.string.offline_partly, state.done, state.total, formatSize(state.bytes)),
-                    color = Color.White.copy(alpha = 0.86f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                    color = palette.textPrimary.copy(alpha = 0.86f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                 )
             }
-            Text(stringResource(R.string.offline_done_hint), color = Color.White.copy(alpha = 0.56f), fontSize = 12.sp)
+            Text(stringResource(R.string.offline_done_hint), color = palette.textSecondary, fontSize = 12.sp)
         }
     }
 }

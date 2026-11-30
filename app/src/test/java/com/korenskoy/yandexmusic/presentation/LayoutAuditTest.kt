@@ -100,11 +100,11 @@ import kotlin.math.min
  * The layout of every main screen on the screens the app meets: phones, standing and flat head units, the
  * interface scale at 80% and 120%. On each, every button is wholly on the screen (or reachable by scrolling),
  * not covered by another, at least 40 dp to hit, and no text is cut.
+ *
+ * Sharded into 8 test classes ([LayoutAuditPart1Test]..[LayoutAuditPart8Test]) over the 136 geometry clusters
+ * loaded dynamically from `devices_and_dpi.json` (with CI fallback), so `-PtestForks=8` runs all clusters cleanly.
  */
-@RunWith(ParameterizedRobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
-class LayoutAuditTest(private val screen: String, private val qualifiers: String, private val scale: Float) {
+abstract class LayoutAuditBase(private val screen: String, private val qualifiers: String, private val scale: Float) {
 
     /** The screen's size and density, set before the activity of the compose rule starts. */
     @get:Rule(order = 0)
@@ -150,7 +150,10 @@ class LayoutAuditTest(private val screen: String, private val qualifiers: String
         compose.mainClock.autoAdvance = false
         compose.setContent {
             val system = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(system.density * scale, system.fontScale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(system.density * scale, system.fontScale),
+                com.korenskoy.yandexmusic.utils.LocalInterfaceScale provides scale
+            ) {
                 YandexMusicTheme(darkTheme = darkTheme) {
                     CompositionLocalProvider(
                         LocalArtworkTint provides tint,
@@ -199,7 +202,9 @@ class LayoutAuditTest(private val screen: String, private val qualifiers: String
             coverOnRight = wheelOnLeft,
             repeatMode = if (repeatAndShuffle) RepeatMode.ONE else RepeatMode.OFF,
             shuffled = repeatAndShuffle,
-            showRepeatAndShuffle = repeatAndShuffle
+            showRepeatAndShuffle = repeatAndShuffle,
+            onShareClick = {},
+            isOriginalVersion = repeatAndShuffle
         )
     }
 
@@ -233,7 +238,7 @@ class LayoutAuditTest(private val screen: String, private val qualifiers: String
             shuffled = shuffled, onOpenSettings = {}, onVoiceSearch = {}, waveTuning = WaveTuning(),
             radio = radio, initialStationsOpen = stationsOpen, isLiked = onRadio,
             playlists = carPlaylists(tracks[1].idString), initialPlaylistsOpen = playlistsOpen, layout = layout,
-            steeringWheelOnLeft = wheelOnLeft, underCover = underCover, repeatMode = repeatMode
+            steeringWheelOnLeft = wheelOnLeft, underCover = underCover, repeatMode = repeatMode, onShareClick = {}
         )
     }
 
@@ -593,6 +598,84 @@ class LayoutAuditTest(private val screen: String, private val qualifiers: String
             }
             "tamper_dark" -> show(darkTheme = true) { TamperBannerOverlay() }
             "tamper_light" -> show(darkTheme = false) { TamperBannerOverlay() }
+            "playback_journal" -> show(darkTheme = true) {
+                val journalSnapshot = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Snapshot(
+                    events = listOf(
+                        com.korenskoy.yandexmusic.data.player.PlaybackJournal.Event(
+                            atMs = FIXED_TIME - 120_000L,
+                            kind = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.WAVE_BATCH,
+                            valueMs = 5L,
+                            count = 1
+                        ),
+                        com.korenskoy.yandexmusic.data.player.PlaybackJournal.Event(
+                            atMs = FIXED_TIME - 60_000L,
+                            kind = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.ERROR,
+                            title = "Rock FM",
+                            detail = "BUFFERING_TIMEOUT"
+                        )
+                    ),
+                    summary = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Summary(playedMs = 900_000L, waveOffered = 5, errors = 1)
+                )
+                com.korenskoy.yandexmusic.presentation.main.components.PlaybackJournalDialog(
+                    snapshot = journalSnapshot, onShare = {}, onClear = {}, onDismiss = {}
+                )
+            }
+            "playback_journal_light" -> show(darkTheme = false) {
+                val journalSnapshot = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Snapshot(
+                    events = listOf(
+                        com.korenskoy.yandexmusic.data.player.PlaybackJournal.Event(
+                            atMs = FIXED_TIME - 120_000L,
+                            kind = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.WAVE_BATCH,
+                            valueMs = 5L,
+                            count = 1
+                        )
+                    ),
+                    summary = com.korenskoy.yandexmusic.data.player.PlaybackJournal.Summary(playedMs = 900_000L, waveOffered = 5)
+                )
+                com.korenskoy.yandexmusic.presentation.main.components.PlaybackJournalDialog(
+                    snapshot = journalSnapshot, onShare = {}, onClear = {}, onDismiss = {}
+                )
+            }
+            "wave_tune_light" -> show(darkTheme = false) { WaveTuneSheet(WaveTuning(), onChange = {}, onDismiss = {}) }
+            "car_tune_light" -> car(tune = true, darkTheme = false)
+            "share_track" -> show(darkTheme = true) { com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(tracks[1], onDismiss = {}) }
+            "share_track_light" -> show(darkTheme = false) { com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(tracks[1], onDismiss = {}) }
+            "update_light" -> show(darkTheme = false) {
+                UpdateDialog(
+                    updateInfo = UpdateCheckResult.UpdateAvailable("1.17.0", "Yandex Music Lite v1.17.0", "• Исправления и улучшения", "https://github.com/x.apk", 9_000_000L),
+                    downloadProgress = 1f,
+                    statusMessage = "Файл сохранён",
+                    hasInstallPermission = false,
+                    onStartDownload = {},
+                    onInstall = {},
+                    onDismiss = {},
+                    permissionSettingsFailed = true,
+                    onSaveFile = {},
+                    onShareOrSave = {},
+                    onCopyLink = {}
+                )
+            }
+            "account_management_light" -> show(darkTheme = false) {
+                val accs = listOf(
+                    com.korenskoy.yandexmusic.domain.model.UserAccount("1", "ivan.petrov", "Иван Петров", "tok1", hasPlus = true),
+                    com.korenskoy.yandexmusic.domain.model.UserAccount("2", "guest", "Гостевой", "tok2", hasPlus = false)
+                )
+                com.korenskoy.yandexmusic.presentation.account.AccountManagementDialog(
+                    accounts = accs, activeAccount = accs[0], defaultAccountUid = accs[0].uid,
+                    onSwitchAccount = {}, onRemoveAccount = {}, onAddNewAccount = {},
+                    onLogoutCurrent = {}, onLogoutAll = {}, onDismiss = {}
+                )
+            }
+            "equalizer_light" -> show(darkTheme = false) {
+                val rock = com.korenskoy.yandexmusic.data.player.AppEqualizer.BUILT_IN.first { it.id == "rock" }
+                val eq = com.korenskoy.yandexmusic.data.player.AppEqualizer.State(
+                    settings = com.korenskoy.yandexmusic.data.player.eq.EqSettings(enabled = true, gains = rock.gains, bass = 3f, treble = 2f),
+                    presetId = rock.id,
+                    presets = com.korenskoy.yandexmusic.data.player.AppEqualizer.BUILT_IN +
+                        com.korenskoy.yandexmusic.data.player.AppEqualizer.Preset("custom_1", "Моя в машине", rock.gains, custom = true)
+                )
+                SettingsSheet(state = SettingsUiState(appEqualizer = eq, equalizerAvailable = true), actions = SettingsActions(), onDismiss = {}, initialPage = SettingsPage.EQUALIZER)
+            }
             else -> error(screen)
         }
         keepPictures()
@@ -620,31 +703,30 @@ class LayoutAuditTest(private val screen: String, private val qualifiers: String
 
     companion object {
         private const val FIXED_TIME = 1_792_567_800_000L
+    }
+}
 
-        private val SCREENS = listOf(
-            "wave_paused", "wave_playing", "wave_mini", "wave_tune", "player", "player_lyrics", "track_menu", "mini_player",
-            "settings_interface", "settings_playback", "library", "search", "radio",
-            "car", "car_tune", "car_queue", "car_lyrics", "car_liked", "car_radio", "car_stations",
-            "car_playlists", "car_three", "car_right", "car_tune_right", "car_queue_right", "car_lyrics_right",
-            "car_liked_right", "car_radio_right", "car_stations_right", "car_playlists_right", "car_three_right",
-            "car_next", "car_next_right", "account_management", "startup_account_picker", "quality_details",
-            "crash_log", "playlist_name_dialog", "voice_listening", "queue_sheet", "playlist_screen",
-            "catalog_album", "local_music",
-            "player_right", "player_lyrics_right", "auth_strip", "auth_code", "settings_drives", "settings_no_drive",
-            "settings_about", "settings_support", "no_plus", "update_failed", "equalizer",
-            "player_repeat", "player_light", "car_repeat", "car_light", "search_topchart", "search_light",
-            "settings_schedule", "settings_light", "radio_light", "tamper_dark", "tamper_light"
-        )
+internal object LayoutAuditMatrix {
+    private val QUALIFIER_REGEX = Regex("""^w\d+dp-h\d+dp-(port|land)-.+$""")
 
-        /**
-         * The screens the app meets, each as the window it gives in dp (pixels ÷ density) with the density bucket it
-         * draws in; the scale the interface may get on top of it. Gathered for 1.15 from the market as a whole:
-         * phones by StatCounter's most common viewports, tablets by the common panels, head units by what the
-         * aftermarket sells most (1024×600 and 1280×720 at 9–10″, QLED 1280×720, 2K 2000×1200, 1920×720 bars) and
-         * by the cars' own screens (Geely, Changan, Chery 12.3″ 1920×720, vertical Geely 1440×1920, the Monjaro's
-         * 1760×720 at ~198 dpi, Android Automotive portrait screens), and split windows beside a navigator.
-         */
-        private val SIZES = listOf(
+    private val SCREENS = listOf(
+        "wave_paused", "wave_playing", "wave_mini", "wave_tune", "player", "player_lyrics", "track_menu", "mini_player",
+        "settings_interface", "settings_playback", "library", "search", "radio",
+        "car", "car_tune", "car_queue", "car_lyrics", "car_liked", "car_radio", "car_stations",
+        "car_playlists", "car_three", "car_right", "car_tune_right", "car_queue_right", "car_lyrics_right",
+        "car_liked_right", "car_radio_right", "car_stations_right", "car_playlists_right", "car_three_right",
+        "car_next", "car_next_right", "account_management", "startup_account_picker", "quality_details",
+        "crash_log", "playlist_name_dialog", "voice_listening", "queue_sheet", "playlist_screen",
+        "catalog_album", "local_music",
+        "player_right", "player_lyrics_right", "auth_strip", "auth_code", "settings_drives", "settings_no_drive",
+        "settings_about", "settings_support", "no_plus", "update_failed", "equalizer",
+        "player_repeat", "player_light", "car_repeat", "car_light", "search_topchart", "search_light",
+        "settings_schedule", "settings_light", "radio_light", "tamper_dark", "tamper_light",
+        "playback_journal", "playback_journal_light", "wave_tune_light", "car_tune_light",
+        "share_track", "share_track_light", "update_light", "account_management_light", "equalizer_light"
+    )
+
+    private val FALLBACK_SIZES = listOf(
             // Phones (StatCounter: 360×800, 393×873, 412×915, 384×854, 360×780 the most common Android viewports)
             "w360dp-h800dp-port-xhdpi" to 1f,
             "w393dp-h873dp-port-xxhdpi" to 1f,
@@ -737,12 +819,131 @@ class LayoutAuditTest(private val screen: String, private val qualifiers: String
             "w640dp-h400dp-land-xhdpi" to 1f,
             "w340dp-h520dp-port-xxhdpi" to 1f,
             "w768dp-h640dp-land-mdpi" to 1f,
-            "w900dp-h460dp-land-mdpi" to 1.35f
+            "w900dp-h460dp-land-mdpi" to 1.35f,
+            "w1906dp-h1620dp-land-mdpi" to 1f
         )
 
+    private val ALL_SIZES: List<Pair<String, Float>> by lazy {
+        val candidates = listOf(
+            java.io.File("../.gemini/devices/devices_and_dpi.json"),
+            java.io.File(".gemini/devices/devices_and_dpi.json")
+        )
+        val jsonFile = candidates.firstOrNull { it.isFile }
+        val loaded = linkedSetOf<Pair<String, Float>>()
+        if (jsonFile != null) {
+            runCatching {
+                val root = org.json.JSONObject(jsonFile.readText(Charsets.UTF_8))
+                val devices = root.optJSONArray("devices")
+                if (devices != null) {
+                    for (i in 0 until devices.length()) {
+                        val entry = devices.optJSONObject(i) ?: continue
+                        val q = entry.optString("qualifiers", "").trim()
+                        if (!QUALIFIER_REGEX.matches(q)) continue
+                        val s = entry.optDouble("scale", 1.0).toFloat()
+                        loaded.add(q to s)
+                    }
+                }
+            }
+        }
+        if (loaded.isNotEmpty()) {
+            loaded.addAll(FALLBACK_SIZES)
+            loaded.toList()
+        } else {
+            FALLBACK_SIZES
+        }
+    }
+
+    fun casesForShard(shardIndex: Int, shardCount: Int = 8): List<Array<Any>> {
+        val shardSizes = ALL_SIZES.filterIndexed { index, _ -> index % shardCount == shardIndex }
+        return SCREENS.flatMap { s -> shardSizes.map { (q, k) -> arrayOf<Any>(s, q, k) } }
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart1Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
-        fun cases(): List<Array<Any>> = SCREENS.flatMap { s -> SIZES.map { (q, k) -> arrayOf<Any>(s, q, k) } }
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(0, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart2Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(1, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart3Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(2, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart4Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(3, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart5Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(4, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart6Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(5, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart7Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(6, 8)
+    }
+}
+
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [28, 30, 33, 35, 36], application = Application::class)
+class LayoutAuditPart8Test(screen: String, qualifiers: String, scale: Float) : LayoutAuditBase(screen, qualifiers, scale) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0} {1} x{2}")
+        fun cases(): List<Array<Any>> = LayoutAuditMatrix.casesForShard(7, 8)
     }
 }
 

@@ -63,6 +63,16 @@ class UsbStorage(
     /** The folder picked in the system window; null until one was. */
     val folder: StateFlow<Uri?> = folderUri.map { it?.let(Uri::parse) }.stateIn(scope, SharingStarted.Eagerly, null)
 
+    @Volatile
+    private var cachedFiles: MutableMap<String, Entry>? = null
+    @Volatile
+    private var cachedTree: Uri? = null
+
+    fun invalidateCache() {
+        cachedFiles = null
+        cachedTree = null
+    }
+
     /** The folder as a document, while the drive is in and the permission holds; null otherwise. */
     fun folderDocument(): Uri? {
         val tree = folder.value ?: return null
@@ -137,33 +147,65 @@ class UsbStorage(
                 }
             }
         }.onFailure { Log.w(TAG, "Flash drive not listed", it) }
+        cachedTree = tree
+        cachedFiles = found.toMutableMap()
         return found
     }
 
     /**
      * Writes a new file [name] through [write]: first as "<name>.<run>.part", renamed once complete, so a drive
-     * pulled out half-way never leaves a broken track behind. False when the drive refused.
+     * pulled out half-way never leaves a broken track behind. On OEM head units whose DocumentProvider does not
+     * support renameDocument, falls back to writing directly under the target [name].
      */
     fun put(name: String, write: (OutputStream) -> Unit): Boolean {
+        val tree = folder.value ?: return false
         val parent = folderDocument() ?: return false
+        val snapshot = if (cachedTree == tree) cachedFiles else null
+        val known = snapshot ?: files().also { cachedTree = tree; cachedFiles = it.toMutableMap() }
+        known[name]?.let {
+            delete(it.uri)
+            cachedFiles?.remove(name)
+        }
         var part: Uri? = null
+        var direct: Uri? = null
         return try {
-            files()[name]?.let { delete(it.uri) }
-            part = DocumentsContract.createDocument(resolver, parent, MIME, "$name.$run$PART") ?: return false
-            requireNotNull(resolver.openOutputStream(part, "w")).use(write)
-            DocumentsContract.renameDocument(resolver, part, name) ?: error("Not renamed")
+            part = DocumentsContract.createDocument(resolver, parent, MIME, "$name.$run$PART")
+            if (part != null) {
+                requireNotNull(resolver.openOutputStream(part, "w")).use(write)
+                val renamed = runCatching { DocumentsContract.renameDocument(resolver, part, name) }.getOrNull()
+                if (renamed != null) {
+                    cachedFiles?.set(name, Entry(renamed, 0L))
+                    return true
+                }
+                // Provider does not support renameDocument: clean .part and fall back to direct target name.
+                delete(part)
+                part = null
+            }
+            direct = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return false
+            requireNotNull(resolver.openOutputStream(direct, "w")).use(write)
+            cachedFiles?.set(name, Entry(direct, 0L))
             true
         } catch (e: CancellationException) {
             part?.let(::delete)
+            direct?.let(::delete)
+            invalidateCache()
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Not written to the flash drive: $name", e)
             part?.let(::delete)
+            direct?.let(::delete)
+            invalidateCache()
             false
         }
     }
 
-    fun delete(uri: Uri): Boolean = runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+    fun delete(uri: Uri): Boolean = runCatching {
+        DocumentsContract.deleteDocument(resolver, uri)
+    }.also {
+        if (it.getOrDefault(false)) {
+            cachedFiles?.entries?.removeIf { entry -> entry.value.uri == uri }
+        }
+    }.getOrDefault(false)
 
     /** Keeps the permission for a folder picked in the system window across restarts. */
     fun keep(tree: Uri): Boolean = runCatching {

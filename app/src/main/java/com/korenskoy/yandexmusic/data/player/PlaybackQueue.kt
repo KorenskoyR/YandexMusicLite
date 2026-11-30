@@ -84,9 +84,9 @@ object PlaybackQueue {
         else -> NextAction.FallbackLibrary
     }
 
-    /** Repeat/shuffle controls apply to playlists/liked/downloaded (`LIBRARY`) and local device (`DEVICE`), not Radio or Wave. */
+    /** Repeat/shuffle controls apply to all finite collections (liked/downloaded, device, playlists/albums/search/trends), not live Radio or infinite Wave. */
     fun supportsRepeatAndShuffle(source: PlaylistSource, isRadio: Boolean): Boolean =
-        !isRadio && (source == PlaylistSource.LIBRARY || source == PlaylistSource.DEVICE)
+        !isRadio && source != PlaylistSource.VIBE && source != PlaylistSource.RADIO && source != PlaylistSource.NONE
 
     /**
      * Resolves next track under [repeatMode]:
@@ -167,6 +167,8 @@ object PlaybackQueue {
 
     /** Broken tracks in a row after which playback stops instead of skipping on. */
     const val MAX_FAILED_TRACKS = 3
+    /** Maximum reconnect attempts for live radio streams before stopping playback. */
+    const val MAX_RADIO_RETRIES = 4
 
     /** Pure; unit-tested. [failedTracksInARow] counts this failure too. */
     fun recoveryFor(
@@ -180,9 +182,13 @@ object PlaybackQueue {
         /** The stream did not come (buffering forever, a network error): not the track's fault. */
         networkFailure: Boolean = false,
         /** There is music on the device to go on with. */
-        deviceHasMusic: Boolean = false
+        deviceHasMusic: Boolean = false,
+        /** Count of consecutive reconnect attempts already performed for live radio (null for legacy callers). */
+        radioRetryCount: Int? = null
     ): Recovery = when {
         offline && !isRadio && !isDownloaded -> if (hasCopy) Recovery.RESUME_FROM_COPY else Recovery.CONTINUE_OFFLINE
+        // Live radio reconnects up to [MAX_RADIO_RETRIES] times on transient buffering/network drops when online.
+        isRadio && !offline && radioRetryCount != null && radioRetryCount < MAX_RADIO_RETRIES -> Recovery.RETRY
         // A stream that did not come: its own copy, else the device's music, at once. Retrying, skipping and at last
         // stopping, track after silent track, left the car in silence for hours under a hard block (1.15 report)
         networkFailure && !isRadio && !isDownloaded && hasCopy -> Recovery.RESUME_FROM_COPY

@@ -69,6 +69,9 @@ class LikedTracksDownloadWorker(
         try {
             for ((index, track) in tracks.withIndex()) {
                 if (isStopped) break
+                val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
+                val free = downloads.targetFreeBytes()
+                if (free != null && free < minFree) return Result.failure()
                 val title = track.title.orEmpty()
                 val artist = track.artists.firstOrNull()?.name.orEmpty()
                 if (single == null) {
@@ -139,6 +142,8 @@ class LikedTracksDownloadWorker(
         const val KEY_DONE = "done"
         const val KEY_FAILED = "failed"
         private const val CHANNEL_ID = "yandex_music_lite_downloads"
+        private const val MIN_FREE_EXTERNAL_BYTES = 128L * 1024L * 1024L
+        private const val MIN_FREE_INTERNAL_BYTES = 256L * 1024L * 1024L
         private const val NOTIFICATION_ID = 4201
     }
 }

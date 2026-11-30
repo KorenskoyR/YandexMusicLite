@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.data.download.CardStorage
 import android.annotation.SuppressLint
+import android.os.StatFs
 import kotlinx.coroutines.CompletableDeferred
 import android.content.Context
 import android.util.Log
@@ -126,12 +127,15 @@ class RoadReserve(
 
     /** Nothing is written before the index is read: reading it clears files the index does not know. */
     private val loaded = CompletableDeferred<Unit>()
+    @Volatile
+    private var lastWanted = false
 
     init {
         scope.launch {
             try {
                 mutex.withLock {
-                    place = placeFor(runCatching { onDrive.first() }.getOrDefault(false))
+                    lastWanted = runCatching { onDrive.first() }.getOrDefault(false)
+                    place = placeFor(lastWanted)
                     load()
                 }
             } finally {
@@ -139,6 +143,7 @@ class RoadReserve(
             }
             // Moved between the phone and the drive: it starts afresh there, what was on the old place goes
             onDrive.distinctUntilChanged().collect { wanted ->
+                lastWanted = wanted
                 mutex.withLock {
                     val next = placeFor(wanted)
                     if (next.dir == place.dir) return@withLock
@@ -146,6 +151,19 @@ class RoadReserve(
                     place = next
                     load()
                 }
+            }
+        }
+    }
+
+    /** Re-checks whether the removable drive became available (mounted after boot/sleep) and switches to it. */
+    fun refreshPlace() {
+        scope.launch {
+            loaded.await()
+            mutex.withLock {
+                val next = placeFor(lastWanted)
+                if (next.dir == place.dir) return@withLock
+                place = next
+                load()
             }
         }
     }
@@ -159,14 +177,26 @@ class RoadReserve(
 
     fun has(trackId: String): Boolean = trackId in _entries.value
 
+    fun evictInMemory(trackId: String) {
+        val current = _entries.value
+        if (trackId !in current) return
+        val updated = current - trackId
+        _entries.value = updated
+        _usedBytes.value = updated.values.sumOf { it.sizeBytes }
+    }
+
     fun fileOf(trackId: String): File? = if (has(trackId)) fileFor(trackId).takeIf { it.isFile } else null
 
     fun qualityOf(trackId: String): StreamQuality? =
         _entries.value[trackId]?.let { StreamQuality(it.codec, it.bitrateKbps) }
 
-    /** Space that is really free: a reserve is not worth making the system clear other apps' caches for. */
+    /** Space that is really free: combines StatFs (reliable on FAT32/FUSE head units) and File.usableSpace. */
     @SuppressLint("UsableSpace")
-    fun freeBytes(): Long = dir.apply { mkdirs() }.usableSpace
+    fun freeBytes(): Long {
+        val target = dir.apply { mkdirs() }
+        val stat = runCatching { StatFs(target.path).availableBytes }.getOrDefault(0L)
+        return maxOf(stat, target.usableSpace)
+    }
 
     fun markPlayed(trackId: String) {
         scope.launch {

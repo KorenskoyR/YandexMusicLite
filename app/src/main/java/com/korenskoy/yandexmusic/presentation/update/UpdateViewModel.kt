@@ -12,6 +12,8 @@ import androidx.core.content.edit
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.updater.InstallState
 import com.korenskoy.yandexmusic.data.updater.SessionInstaller
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -66,6 +68,12 @@ class UpdateViewModel @Inject constructor(
 
     private val _isSignatureMismatch = MutableStateFlow(false)
     val isSignatureMismatch: StateFlow<Boolean> = _isSignatureMismatch.asStateFlow()
+
+    private val _hasInstallPermission = MutableStateFlow(updateManager.canRequestPackageInstalls())
+    val hasInstallPermission: StateFlow<Boolean> = _hasInstallPermission.asStateFlow()
+
+    private val _permissionSettingsFailed = MutableStateFlow(false)
+    val permissionSettingsFailed: StateFlow<Boolean> = _permissionSettingsFailed.asStateFlow()
 
     private var downloadedApkFile: File? = null
 
@@ -187,7 +195,9 @@ class UpdateViewModel @Inject constructor(
         }
         if (!updateManager.canRequestPackageInstalls()) {
             openInstallPermissionSettings()
-            _statusMessage.value = context.getString(R.string.update_err_allow_install)
+            if (!_permissionSettingsFailed.value) {
+                _statusMessage.value = context.getString(R.string.update_err_allow_install)
+            }
             return
         }
         // Nothing playing holds the app while Android replaces it (a head unit's media source may restart it)
@@ -214,6 +224,8 @@ class UpdateViewModel @Inject constructor(
      * it did not finish).
      */
     fun onAppResumed() {
+        _hasInstallPermission.value = updateManager.canRequestPackageInstalls()
+        if (_hasInstallPermission.value) _permissionSettingsFailed.value = false
         if (installer.state.value == InstallState.Confirming) startWatchdog()
         // Open for long (a head unit's app runs for days): looked for again, quietly, every few hours
         val busy = _downloadProgress.value in 0f..2f || installer.busy
@@ -272,7 +284,24 @@ class UpdateViewModel @Inject constructor(
 
     fun openInstallPermissionSettings() {
         awaitingPermission = true
-        updateManager.openInstallPermissionSettings()
+        val opened = updateManager.openInstallPermissionSettings()
+        if (!opened) {
+            awaitingPermission = false
+            _permissionSettingsFailed.value = true
+            _statusMessage.value = context.getString(R.string.update_err_settings_unavailable)
+        } else {
+            _permissionSettingsFailed.value = false
+        }
+    }
+
+    fun copyDownloadLink() {
+        val update = _checkResult.value as? UpdateCheckResult.UpdateAvailable ?: return
+        val link = update.apkDownloadUrl.ifBlank { "https://github.com/KorenskoyR/YandexMusicLite/releases/latest" }
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Update URL", link))
+            _statusMessage.value = context.getString(R.string.update_link_copied)
+        }
     }
 
     /** "Пропустить эту версию": no more offers of it at launch; a newer version is offered again. */

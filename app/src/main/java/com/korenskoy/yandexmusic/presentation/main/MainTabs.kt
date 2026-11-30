@@ -324,6 +324,7 @@ internal fun CarTab(
     onOpenCrashLog: () -> Unit,
     onAddAccount: () -> Unit,
     playlistsVm: PlaylistsViewModel,
+    onShare: ((TrackDetailsDto) -> Unit)? = null,
     settingsVm: SettingsViewModel = hiltViewModel()
 ) {
     // The same settings as on "Моя музыка"; closing them returns here, the music goes on
@@ -394,7 +395,7 @@ internal fun CarTab(
         upcoming = upcoming,
         // The wave with nothing fetched yet ahead: placeholders keep the row's place
         upcomingLoading = now.source == PlaylistSource.VIBE && track != null && !track.isRadio && upcoming.isEmpty(),
-        onUpcomingClick = { viewModel.playTrack(it.idString, queue, now.source, byUser = false) },
+        onUpcomingClick = { viewModel.playTrack(it.idString, queue, source = null, byUser = false) },
         source = now.source,
         isBuffering = now.isBuffering,
         showClock = showClock,
@@ -416,7 +417,8 @@ internal fun CarTab(
         onOpenSettings = { showSettings = true },
         deviceMusic = deviceMusic,
         onPlayDevice = { key -> viewModel.playDevice(key) },
-        onVoiceSearch = voice
+        onVoiceSearch = voice,
+        onShareClick = onShare
     )
 }
 
@@ -499,7 +501,11 @@ internal fun settingsHost(
             onThemeScheduleTypeChange = settingsVm::setThemeScheduleType,
             onThemeLightMinutesChange = settingsVm::setThemeLightMinutes,
             onThemeDarkMinutesChange = settingsVm::setThemeDarkMinutes,
-            onFullscreenModeChange = settingsVm::setFullscreenMode
+            onFullscreenModeChange = settingsVm::setFullscreenMode,
+            onPauseOnHeadUnitSleepChange = settingsVm::setPauseOnHeadUnitSleep,
+            onCensorBypassChange = settingsVm::setCensorBypassEnabled,
+            onRefreshCensorBypass = settingsVm::refreshCensorBypass,
+            onSafeInsetsChange = settingsVm::setSafeInsets
         )
     }
     return settings to settingsActions

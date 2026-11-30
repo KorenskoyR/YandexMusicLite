@@ -10,11 +10,15 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,6 +27,8 @@ import javax.inject.Singleton
 class NetworkMonitor @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -38,18 +44,23 @@ class NetworkMonitor @Inject constructor(
         }
     }
 
-    val isConnectedFlow: Flow<Boolean> = callbackFlow {
+    val isConnectedFlow: StateFlow<Boolean> = callbackFlow {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 super.onAvailable(network)
                 trySend(true)
             }
 
-            // The default network: moving from Wi-Fi to mobile data only replaces it, and this comes when
-            // there is no network left at all
+            // On Wi-Fi <-> LTE handoff, onLost(old) may arrive after activeNetwork already switched.
             override fun onLost(network: Network) {
                 super.onLost(network)
-                trySend(false)
+                trySend(isCurrentlyConnected())
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                super.onCapabilitiesChanged(network, networkCapabilities)
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                trySend(hasInternet || isCurrentlyConnected())
             }
         }
 
@@ -77,7 +88,7 @@ class NetworkMonitor @Inject constructor(
                 Log.e("NetworkMonitor", "Unexpected error", e)
             }
         }
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, isCurrentlyConnected())
 
     /** Its own small client: no account token, no cache; the connections of the app's client are not waited for. */
     private val probeClient by lazy { OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).build() }

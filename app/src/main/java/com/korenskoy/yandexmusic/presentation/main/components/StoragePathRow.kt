@@ -135,6 +135,7 @@ internal fun StoragePathRow(check: PathCheck?, noDrive: Boolean, onCheck: (Strin
         }
         val shown = check.takeIf { checkedFor != null && checkedFor == path }
         if (shown != null) {
+            val palette = HiFi.palette
             val ok = shown is PathCheck.Ok
             Row(
                 Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -142,7 +143,7 @@ internal fun StoragePathRow(check: PathCheck?, noDrive: Boolean, onCheck: (Strin
             ) {
                 Icon(
                     if (ok) Icons.Rounded.Check else Icons.Rounded.ErrorOutline, contentDescription = null,
-                    tint = if (ok) HiFi.Success else HiFi.Warning, modifier = Modifier.size(18.dp)
+                    tint = if (ok) palette.success else palette.warning, modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -153,7 +154,7 @@ internal fun StoragePathRow(check: PathCheck?, noDrive: Boolean, onCheck: (Strin
                             if (storageDenied) R.string.settings_storage_path_no_permission else R.string.settings_storage_path_not_writable
                         )
                     },
-                    color = if (ok) HiFi.Success else HiFi.Warning, fontSize = 14.sp, lineHeight = 19.sp
+                    color = if (ok) palette.success else palette.warning, fontSize = 14.sp, lineHeight = 19.sp
                 )
             }
         }

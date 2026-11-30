@@ -232,9 +232,10 @@ fun SpectrumRing(
     Canvas(modifier = modifier) {
         val t = clock.value
         val c = Offset(size.width / 2f, size.height / 2f)
-        val inner = innerRadius.toPx()
-        val maxLen = maxLength.toPx()
         val stroke = barWidth.toPx()
+        val maxRadius = (size.minDimension / 2f - stroke / 2f).coerceAtLeast(0f)
+        val inner = innerRadius.toPx().coerceAtMost(maxRadius)
+        val maxLen = maxLength.toPx().coerceAtMost((maxRadius - inner).coerceAtLeast(0f))
         val played = progress().coerceIn(0f, 1f)
         for (i in 0 until bars) {
             val angle = (i.toFloat() / bars) * 2f * PI.toFloat() - PI.toFloat() / 2f

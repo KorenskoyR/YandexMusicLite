@@ -116,10 +116,10 @@ class DownloadScheduler @Inject constructor(
         workManager.cancelUniqueWork(UPGRADE_WORK)
     }
 
-    // Any connection is fine: the app does not police the user's traffic — they know their own data plan.
+    // Free space is checked against the actual target drive (internal/SD/USB) inside the worker,
+    // because WorkManager's setRequiresStorageNotLow checks only /data and blocks USB downloads on full head units.
     private fun constraints(): Constraints = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
-        .setRequiresStorageNotLow(true)
         .build()
 
     private companion object {
