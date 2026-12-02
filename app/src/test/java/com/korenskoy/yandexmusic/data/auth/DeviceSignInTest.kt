@@ -61,4 +61,14 @@ class DeviceSignInTest {
         assertEquals(listOf("abcd", "efg"), DeviceSignIn.groups("abcdefg"))
         assertEquals(listOf("abc"), DeviceSignIn.groups("abc"))
     }
+
+    @Test
+    fun deviceCodeRequestIncludesMinimalMusicScopeOnly() {
+        val body = DeviceSignIn.buildCodeRequestBody()
+        val params = (0 until body.size).associate { i -> body.name(i) to body.value(i) }
+        assertEquals(DeviceSignIn.CLIENT_ID, params["client_id"])
+        assertEquals("music:content music:read music:write login:avatar", params["scope"])
+        val scopes = params["scope"].orEmpty().split(" ").toSet()
+        assertEquals(setOf("music:content", "music:read", "music:write", "login:avatar"), scopes)
+    }
 }

@@ -41,7 +41,9 @@ import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
+import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.RadioStation
+import com.korenskoy.yandexmusic.domain.repository.TrackBoost
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
@@ -122,6 +124,8 @@ class PlaybackController @Inject constructor(
     private val _isOriginalVersion = MutableStateFlow(false)
     val isOriginalVersion: StateFlow<Boolean> = _isOriginalVersion.asStateFlow()
     private val failedBypassTrackIds = mutableSetOf<String>()
+    private val failedBypassUrls = mutableMapOf<String, MutableSet<String>>()
+    private var activeBypassUrl: String? = null
 
     private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
     val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
@@ -242,15 +246,42 @@ class PlaybackController @Inject constructor(
                 }
             }
             .launchIn(scope)
-        // Volume normalization: the gains of the queued tracks, applied as each one plays
+        // Volume normalization & quiet radio compensation: loud masters are attenuated when normalization is on,
+        // while quiet news/talk radio stations (< -16 LUFS) always receive safe positive DSP boost + speech AGC.
         var previousGains = emptyMap<String, Float>()
-        combine(_currentPlaylist, settingsRepository.normalizeVolume) { queue, on ->
-            if (!on) emptyMap() else queue.mapNotNull { track -> track.r128?.integrated?.let { track.idString to Loudness.gainFor(it) } }.toMap()
-        }.distinctUntilChanged().onEach { gains ->
+        var previousBoosts = emptyMap<String, TrackBoost>()
+        combine(_currentPlaylist, settingsRepository.normalizeVolume) { queue, normalizeOn ->
+            val gains = mutableMapOf<String, Float>()
+            val boosts = mutableMapOf<String, TrackBoost>()
+            for (track in queue) {
+                val id = track.idString
+                if (track.isRadio) {
+                    val station = stationFor(id)
+                    val lufs = track.r128?.integrated ?: station?.loudness
+                    val talk = station?.category == RadioCategory.TALK
+                    when {
+                        lufs != null && lufs < Loudness.QUIET_RADIO_THRESHOLD_LUFS -> {
+                            val split = Loudness.splitFor(lufs, allowBoost = true)
+                            if (split.boostDb > 0f || talk) boosts[id] = TrackBoost(split.boostDb, speechAgc = talk)
+                        }
+                        normalizeOn && lufs != null -> {
+                            gains[id] = Loudness.gainFor(lufs)
+                            if (talk) boosts[id] = TrackBoost(0f, speechAgc = true)
+                        }
+                        talk -> boosts[id] = TrackBoost(0f, speechAgc = true)
+                    }
+                } else if (normalizeOn) {
+                    track.r128?.integrated?.let { gains[id] = Loudness.gainFor(it) }
+                }
+            }
+            gains.toMap() to boosts.toMap()
+        }.distinctUntilChanged().onEach { (gains, boosts) ->
             // The previous queue's gains stay one more turn: the track fading out over a crossfade into another
             // queue (the wave into the radio) lost its gain and grew louder for the fade (1.14.11 feedback)
             playerRepository.setTrackGains(if (gains.isEmpty()) gains else previousGains + gains)
+            playerRepository.setTrackBoosts(if (boosts.isEmpty()) boosts else previousBoosts + boosts)
             previousGains = gains
+            previousBoosts = boosts
         }.launchIn(scope)
     }
 
@@ -326,7 +357,8 @@ class PlaybackController @Inject constructor(
         moreTracks = { wave.tracks.value },
         isDownloaded = preloadManager::hasPlayableCopy,
         fetchMore = { wave.fetchMoreAwait() },
-        onStored = { prefetchCovers(context, listOf(it), listOf(CoverSize.Small, CoverSize.Medium, CoverSize.Large)) }
+        onStored = { prefetchCovers(context, listOf(it), listOf(CoverSize.Small, CoverSize.Medium, CoverSize.Large)) },
+        resolveTrack = { track -> preloadManager.resolveOrdinaryStream(track.idString, track) }
     )
 
     private var currentPlayJob: Job? = null
@@ -359,7 +391,22 @@ class PlaybackController @Inject constructor(
             .onEach { shufflePinned = it }
             .launchIn(scope)
         censorBypass.trackCount
-            .onEach { failedBypassTrackIds.clear() }
+            .onEach {
+                failedBypassTrackIds.clear()
+                failedBypassUrls.clear()
+            }
+            .launchIn(scope)
+        playerRepository.detectedAudioFormat
+            .onEach { fmt ->
+                val current = _currentTrack.value ?: return@onEach
+                if (fmt != null && fmt.trackId == current.idString && _isOriginalVersion.value) {
+                    _streamQuality.value = if (fmt.codec.equals("FLAC", ignoreCase = true)) {
+                        "FLAC · LOSSLESS"
+                    } else {
+                        context.getString(R.string.quality_stream, fmt.codec.uppercase(), fmt.bitrateKbps)
+                    }
+                }
+            }
             .launchIn(scope)
 
         // Another track in the player: not heard yet, whichever way it started (a crossfade, a source of its own)
@@ -1169,15 +1216,17 @@ class PlaybackController @Inject constructor(
             return
         }
         if (!isOffline() && trackId !in failedBypassTrackIds) {
-            censorBypass.audioUrlFor(trackId)?.let { bypassUrl ->
+            censorBypass.nextFallbackUrl(track, failedBypassUrls[trackId].orEmpty())?.let { bypassUrl ->
+                activeBypassUrl = bypassUrl
                 _isOriginalVersion.value = true
-                _streamQuality.value = context.getString(R.string.original_version_badge)
+                _streamQuality.value = null
                 streamingTrackId = trackId
                 playingCopyId = null
                 playerRepository.playTrack(trackId, bypassUrl, title, artist, coverUrl, crossfade, startPositionMs, track.albums.firstOrNull()?.title)
                 return
             }
         }
+        activeBypassUrl = null
 
         val downloaded = preloadManager.hasPlayableCopy(trackId)
         if (downloaded) {
@@ -1659,7 +1708,16 @@ class PlaybackController @Inject constructor(
             return
         }
         if (_isOriginalVersion.value) {
+            val tried = failedBypassUrls.getOrPut(failure.trackId) { mutableSetOf() }
+            activeBypassUrl?.let { tried += it }
+            val nextMirror = censorBypass.nextFallbackUrl(current, tried)
+            if (nextMirror != null) {
+                Log.w(TAG, "Original mirror failed for ${failure.trackId}, switching to fallback CDN/source")
+                resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
+                return
+            }
             failedBypassTrackIds += failure.trackId
+            activeBypassUrl = null
             _isOriginalVersion.value = false
             Log.w(TAG, "Original version failed for ${failure.trackId}, falling back to default stream")
             resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
@@ -1960,7 +2018,7 @@ class PlaybackController @Inject constructor(
             val url = when {
                 track.isLocal -> track.localUri ?: return@launch
                 currentLink() != LinkState.NONE && nextId !in failedBypassTrackIds ->
-                    censorBypass.audioUrlFor(nextId) ?: when {
+                    censorBypass.nextFallbackUrl(track, failedBypassUrls[nextId].orEmpty()) ?: when {
                         preloadManager.hasPlayableCopy(nextId) -> ""
                         RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(nextId)) == TrackOrigin.COPY -> copyUri(nextId) ?: return@launch
                         smoothOrigin(nextId) == SmoothOrigin.COPY -> copyUri(nextId) ?: return@launch

@@ -81,9 +81,8 @@ fun AuthScreen(
         )
     }
 
-    // The Yandex Music OAuth URL for getting the token.
-    // We use a known client_id for Yandex Music Android app.
-    val authUrl = "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
+    // The Yandex Music OAuth URL for getting the token (with minimal music+avatar scope for Issue #49).
+    val authUrl = buildAuthUrl()
 
     if (!isNetworkAvailable) {
         WaitingForInternetScreen()
@@ -216,6 +215,15 @@ fun AuthScreen(
         if (byCodeAvailable && !keyboard) CodeFallbackStrip(startedOver, onSignInByCode = { byCode = true })
         }
     }
+}
+
+/** Builds Yandex OAuth authorize URL requesting only music playback/library and avatar permissions. */
+internal fun buildAuthUrl(
+    clientId: String = com.korenskoy.yandexmusic.data.auth.DeviceSignIn.CLIENT_ID,
+    scope: String = com.korenskoy.yandexmusic.data.auth.DeviceSignIn.OAUTH_SCOPE
+): String {
+    val encodedScope = java.net.URLEncoder.encode(scope, "UTF-8").replace("+", "%20")
+    return "https://oauth.yandex.ru/authorize?response_type=token&client_id=$clientId&scope=$encodedScope"
 }
 
 /** The token is only accepted from Yandex's own pages, never from a third-party redirect. */

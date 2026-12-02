@@ -6,11 +6,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.TransferListener
 import kotlinx.coroutines.flow.Flow
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.util.Base64
 import android.util.Log
 import androidx.annotation.OptIn
@@ -102,7 +105,7 @@ class CardStorage(
 
     /**
      * A path typed by the user: on a drive the app knows, its own folder there; any other folder — a folder of
-     * the app's made in it, if the system lets the app write there (tried with a small file, then removed).
+     * the app's made in it, or Android/data/<pkg>/files fallback when direct root write is blocked by Scoped Storage.
      */
     fun check(input: String): PathCheck {
         val path = RemovableDrives.normalize(input) ?: return PathCheck.NotFound
@@ -110,22 +113,48 @@ class CardStorage(
         val base = File(path)
         if (!base.isDirectory) return PathCheck.NotFound
         val folder = File(base, RemovableDrives.FOLDER)
-        return if (probe(folder)) PathCheck.Ok(folder.path, free(folder)) else PathCheck.NotWritable
+        val directResult = probeDetailed(folder, base)
+        if (directResult is PathCheck.Ok) return directResult
+        if (directResult == PathCheck.PermissionNeeded && !RemovableDrives.isAppFolder(path)) {
+            val appFolder = File(base, "Android/data/${context.packageName}/files")
+            if (probeDetailed(appFolder, base) is PathCheck.Ok) {
+                return PathCheck.Ok(appFolder.path, free(appFolder))
+            }
+        }
+        return directResult
     }
 
-    private fun probe(dir: File): Boolean = try {
-        if (!dir.isDirectory) dir.mkdirs()
-        val file = File(dir, ".write-check")
-        file.writeBytes(PROBE)
-        val read = file.readBytes()
-        file.delete()
-        read.contentEquals(PROBE)
-    } catch (e: IOException) {
-        Log.i(TAG, "Cannot write to $dir", e)
-        false
-    } catch (e: SecurityException) {
-        Log.i(TAG, "Not allowed to write to $dir", e)
-        false
+    /** Candidate removable mount points (System drives + /storage & /mnt scan), excluding already selected path. */
+    fun candidatePaths(): List<String> {
+        val known = drives().map { RemovableDrives.volumeRoot(it.path) }
+        val discovered = RemovableDrives.discoverMountPoints()
+        val currentRoot = cardRoot()?.path?.let(RemovableDrives::volumeRoot)
+        return (known + discovered)
+            .distinct()
+            .filter { candidate -> currentRoot == null || RemovableDrives.volumeRoot(candidate) != currentRoot }
+    }
+
+    internal fun probeDetailed(dir: File, fallbackBase: File? = dir.parentFile): PathCheck {
+        return try {
+            if (!dir.isDirectory && !dir.mkdirs()) {
+                // mkdirs() swallows ErrnoException; probe parent or dir directly to surface EACCES/EROFS/ENOSPC.
+                val target = if (dir.isDirectory) dir else fallbackBase ?: return PathCheck.NotWritable
+                val probeFile = File(target, ".write-check-${System.nanoTime()}")
+                probeFile.writeBytes(PROBE)
+                probeFile.delete()
+            }
+            val file = File(dir, ".write-check")
+            file.writeBytes(PROBE)
+            val read = file.readBytes()
+            file.delete()
+            if (read.contentEquals(PROBE)) PathCheck.Ok(dir.path, free(dir)) else PathCheck.NotWritable
+        } catch (e: SecurityException) {
+            Log.i(TAG, "Not allowed to write to $dir", e)
+            PathCheck.PermissionNeeded
+        } catch (e: IOException) {
+            Log.i(TAG, "Cannot write to $dir", e)
+            classifyIoError(e)
+        }
     }
 
     private fun writableDir(dir: File): Boolean = mounted(dir) && (dir.isDirectory || dir.mkdirs()) && dir.canWrite()
@@ -165,6 +194,30 @@ class CardStorage(
         const val EXTENSION = "enc"
         private val PROBE = byteArrayOf(0x59, 0x4D, 0x4C)
         private const val IV_BYTES = 16
+
+        /** Maps an IOException (or nested ErrnoException) into an actionable PathCheck diagnosis. */
+        internal fun classifyIoError(error: Throwable): PathCheck {
+            var cur: Throwable? = error
+            while (cur != null) {
+                if (cur is ErrnoException) {
+                    return when (cur.errno) {
+                        OsConstants.EROFS -> PathCheck.ReadOnly
+                        OsConstants.ENOSPC -> PathCheck.NoSpace
+                        OsConstants.EACCES, OsConstants.EPERM -> PathCheck.PermissionNeeded
+                        else -> PathCheck.NotWritable
+                    }
+                }
+                cur = cur.cause
+            }
+            val msg = error.message.orEmpty()
+            return when {
+                msg.contains("EROFS", ignoreCase = true) || msg.contains("Read-only file system", ignoreCase = true) -> PathCheck.ReadOnly
+                msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space left", ignoreCase = true) -> PathCheck.NoSpace
+                msg.contains("EACCES", ignoreCase = true) || msg.contains("EPERM", ignoreCase = true) ||
+                    msg.contains("Permission denied", ignoreCase = true) -> PathCheck.PermissionNeeded
+                else -> PathCheck.NotWritable
+            }
+        }
 
         /** Wraps [out] so what is written lands encrypted; writes the IV first. */
         fun encrypting(key: ByteArray, out: OutputStream): OutputStream {
@@ -231,54 +284,121 @@ class CardStorage(
 }
 
 /** The key for the card, wrapped by a Keystore key so it is useless off this phone. */
-private class KeystoreKey(private val context: Context) {
-    private val prefs by lazy { context.getSharedPreferences("card_storage", Context.MODE_PRIVATE) }
+internal interface KeystoreOps {
+    fun hasWrapper(alias: String): Boolean
+    fun getOrCreateWrapper(alias: String): SecretKey?
+    fun deleteWrapper(alias: String)
+    fun encrypt(wrapper: SecretKey, plain: ByteArray): ByteArray
+    fun decrypt(wrapper: SecretKey, wrapped: ByteArray): ByteArray
+}
+
+internal object AndroidKeystoreOps : KeystoreOps {
+    override fun hasWrapper(alias: String): Boolean = runCatching {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(alias)
+    }.getOrDefault(true)
+
+    override fun getOrCreateWrapper(alias: String): SecretKey? = runCatching {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey ?: run {
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            generator.init(
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            generator.generateKey()
+        }
+    }.getOrNull()
+
+    override fun deleteWrapper(alias: String) {
+        runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply {
+                load(null)
+                if (containsAlias(alias)) deleteEntry(alias)
+            }
+        }
+    }
+
+    override fun encrypt(wrapper: SecretKey, plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, wrapper) }
+        return cipher.iv + cipher.doFinal(plain)
+    }
+
+    override fun decrypt(wrapper: SecretKey, wrapped: ByteArray): ByteArray {
+        val iv = wrapped.copyOfRange(0, 12)
+        return Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(Cipher.DECRYPT_MODE, wrapper, GCMParameterSpec(128, iv))
+            doFinal(wrapped, 12, wrapped.size - 12)
+        }
+    }
+}
+
+internal class KeystoreKey(
+    private val prefsProvider: () -> SharedPreferences,
+    private val ops: KeystoreOps = AndroidKeystoreOps
+) {
+    constructor(context: Context) : this(
+        prefsProvider = { context.getSharedPreferences("card_storage", Context.MODE_PRIVATE) }
+    )
+
+    private val prefs by lazy(prefsProvider)
 
     @Synchronized
     fun key(): ByteArray? {
-        // The Keystore key never leaves the device. Without it (the app's data came from a backup or another
-        // phone) the saved key cannot be opened, now or ever: it is dropped and a new one made. Files written
-        // with the old one could not be read anyway.
-        val orphaned = prefs.contains(KEY) && !hasWrapper()
-        if (orphaned) prefs.edit(commit = true) { remove(KEY) }
-        val wrapper = wrapper() ?: return null
         val saved = prefs.getString(KEY, null)
         if (saved != null) {
-            val bytes = Base64.decode(saved, Base64.NO_WRAP)
-            val iv = bytes.copyOfRange(0, 12)
-            return Cipher.getInstance("AES/GCM/NoPadding").run {
-                init(Cipher.DECRYPT_MODE, wrapper, GCMParameterSpec(128, iv))
-                doFinal(bytes, 12, bytes.size - 12)
-            }
+            unwrapSavedKey(saved)?.let { return it }
+            // Corrupted wrapper / invalidated OEM Keystore entry: wipe old alias + wrapped key and regenerate cleanly.
+            prefs.edit(commit = true) { remove(KEY) }
+            ops.deleteWrapper(ALIAS)
         }
-        val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, wrapper) }
-        val wrapped = cipher.iv + cipher.doFinal(fresh)
-        prefs.edit(commit = true) { putString(KEY, Base64.encodeToString(wrapped, Base64.NO_WRAP)) }
-        return fresh
+        generateAndWrapKey()?.let { return it }
+        // Broken OEM Keystore HAL: keep a device-local key in MODE_PRIVATE prefs so SD/USB & cache keep working.
+        prefs.getString(FALLBACK_KEY, null)
+            ?.let { raw -> runCatching { Base64.decode(raw, Base64.NO_WRAP) }.getOrNull() }
+            ?.takeIf { it.size == 32 }
+            ?.let { return it }
+        val fallback = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        prefs.edit(commit = true) { putString(FALLBACK_KEY, Base64.encodeToString(fallback, Base64.NO_WRAP)) }
+        Log.w(CardStorage.TAG, "AndroidKeyStore unavailable on this firmware; using app-private key fallback")
+        return fallback
     }
 
-    private fun hasWrapper(): Boolean = runCatching {
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(ALIAS)
-    }.getOrDefault(true) // unsure: keep the saved key
+    private fun unwrapSavedKey(saved: String): ByteArray? {
+        if (!ops.hasWrapper(ALIAS)) return null
+        val wrapper = ops.getOrCreateWrapper(ALIAS) ?: return null
+        return runCatching {
+            val bytes = Base64.decode(saved, Base64.NO_WRAP)
+            require(bytes.size > 12) { "Corrupt wrapped key length" }
+            ops.decrypt(wrapper, bytes)
+        }.onFailure { err ->
+            Log.w(CardStorage.TAG, "Keystore unwrap failed, rotating card key", err)
+        }.getOrNull()
+    }
 
-    private fun wrapper(): SecretKey? {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-        )
-        return generator.generateKey()
+    private fun generateAndWrapKey(): ByteArray? {
+        val wrapper = ops.getOrCreateWrapper(ALIAS) ?: return null
+        val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val wrapped = runCatching { ops.encrypt(wrapper, fresh) }.onFailure { err ->
+            Log.w(CardStorage.TAG, "Keystore wrap failed, resetting alias", err)
+        }.getOrNull()
+        if (wrapped != null) {
+            prefs.edit(commit = true) {
+                putString(KEY, Base64.encodeToString(wrapped, Base64.NO_WRAP))
+                remove(FALLBACK_KEY)
+            }
+            return fresh
+        }
+        ops.deleteWrapper(ALIAS)
+        return null
     }
 
     private companion object {
         const val ALIAS = "yandex_music_lite_card"
         const val KEY = "wrapped_key"
+        const val FALLBACK_KEY = "fallback_key"
     }
 }
 

@@ -71,23 +71,28 @@ class LikedTracksDownloadWorker(
                 if (isStopped) break
                 val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
                 val free = downloads.targetFreeBytes()
-                if (free != null && free < minFree) return Result.failure()
+                if (free != null && free < minFree) {
+                    downloads.reportError(applicationContext.getString(R.string.download_error_no_space))
+                    return Result.failure()
+                }
                 val title = track.title.orEmpty()
                 val artist = track.artists.firstOrNull()?.name.orEmpty()
                 if (single == null) {
                     downloads.setDownloadProgress(DownloadProgressInfo(index, tracks.size, title, artist))
-                    setForeground(foregroundInfo(index, tracks.size, title, upgrade))
+                    runCatching { setForeground(foregroundInfo(index, tracks.size, title, upgrade)) }
+                        .onFailure { android.util.Log.w("LikedDownloadWorker", "setForeground skipped on OEM", it) }
                 }
-                val stream = deps.preloadManager().resolveForDownload(track.idString)
+                val stream = deps.preloadManager().resolveForDownload(track.idString, track)
+                val candidates = stream?.let { listOf(it.url) + it.fallbackUrls }.orEmpty()
                 val ok = when {
                     stream == null -> false
-                    !upgrade -> downloads.downloadTrack(track.idString, stream.url, stream.quality)
+                    !upgrade -> candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality) }
                     else -> {
                         val saved = downloads.downloadedQuality(track.idString) ?: stream.bestMp3
                         // A FLAC file is silent on a device in compatible sound, so the ordinary one is an upgrade
                         val silentFile = saved?.isLossless == true && deps.soundMode().isCompatible()
                         saved != null && !silentFile && !StreamVariants.isBetter(stream.quality, saved) ||
-                            downloads.downloadTrack(track.idString, stream.url, stream.quality, replace = true)
+                            candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality, replace = true) }
                     }
                 }
                 if (!ok) failed++
@@ -142,8 +147,8 @@ class LikedTracksDownloadWorker(
         const val KEY_DONE = "done"
         const val KEY_FAILED = "failed"
         private const val CHANNEL_ID = "yandex_music_lite_downloads"
-        private const val MIN_FREE_EXTERNAL_BYTES = 128L * 1024L * 1024L
-        private const val MIN_FREE_INTERNAL_BYTES = 256L * 1024L * 1024L
+        private const val MIN_FREE_EXTERNAL_BYTES = 64L * 1024L * 1024L
+        private const val MIN_FREE_INTERNAL_BYTES = 128L * 1024L * 1024L
         private const val NOTIFICATION_ID = 4201
     }
 }

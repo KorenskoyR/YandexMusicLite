@@ -33,11 +33,14 @@ class NetworkMonitor @Inject constructor(
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    fun isCurrentlyConnected(): Boolean {
+    fun isCurrentlyConnected(): Boolean = hasActiveInternetExcluding(null)
+
+    private fun hasActiveInternetExcluding(lost: Network?): Boolean {
         return try {
             val activeNetwork = connectivityManager.activeNetwork ?: return false
-            val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val caps = connectivityManager.getNetworkCapabilities(activeNetwork)
+            val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            isConnectedAfterLoss(lost, activeNetwork, hasInternet)
         } catch (e: Exception) {
             Log.e("NetworkMonitor", "Unexpected error", e)
             false
@@ -51,16 +54,16 @@ class NetworkMonitor @Inject constructor(
                 trySend(true)
             }
 
-            // On Wi-Fi <-> LTE handoff, onLost(old) may arrive after activeNetwork already switched.
+            // On Android 7–16, activeNetwork may still point to the lost network inside onLost(); exclude it while keeping Wi-Fi <-> LTE handoffs.
             override fun onLost(network: Network) {
                 super.onLost(network)
-                trySend(isCurrentlyConnected())
+                trySend(hasActiveInternetExcluding(network))
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 super.onCapabilitiesChanged(network, networkCapabilities)
                 val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                trySend(hasInternet || isCurrentlyConnected())
+                trySend(hasInternet || hasActiveInternetExcluding(network))
             }
         }
 
@@ -109,6 +112,9 @@ class NetworkMonitor @Inject constructor(
 
     companion object {
         private const val PROBE_URL = "https://api.music.yandex.net/"
+
+        internal fun <T> isConnectedAfterLoss(lost: T?, active: T?, activeHasInternet: Boolean): Boolean =
+            active != null && active != lost && activeHasInternet
 
         /** Any HTTP answer, even an error page, means the server is there. */
         internal fun answers(client: OkHttpClient, url: String, timeoutMs: Int): Boolean = try {

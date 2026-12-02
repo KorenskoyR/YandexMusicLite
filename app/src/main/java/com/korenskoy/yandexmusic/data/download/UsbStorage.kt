@@ -155,7 +155,7 @@ class UsbStorage(
     /**
      * Writes a new file [name] through [write]: first as "<name>.<run>.part", renamed once complete, so a drive
      * pulled out half-way never leaves a broken track behind. On OEM head units whose DocumentProvider does not
-     * support renameDocument, falls back to writing directly under the target [name].
+     * support renameDocument, copies the already-written `.part` document into [name] so [write] is never called twice.
      */
     fun put(name: String, write: (OutputStream) -> Unit): Boolean {
         val tree = folder.value ?: return false
@@ -172,14 +172,10 @@ class UsbStorage(
             part = DocumentsContract.createDocument(resolver, parent, MIME, "$name.$run$PART")
             if (part != null) {
                 requireNotNull(resolver.openOutputStream(part, "w")).use(write)
-                val renamed = runCatching { DocumentsContract.renameDocument(resolver, part, name) }.getOrNull()
-                if (renamed != null) {
-                    cachedFiles?.set(name, Entry(renamed, 0L))
-                    return true
-                }
-                // Provider does not support renameDocument: clean .part and fall back to direct target name.
-                delete(part)
+                val target = renamePartOrCopy(parent, part, name)
                 part = null
+                if (target != null) cachedFiles?.set(name, Entry(target, 0L))
+                return target != null
             }
             direct = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return false
             requireNotNull(resolver.openOutputStream(direct, "w")).use(write)
@@ -197,6 +193,32 @@ class UsbStorage(
             invalidateCache()
             false
         }
+    }
+
+    /** Renames [part] to [name] or copies it into a new document when OEM DocumentProvider forbids renameDocument. */
+    private fun renamePartOrCopy(parent: Uri, part: Uri, name: String): Uri? {
+        val renamed = runCatching { DocumentsContract.renameDocument(resolver, part, name) }.getOrNull()
+            ?.takeIf { uri ->
+                val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                !docId.isNullOrBlank() && docId != "null" && queryDisplayName(uri) == name
+            }
+        if (renamed != null) return renamed
+
+        val direct = DocumentsContract.createDocument(resolver, parent, MIME, name)
+        if (direct == null) {
+            delete(part)
+            return null
+        }
+        val copied = runCatching {
+            requireNotNull(resolver.openInputStream(part)).use { input ->
+                requireNotNull(resolver.openOutputStream(direct, "w")).use { out -> input.copyTo(out) }
+            }
+            true
+        }.getOrDefault(false)
+        delete(part)
+        if (copied) return direct
+        delete(direct)
+        return null
     }
 
     fun delete(uri: Uri): Boolean = runCatching {
@@ -235,6 +257,13 @@ class UsbStorage(
             }
         }.getOrNull()
     }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        queryDocuments(uri, arrayOf(Document.COLUMN_DISPLAY_NAME))?.use { c ->
+            val col = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+            if (col >= 0 && c.moveToFirst()) c.getString(col) else null
+        }
+    }.getOrNull()
 
     /**
      * A documents provider's rows. From Android 8 in the Bundle form, as the providers expect it; Android 7.1 has

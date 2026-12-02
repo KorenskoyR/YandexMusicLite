@@ -1,9 +1,11 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.graphics.Brush
 import com.korenskoy.yandexmusic.utils.LocalExtraSafeInsets
 import com.korenskoy.yandexmusic.utils.LocalInterfaceScale
 import com.korenskoy.yandexmusic.utils.extraSafeInsetsPadding
@@ -149,8 +151,29 @@ fun HiFiAlertDialog(
                 Text(title, color = palette.textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
                 if (content != null) {
                     Spacer(Modifier.height(16.dp))
-                    Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        CompositionLocalProvider(LocalContentColor provides palette.textSecondary) { content() }
+                    val scroll = rememberScrollState()
+                    Box(Modifier.weight(1f, fill = false)) {
+                        Box(Modifier.verticalScroll(scroll)) {
+                            CompositionLocalProvider(LocalContentColor provides palette.textSecondary) { content() }
+                        }
+                        if (scroll.canScrollBackward) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(20.dp)
+                                    .background(Brush.verticalGradient(listOf(palette.dialogContainer, Color.Transparent)))
+                            )
+                        }
+                        if (scroll.canScrollForward) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(20.dp)
+                                    .background(Brush.verticalGradient(listOf(Color.Transparent, palette.dialogContainer)))
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(24.dp))
