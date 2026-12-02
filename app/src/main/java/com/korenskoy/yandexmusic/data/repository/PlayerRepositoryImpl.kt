@@ -1,5 +1,13 @@
 package com.korenskoy.yandexmusic.data.repository
 
+import androidx.media3.common.Format
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import com.korenskoy.yandexmusic.domain.repository.DetectedAudioFormat
+import com.korenskoy.yandexmusic.domain.repository.TrackBoost
+import com.korenskoy.yandexmusic.data.player.BoostConfig
+import java.util.concurrent.atomic.AtomicReference
 import androidx.media3.exoplayer.audio.AudioSink
 import com.korenskoy.yandexmusic.data.player.OutputWatch
 import com.korenskoy.yandexmusic.data.player.AudioFlow
@@ -65,16 +73,17 @@ class PlayerRepositoryImpl(
     /** Where the sound goes now, for the journal. */
     private val outputRoute: () -> String = { "" },
     /** Optional unauthenticated artwork fetcher for remote cover URLs (used by OEM head units that don't fetch artworkUri). */
-    private val fetchArtwork: suspend (String) -> ByteArray? = { null }
+    private val fetchArtwork: suspend (String) -> ByteArray? = { null },
+    /** Per-player DSP loudness boost + speech AGC slots ahead of the equalizer. */
+    private val boostRefs: List<AtomicReference<BoostConfig>> = emptyList()
 ) : PlayerRepository {
 
-    private val artworkCache = LruCache<String, ByteArray>(24)
+    private val mediaItems by lazy { TrackMediaItemFactory(scope, readArtwork, fetchArtwork) }
 
     // The output that stops taking sound and the position that jumps back: what the journal could not see
-    private val outputWatch = OutputWatch()
-    private var watchedPlayer: ExoPlayer? = null
-    /** When the standby player opened its own audio output, preparing the next track. */
-    private var standbyOutputOpenedAt = 0L
+    private val outputMonitor = OutputMonitor(flows, outputRoute, journal)
+    /** Wall-clock (elapsedRealtime) when each player last transitioned into active audible playback. */
+    private val playbackStartedAtMs = longArrayOf(0L, 0L)
 
     private val _currentTrackId = MutableStateFlow<String?>(null)
     override val currentTrackId: StateFlow<String?> = _currentTrackId.asStateFlow()
@@ -125,6 +134,9 @@ class PlayerRepositoryImpl(
     private val _activePlayerState = MutableStateFlow<ExoPlayer>(playerA)
     override val activePlayerState: StateFlow<ExoPlayer> = _activePlayerState.asStateFlow()
 
+    private val _detectedAudioFormat = MutableStateFlow<DetectedAudioFormat?>(null)
+    override val detectedAudioFormat: StateFlow<DetectedAudioFormat?> = _detectedAudioFormat.asStateFlow()
+
     /** Player fading out during a crossfade; null when no crossfade is running. */
     private var outgoingPlayer: ExoPlayer? = null
 
@@ -146,17 +158,30 @@ class PlayerRepositoryImpl(
     private var duckFactor = 1f
     @Volatile
     private var trackGains: Map<String, Float> = emptyMap()
+    @Volatile
+    private var trackBoosts: Map<String, TrackBoost> = emptyMap()
 
     private fun gainOf(player: ExoPlayer): Float = player.currentMediaItem?.mediaId?.let { trackGains[it] } ?: 1f
 
     /** The volume the player should have now: crossfade position × ducking × the track's normalization. */
     private fun applyVolume(player: ExoPlayer) {
-        player.volume = (logicalVolume[indexOf(player)] * duckFactor * gainOf(player)).coerceIn(0f, 1f)
+        val idx = indexOf(player)
+        player.volume = (logicalVolume[idx] * duckFactor * gainOf(player)).coerceIn(0f, 1f)
+        val boost = player.currentMediaItem?.mediaId?.let { trackBoosts[it] }
+        boostRefs.getOrNull(idx)?.set(boost?.let { BoostConfig(it.boostDb, it.speechAgc) } ?: BoostConfig())
     }
 
     override fun setTrackGains(gains: Map<String, Float>) {
         scope.launch {
             trackGains = gains
+            applyVolume(playerA)
+            applyVolume(playerB)
+        }
+    }
+
+    override fun setTrackBoosts(boosts: Map<String, TrackBoost>) {
+        scope.launch {
+            trackBoosts = boosts
             applyVolume(playerA)
             applyVolume(playerB)
         }
@@ -186,58 +211,19 @@ class PlayerRepositoryImpl(
                     journal.addPlayed(PROGRESS_INTERVAL_MS)
                     updateProgress(currentP)
                     checkTransitionTriggers(currentP)
-                    watchOutput(currentP)
+                    outputMonitor.tick(currentP, indexOf(currentP), outgoingPlayer != null || awaitingIncoming)
                     delay(PROGRESS_INTERVAL_MS)
                 } else {
-                    outputWatch.reset()
+                    outputMonitor.reset()
                     delay(IDLE_INTERVAL_MS)
                 }
             }
         }
     }
 
-    /**
-     * The playing track's output, checked as it plays (a crossfade and the last seconds of a track, which drain what
-     * the output already holds, are left out): silence while the timer counts on, and a jump back, go to the journal
-     * with the route of the sound and how long after the next track opened its own output.
-     */
-    private fun watchOutput(player: ExoPlayer) {
-        val flow = flows.getOrNull(indexOf(player)) ?: return
-        if (player !== watchedPlayer || outgoingPlayer != null || awaitingIncoming) {
-            watchedPlayer = player
-            outputWatch.reset()
-            return
-        }
-        val nearEnd = player.duration > 0 && player.duration - player.currentPosition < END_DRAIN_MS
-        val playing = player.isPlaying && player.playbackState == Player.STATE_READY && !nearEnd
-        val finding = outputWatch.tick(SystemClock.elapsedRealtime(), playing, flow.lastFedAtMs, player.currentPosition) ?: return
-        val title = player.mediaMetadata.title?.toString()
-        val route = runCatching(outputRoute).getOrDefault("")
-        when (finding) {
-            is OutputWatch.Finding.OutputStall -> {
-                val sinceNext = finding.startedAtMs - standbyOutputOpenedAt
-                val detail = if (standbyOutputOpenedAt > 0 && sinceNext in 0..NEXT_TRACK_NEAR_MS) "$route · ${sinceNext / 100 / 10.0} с после подготовки следующего трека" else route
-                journal.record(PlaybackJournal.Kind.OUTPUT_STALL, title, valueMs = finding.durationMs, detail = detail)
-            }
-            is OutputWatch.Finding.PositionBack -> journal.record(PlaybackJournal.Kind.POSITION_BACK, title, valueMs = finding.byMs, detail = route)
-        }
-    }
-
-    /** All of a track loaded counts as plenty: its end is no reason to hold back. */
-    private fun aheadOf(player: ExoPlayer): Long {
-        val loadedToTheEnd = player.duration > 0 && player.bufferedPosition >= player.duration - 500
-        return if (loadedToTheEnd) Long.MAX_VALUE else player.totalBufferedDuration
-    }
-
     override val inTransition: Boolean get() = outgoingPlayer != null || awaitingIncoming || switchingSource
 
     override val currentStreamHost: String? get() = streamHostOf(activePlayer)
-
-    /** The network server of what [player] plays; null for a file or a copy on the device. */
-    private fun streamHostOf(player: ExoPlayer): String? {
-        val uri = player.currentMediaItem?.localConfiguration?.uri ?: return null
-        return uri.host?.takeIf { uri.scheme == "http" || uri.scheme == "https" }
-    }
 
     private fun updateProgress(player: ExoPlayer) {
         val position = player.currentPosition
@@ -254,22 +240,15 @@ class PlayerRepositoryImpl(
     }
 
     private fun checkTransitionTriggers(player: ExoPlayer) {
-        val duration = player.duration
-        val position = player.currentPosition
-        if (duration <= 8_000L || position <= 0L || outgoingPlayer != null) return
-        val remaining = duration - position
-
-        val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
-        val isLocalSource = scheme == "file" || scheme == "content"
-        val prepareThreshold = if (isLocalSource) PREPARE_LOCAL_STANDBY_THRESHOLD_MS else PREPARE_STANDBY_THRESHOLD_MS
-        // 1. Online streams warm up a minute ahead; local/downloaded tracks warm up only 25s before track end.
-        if (remaining <= prepareThreshold && !hasEmittedPrepareForCurrent) {
+        if (outgoingPlayer != null) return
+        val (shouldPrepare, shouldEmitEnd) = evaluateTransitionTriggers(
+            player, crossfadeDurationMs, hasEmittedPrepareForCurrent, hasEmittedTrackEndedForCurrent
+        )
+        if (shouldPrepare) {
             hasEmittedPrepareForCurrent = true
             _prepareNextTrackEvent.tryEmit(Unit)
         }
-
-        // 2. Early trigger so the crossfade overlaps the last seconds of the track
-        if (crossfadeDurationMs > 0L && remaining in 1L..crossfadeDurationMs && !hasEmittedTrackEndedForCurrent) {
+        if (shouldEmitEnd) {
             hasEmittedTrackEndedForCurrent = true
             wakeLockHelper.acquireTransitionLock(30_000L)
             _trackEndedEvent.tryEmit(Unit)
@@ -279,100 +258,79 @@ class PlayerRepositoryImpl(
     @OptIn(UnstableApi::class)
     private fun setupPlayerListener(player: ExoPlayer, playerIdx: Int) {
         // The device did not keep up with the sound (a busy processor, not the link)
-        player.addAnalyticsListener(object : AnalyticsListener {
-            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
-                if (player === activePlayer || player === outgoingPlayer) journal.recordUnderrun(player.mediaMetadata.title?.toString())
-            }
-
-            // The next track, prepared ahead, opens an output of its own while the current one plays
-            override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
-                if (player === standbyPlayer && player !== outgoingPlayer) standbyOutputOpenedAt = SystemClock.elapsedRealtime()
-            }
-        })
-        player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                // A new track brings its own normalization
-                applyVolume(player)
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                refreshPlaybackState()
-                // The music sounds (again): a pause it did not ask for is over, and the journal tells how long
-                if (isPlaying && playerIdx == activePlayerIndex) journal.onPlaying(player.mediaMetadata.title?.toString())
-                if (isPlaying && playerIdx == activePlayerIndex && outgoingPlayer == null) {
-                    wakeLockHelper.releaseTransitionLock()
-                }
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                refreshPlaybackState()
-                // Every pause of the playing track goes to the journal with its cause; the silent wait of a
-                // crossfade's next track is not a pause
-                val paused = !playWhenReady && playerIdx == activePlayerIndex && !awaitingIncoming && player.mediaItemCount > 0 &&
-                    player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
-                if (paused) {
-                    journal.onPaused(
-                        player.mediaMetadata.title?.toString(),
-                        outputGone = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
-                    )
-                }
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && playerIdx == activePlayerIndex) waitingAfterSeek = false
-                refreshPlaybackState()
-                if (playbackState == Player.STATE_ENDED && playerIdx == activePlayerIndex && outgoingPlayer == null) {
-                    Log.d(TAG, "Player[$playerIdx] reached STATE_ENDED, crossfadeRequested=$hasEmittedTrackEndedForCurrent")
-                    // When the early crossfade trigger already fired, the controller is advancing — don't skip twice.
+        player.addAnalyticsListener(
+            buildPlayerAnalyticsListener(
+                player = player,
+                isActive = { player === activePlayer },
+                isAudiblePlayer = { player === activePlayer || player === outgoingPlayer },
+                isStandby = { player === standbyPlayer && player !== outgoingPlayer },
+                startedAtProvider = { playbackStartedAtMs[playerIdx] },
+                currentTrackIdProvider = { _currentTrackId.value },
+                detectedFormatProvider = { _detectedAudioFormat.value },
+                onUnderrun = { title, bufferMs, feedMs ->
+                    journal.recordUnderrun(title, bufferSizeMs = bufferMs, elapsedSinceLastFeedMs = feedMs)
+                },
+                onStandbyOutputOpened = outputMonitor::markStandbyOpened,
+                onDetectedFormat = { _detectedAudioFormat.value = it }
+            )
+        )
+        player.addListener(
+            buildPlayerEventListener(
+                player = player,
+                playerIdx = playerIdx,
+                isActive = { playerIdx == activePlayerIndex },
+                isOutgoing = { player === outgoingPlayer },
+                isAwaitingIncoming = { awaitingIncoming },
+                hasEmittedTrackEnded = { hasEmittedTrackEndedForCurrent },
+                onMediaTransition = { applyVolume(player) },
+                onPlayingStateChanged = { isPlaying ->
+                    if (isPlaying) {
+                        if (playbackStartedAtMs[playerIdx] == 0L) playbackStartedAtMs[playerIdx] = SystemClock.elapsedRealtime()
+                    } else {
+                        playbackStartedAtMs[playerIdx] = 0L
+                    }
+                    refreshPlaybackState()
+                    if (isPlaying && playerIdx == activePlayerIndex) journal.onPlaying(player.mediaMetadata.title?.toString())
+                    if (isPlaying && playerIdx == activePlayerIndex && outgoingPlayer == null) wakeLockHelper.releaseTransitionLock()
+                },
+                onRefreshState = ::refreshPlaybackState,
+                onPaused = { title, outputGone -> journal.onPaused(title, outputGone = outputGone) },
+                onClearWaitingSeek = { waitingAfterSeek = false },
+                onTrackEnded = {
                     if (!hasEmittedTrackEndedForCurrent) {
                         hasEmittedTrackEndedForCurrent = true
                         wakeLockHelper.acquireTransitionLock(30_000L)
                         _trackEndedEvent.tryEmit(Unit)
                     }
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                Log.e(TAG, "ExoPlayer error on player[$playerIdx]: ${error.errorCodeName}", error)
-                player.currentMediaItem?.mediaId?.let { preloadManager.evictUrl(it) }
-                when {
-                    player === outgoingPlayer -> {
-                        // The fading-out track broke; just drop it.
-                        player.stop()
-                        player.clearMediaItems()
-                        outgoingPlayer = null
-                        setVolume(activePlayer, 1f)
+                },
+                onEvictUrl = { preloadManager.evictUrl(it) },
+                onOutgoingError = {
+                    player.stop()
+                    player.clearMediaItems()
+                    outgoingPlayer = null
+                    setVolume(activePlayer, 1f)
+                },
+                onActiveError = { error ->
+                    val failedId = _currentTrackId.value ?: player.currentMediaItem?.mediaId ?: return@buildPlayerEventListener
+                    wakeLockHelper.releaseTransitionLock()
+                    _playbackErrorEvent.tryEmit(
+                        PlaybackFailure(failedId, player.currentPosition.coerceAtLeast(0L), error.errorCodeName, streamHostOf(player))
+                    )
+                },
+                onStandbyError = {
+                    if (preloadedTrackId == player.currentMediaItem?.mediaId) preloadedTrackId = null
+                    player.stop()
+                    player.clearMediaItems()
+                },
+                onActiveDiscontinuity = { isSeek, posMs ->
+                    outputMonitor.reset()
+                    if (isSeek) {
+                        pendingSeekPosition = -1L
+                        _progress.value = posMs
                     }
-                    playerIdx == activePlayerIndex -> {
-                        val failedId = _currentTrackId.value ?: player.currentMediaItem?.mediaId ?: return
-                        wakeLockHelper.releaseTransitionLock()
-                        _playbackErrorEvent.tryEmit(
-                            PlaybackFailure(failedId, player.currentPosition.coerceAtLeast(0L), error.errorCodeName, streamHostOf(player))
-                        )
-                    }
-                    else -> {
-                        // A preloaded standby went stale — never hand it to a transition.
-                        if (preloadedTrackId == player.currentMediaItem?.mediaId) preloadedTrackId = null
-                        player.stop()
-                        player.clearMediaItems()
-                    }
                 }
-                refreshPlaybackState()
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                // A seek or a new track: the position jumps on purpose
-                if (playerIdx == activePlayerIndex) outputWatch.reset()
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && playerIdx == activePlayerIndex) {
-                    pendingSeekPosition = -1L
-                    _progress.value = newPosition.positionMs
-                }
-            }
-        })
+            )
+        )
     }
 
     private fun refreshPlaybackState() {
@@ -412,62 +370,6 @@ class PlayerRepositoryImpl(
         return if (trackId.startsWith("radio_")) null else preloadManager.getOrFetchUrl(trackId)
     }
 
-    @OptIn(UnstableApi::class)
-    private suspend fun buildMediaItem(
-        trackId: String,
-        uri: String,
-        title: String?,
-        artist: String?,
-        coverUrl: String?,
-        albumTitle: String? = null
-    ): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title ?: "Unknown Track")
-            .setDisplayTitle(title ?: "Unknown Track")
-            .setArtist(artist ?: "Unknown Artist")
-        if (!albumTitle.isNullOrBlank()) metadata.setAlbumTitle(albumTitle)
-        // The cover of the user's own file is this app's alone: the system panel would fail to open its address
-        // (and Android 11's SystemUI falls over on it), so it goes as the picture itself
-        if (LocalArtProvider.isOurs(coverUrl)) {
-            localArtwork(coverUrl)?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
-        } else {
-            metadata.setArtworkUri(coverUrl?.toUri())
-            if (coverUrl != null && (coverUrl.startsWith("https://") || coverUrl.startsWith("http://"))) {
-                remoteArtwork(coverUrl)?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
-            }
-        }
-        val mediaMetadata = metadata.build()
-        return MediaItem.Builder()
-            .setMediaId(trackId)
-            // The key of its downloads: a link that runs out mid-track is renewed for this track (LinkRenewal)
-            .setCustomCacheKey(trackId)
-            .setUri(uri)
-            .setMediaMetadata(mediaMetadata)
-            .build()
-    }
-
-    private suspend fun localArtwork(coverUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
-        runCatching { coverUrl?.let(readArtwork) }.getOrNull()
-    }
-
-    private suspend fun remoteArtwork(coverUrl: String): ByteArray? {
-        artworkCache.get(coverUrl)?.let { return it }
-        val loaded = withTimeoutOrNull(350L) {
-            withContext(Dispatchers.IO) { runCatching { fetchArtwork(coverUrl) }.getOrNull() }
-        }
-        if (loaded != null && loaded.isNotEmpty()) {
-            artworkCache.put(coverUrl, loaded)
-            return loaded
-        }
-        // Warm up the artwork cache asynchronously for upcoming transitions without delaying playback start.
-        scope.launch(Dispatchers.IO) {
-            runCatching { fetchArtwork(coverUrl) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
-                artworkCache.put(coverUrl, it)
-            }
-        }
-        return null
-    }
-
     override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
         if (preloadedTrackId == trackId || outgoingPlayer != null || switchingSource) return
         scope.launch {
@@ -479,7 +381,7 @@ class PlayerRepositoryImpl(
             standby.stop()
             setVolume(standby, 0f)
             standby.playWhenReady = false
-            standby.setMediaItem(buildMediaItem(trackId, playUri, title, artist, coverUrl, albumTitle), 0L)
+            standby.setMediaItem(mediaItems.build(trackId, playUri, title, artist, coverUrl, albumTitle), 0L)
             standby.prepare()
             preloadedTrackId = trackId
             Log.d(TAG, "Preloaded warm standby player with trackId = $trackId")
@@ -514,7 +416,7 @@ class PlayerRepositoryImpl(
                 _playbackErrorEvent.tryEmit(PlaybackFailure(trackId, startPositionMs, "EMPTY_URL"))
                 return@launch
             }
-            startTransition(buildMediaItem(trackId, playUri, title, artist, coverUrl, albumTitle), crossfade, startPositionMs)
+            startTransition(mediaItems.build(trackId, playUri, title, artist, coverUrl, albumTitle), crossfade, startPositionMs)
         }
     }
 
@@ -531,6 +433,7 @@ class PlayerRepositoryImpl(
         lastSeekTimestamp = 0L
         waitingAfterSeek = false
         _currentTrackId.value = trackId
+        _detectedAudioFormat.value = null
         _progress.value = startPositionMs
         // Nothing of the new track is in hand yet: the cache waits until it has its own buffer
         bufferedAhead = 0L
@@ -553,6 +456,7 @@ class PlayerRepositoryImpl(
 
         val isCurrentAudible = current.isPlaying && current.playerError == null
         activePlayerIndex = 1 - activePlayerIndex
+        playbackStartedAtMs[activePlayerIndex] = 0L
         _activePlayerState.value = incoming
 
         if (crossfade && isCurrentAudible && crossfadeDurationMs > 0L) {
@@ -609,9 +513,9 @@ class PlayerRepositoryImpl(
         journal.record(if (late) PlaybackJournal.Kind.CROSSFADE_LATE else PlaybackJournal.Kind.CROSSFADE, incoming.mediaMetadata.title?.toString())
 
         if (late) {
-            fade(incoming, from = 0f, to = 1f, durationMs = LATE_FADE_IN_MS)
+            fadePlayerVolume(incoming, from = 0f, to = 1f, durationMs = LATE_FADE_IN_MS, ::setVolume)
         } else {
-            equalPowerFade(outgoing, incoming, crossfadeDurationMs)
+            equalPowerFade(outgoing, incoming, logicalVolume[indexOf(outgoing)], crossfadeDurationMs, ::setVolume)
         }
 
         outgoingPlayer = null
@@ -620,35 +524,6 @@ class PlayerRepositoryImpl(
         setVolume(outgoing, 1f)
         setVolume(incoming, 1f)
         wakeLockHelper.releaseTransitionLock()
-    }
-
-    /** [outgoing] down and [incoming] up over [durationMs], a step every [CROSSFADE_STEP_MS]: smooth to the ear. */
-    private suspend fun equalPowerFade(outgoing: ExoPlayer, incoming: ExoPlayer, durationMs: Long) {
-        val outStartVolume = logicalVolume[indexOf(outgoing)]
-        alongTheClock(durationMs) { part ->
-            val angle = part * (PI / 2.0)
-            setVolume(outgoing, (outStartVolume * cos(angle)).toFloat().coerceIn(0f, 1f))
-            setVolume(incoming, sin(angle).toFloat().coerceIn(0f, 1f))
-        }
-    }
-
-    private suspend fun fade(player: ExoPlayer, from: Float, to: Float, durationMs: Long) {
-        alongTheClock(durationMs) { part -> setVolume(player, (from + (to - from) * part).toFloat()) }
-    }
-
-    /**
-     * Calls [step] with how far along [durationMs] the clock is (0..1], about every [CROSSFADE_STEP_MS], and
-     * once more at the end. Paced by the clock, not by counting steps: a busy main thread makes the steps
-     * coarser, never the fade longer.
-     */
-    private suspend fun alongTheClock(durationMs: Long, step: (Double) -> Unit) {
-        val start = SystemClock.elapsedRealtime()
-        while (true) {
-            val part = ((SystemClock.elapsedRealtime() - start).toDouble() / durationMs).coerceAtMost(1.0)
-            step(part)
-            if (part >= 1.0) return
-            delay(CROSSFADE_STEP_MS)
-        }
     }
 
     /**
@@ -681,7 +556,7 @@ class PlayerRepositoryImpl(
             incoming.stop()
             setVolume(incoming, 0f)
             incoming.playWhenReady = false
-            incoming.setMediaItem(buildMediaItem(trackId, playUri, title, artist, coverUrl, albumTitle), current.currentPosition)
+            incoming.setMediaItem(mediaItems.build(trackId, playUri, title, artist, coverUrl, albumTitle), current.currentPosition)
             incoming.prepare()
             fun stillWanted() = _currentTrackId.value == trackId && activePlayer === current && outgoingPlayer == null && incoming.playerError == null
             suspend fun awaitReady(): Boolean {
@@ -721,7 +596,7 @@ class PlayerRepositoryImpl(
             incoming.playWhenReady = true
             refreshPlaybackState()
             crossfadeJob = scope.launch {
-                equalPowerFade(current, incoming, SOURCE_SWITCH_FADE_MS)
+                equalPowerFade(current, incoming, logicalVolume[indexOf(current)], SOURCE_SWITCH_FADE_MS, ::setVolume)
                 outgoingPlayer = null
                 current.stop()
                 current.clearMediaItems()
@@ -828,11 +703,14 @@ class PlayerRepositoryImpl(
             p.clearMediaItems()
             setVolume(p, 1f)
         }
+        playbackStartedAtMs[0] = 0L
+        playbackStartedAtMs[1] = 0L
         preloadedTrackId = null
         hasEmittedPrepareForCurrent = false
         hasEmittedTrackEndedForCurrent = false
         wakeLockHelper.releaseTransitionLock()
         _currentTrackId.value = null
+        _detectedAudioFormat.value = null
         _progress.value = 0L
         refreshPlaybackState()
     }
@@ -886,7 +764,6 @@ class PlayerRepositoryImpl(
     }
 
     companion object {
-        private const val TAG = "PlayerRepositoryImpl"
         const val CROSSFADE_DURATION_MS = 3000L
         const val PREPARE_STANDBY_THRESHOLD_MS = 60_000L
         const val PREPARE_LOCAL_STANDBY_THRESHOLD_MS = 25_000L
@@ -897,18 +774,363 @@ class PlayerRepositoryImpl(
         /** Going on from the copy or a light stream: short enough to be unheard, long enough not to click. */
         const val SOURCE_SWITCH_FADE_MS = 400L
         const val CROSSFADE_STEP_MS = 20L
-        private const val WAIT_STEP_MS = 20L
         const val INCOMING_READY_TIMEOUT_MS = 8_000L
         const val DUCK_VOLUME = 0.2f
         const val QUICK_FADE_MS = 150L
-        private const val FADE_STEP_MS = 50L
-        private const val QUICK_FADE_STEPS = 6
-        private const val PROGRESS_INTERVAL_MS = 100L
-        /** The last seconds of a track: the output plays what it holds, nothing new is handed to it. */
-        private const val END_DRAIN_MS = 2_000L
-        /** A silence this soon after the next track opened its output is told with it. */
-        private const val NEXT_TRACK_NEAR_MS = 10_000L
-        private const val IDLE_INTERVAL_MS = 500L
-        private const val EVENT_BUFFER = 16
+        internal const val UNDERRUN_GRACE_MS = 1_500L
+
+        /** Transient sink underruns right after playback starts/resumes are normal buffer fill, not CPU starvation. */
+        internal fun shouldReportUnderrun(nowMs: Long, startedAtMs: Long, graceMs: Long = UNDERRUN_GRACE_MS): Boolean =
+            startedAtMs > 0L && (nowMs - startedAtMs) >= graceMs
+
+        internal fun detectAudioFormat(
+            trackId: String,
+            mimeType: String?,
+            bitrateBps: Int,
+            averageBitrateBps: Int,
+            bytesLoaded: Long = -1L,
+            durationMs: Long = -1L
+        ): DetectedAudioFormat? = resolveDetectedAudioFormat(
+            trackId, mimeType, bitrateBps, averageBitrateBps, bytesLoaded, durationMs
+        )
+    }
+}
+
+private const val TAG = "PlayerRepositoryImpl"
+private const val WAIT_STEP_MS = 20L
+private const val FADE_STEP_MS = 50L
+private const val QUICK_FADE_STEPS = 6
+private const val PROGRESS_INTERVAL_MS = 100L
+private const val END_DRAIN_MS = 2_000L
+private const val NEXT_TRACK_NEAR_MS = 10_000L
+private const val IDLE_INTERVAL_MS = 500L
+private const val EVENT_BUFFER = 16
+
+private suspend fun alongTheClock(durationMs: Long, step: (Double) -> Unit) {
+    val start = SystemClock.elapsedRealtime()
+    while (true) {
+        val part = ((SystemClock.elapsedRealtime() - start).toDouble() / durationMs).coerceAtMost(1.0)
+        step(part)
+        if (part >= 1.0) return
+        delay(PlayerRepositoryImpl.CROSSFADE_STEP_MS)
+    }
+}
+
+private suspend fun equalPowerFade(
+    outgoing: ExoPlayer,
+    incoming: ExoPlayer,
+    outStartVolume: Float,
+    durationMs: Long,
+    setVolume: (ExoPlayer, Float) -> Unit
+) {
+    alongTheClock(durationMs) { part ->
+        val angle = part * (PI / 2.0)
+        setVolume(outgoing, (outStartVolume * cos(angle)).toFloat().coerceIn(0f, 1f))
+        setVolume(incoming, sin(angle).toFloat().coerceIn(0f, 1f))
+    }
+}
+
+private suspend fun fadePlayerVolume(
+    player: ExoPlayer,
+    from: Float,
+    to: Float,
+    durationMs: Long,
+    setVolume: (ExoPlayer, Float) -> Unit
+) {
+    alongTheClock(durationMs) { part -> setVolume(player, (from + (to - from) * part).toFloat()) }
+}
+
+private fun aheadOf(player: ExoPlayer): Long {
+    val loadedToTheEnd = player.duration > 0 && player.bufferedPosition >= player.duration - 500
+    return if (loadedToTheEnd) Long.MAX_VALUE else player.totalBufferedDuration
+}
+
+private fun streamHostOf(player: ExoPlayer): String? {
+    val uri = player.currentMediaItem?.localConfiguration?.uri ?: return null
+    return uri.host?.takeIf { uri.scheme == "http" || uri.scheme == "https" }
+}
+
+private fun evaluateTransitionTriggers(
+    player: ExoPlayer,
+    crossfadeDurationMs: Long,
+    preparedAlready: Boolean,
+    endedAlready: Boolean
+): Pair<Boolean, Boolean> {
+    val duration = player.duration
+    val position = player.currentPosition
+    if (duration <= 8_000L || position <= 0L) return false to false
+    val remaining = duration - position
+    val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
+    val isLocalSource = scheme == "file" || scheme == "content"
+    val prepareThreshold = if (isLocalSource) {
+        PlayerRepositoryImpl.PREPARE_LOCAL_STANDBY_THRESHOLD_MS
+    } else {
+        PlayerRepositoryImpl.PREPARE_STANDBY_THRESHOLD_MS
+    }
+    val shouldPrepare = remaining <= prepareThreshold && !preparedAlready
+    val shouldEmitEnd = crossfadeDurationMs > 0L && remaining in 1L..crossfadeDurationMs && !endedAlready
+    return shouldPrepare to shouldEmitEnd
+}
+
+private class OutputMonitor(
+    private val flows: List<AudioFlow>,
+    private val outputRoute: () -> String,
+    private val journal: PlaybackJournal
+) {
+    private val watch = OutputWatch()
+    private var watchedPlayer: ExoPlayer? = null
+    private var standbyOutputOpenedAt = 0L
+
+    fun reset() = watch.reset()
+
+    fun markStandbyOpened() {
+        standbyOutputOpenedAt = SystemClock.elapsedRealtime()
+    }
+
+    fun tick(player: ExoPlayer, playerIdx: Int, inCrossfade: Boolean) {
+        val flow = flows.getOrNull(playerIdx) ?: return
+        if (player !== watchedPlayer || inCrossfade) {
+            watchedPlayer = player
+            watch.reset()
+            return
+        }
+        val nearEnd = player.duration > 0 && player.duration - player.currentPosition < END_DRAIN_MS
+        val playing = player.isPlaying && player.playbackState == Player.STATE_READY && !nearEnd
+        val finding = watch.tick(SystemClock.elapsedRealtime(), playing, flow.lastFedAtMs, player.currentPosition) ?: return
+        val title = player.mediaMetadata.title?.toString()
+        val route = runCatching(outputRoute).getOrDefault("")
+        when (finding) {
+            is OutputWatch.Finding.OutputStall -> {
+                val sinceNext = finding.startedAtMs - standbyOutputOpenedAt
+                val detail = if (standbyOutputOpenedAt > 0 && sinceNext in 0..NEXT_TRACK_NEAR_MS) {
+                    "$route · ${sinceNext / 100 / 10.0} с после подготовки следующего трека"
+                } else {
+                    route
+                }
+                journal.record(PlaybackJournal.Kind.OUTPUT_STALL, title, valueMs = finding.durationMs, detail = detail)
+            }
+            is OutputWatch.Finding.PositionBack -> journal.record(PlaybackJournal.Kind.POSITION_BACK, title, valueMs = finding.byMs, detail = route)
+        }
+    }
+}
+
+private val STANDARD_BITRATES_KBPS = listOf(64, 96, 128, 160, 192, 224, 256, 320)
+
+/**
+ * Resolves codec + bitrate from ExoPlayer's format or HTTP bytes/duration fallback.
+ * Snaps near-standard VBR/CBR values (e.g. 319 kbps -> 320 kbps) for crisp UI chips.
+ */
+internal fun resolveDetectedAudioFormat(
+    trackId: String,
+    mimeType: String?,
+    bitrateBps: Int,
+    averageBitrateBps: Int,
+    bytesLoaded: Long = -1L,
+    durationMs: Long = -1L
+): DetectedAudioFormat? {
+    val codec = when {
+        mimeType.isNullOrBlank() -> "MP3"
+        mimeType.contains("mpeg", ignoreCase = true) || mimeType.contains("mp3", ignoreCase = true) -> "MP3"
+        mimeType.contains("flac", ignoreCase = true) -> "FLAC"
+        mimeType.contains("mp4a", ignoreCase = true) || mimeType.contains("aac", ignoreCase = true) -> "AAC"
+        mimeType.contains("opus", ignoreCase = true) -> "OPUS"
+        mimeType.contains("vorbis", ignoreCase = true) || mimeType.contains("ogg", ignoreCase = true) -> "OGG"
+        else -> mimeType.substringAfter('/').uppercase().take(6).ifBlank { "AUDIO" }
+    }
+    val rawKbps = when {
+        averageBitrateBps > 0 -> (averageBitrateBps + 500) / 1000
+        bitrateBps > 0 -> (bitrateBps + 500) / 1000
+        bytesLoaded > 0L && durationMs > 5_000L -> ((bytesLoaded * 8L) / durationMs).toInt()
+        else -> 0
+    }
+    if (rawKbps <= 0) return if (codec == "FLAC") DetectedAudioFormat(trackId, codec, 0) else null
+    val nearest = STANDARD_BITRATES_KBPS.minByOrNull { abs(it - rawKbps) }
+    val snapped = if (nearest != null && abs(nearest - rawKbps) <= 12) nearest else rawKbps
+    return DetectedAudioFormat(trackId, codec, snapped)
+}
+
+@OptIn(UnstableApi::class)
+private fun buildPlayerAnalyticsListener(
+    player: ExoPlayer,
+    isActive: () -> Boolean,
+    isAudiblePlayer: () -> Boolean,
+    isStandby: () -> Boolean,
+    startedAtProvider: () -> Long,
+    currentTrackIdProvider: () -> String?,
+    detectedFormatProvider: () -> DetectedAudioFormat?,
+    onUnderrun: (title: String?, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) -> Unit,
+    onStandbyOutputOpened: () -> Unit,
+    onDetectedFormat: (DetectedAudioFormat) -> Unit
+): AnalyticsListener = object : AnalyticsListener {
+    override fun onAudioUnderrun(
+        eventTime: AnalyticsListener.EventTime,
+        bufferSize: Int,
+        bufferSizeMs: Long,
+        elapsedSinceLastFeedMs: Long
+    ) {
+        if (isAudiblePlayer() && PlayerRepositoryImpl.shouldReportUnderrun(SystemClock.elapsedRealtime(), startedAtProvider())) {
+            onUnderrun(player.mediaMetadata.title?.toString(), bufferSizeMs, elapsedSinceLastFeedMs)
+        }
+    }
+
+    override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+        if (isStandby()) onStandbyOutputOpened()
+    }
+
+    override fun onAudioInputFormatChanged(
+        eventTime: AnalyticsListener.EventTime,
+        format: Format,
+        decoderReuseEvaluation: DecoderReuseEvaluation?
+    ) {
+        if (!isActive()) return
+        val trackId = player.currentMediaItem?.mediaId ?: currentTrackIdProvider() ?: return
+        resolveDetectedAudioFormat(
+            trackId = trackId,
+            mimeType = format.sampleMimeType ?: format.containerMimeType,
+            bitrateBps = format.bitrate,
+            averageBitrateBps = format.averageBitrate
+        )?.let(onDetectedFormat)
+    }
+
+    override fun onLoadCompleted(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: LoadEventInfo,
+        mediaLoadData: MediaLoadData
+    ) {
+        if (!isActive()) return
+        if (detectedFormatProvider()?.trackId == player.currentMediaItem?.mediaId) return
+        val trackId = player.currentMediaItem?.mediaId ?: currentTrackIdProvider() ?: return
+        val fmt = mediaLoadData.trackFormat
+        resolveDetectedAudioFormat(
+            trackId = trackId,
+            mimeType = fmt?.sampleMimeType ?: fmt?.containerMimeType ?: "audio/mpeg",
+            bitrateBps = fmt?.bitrate ?: Format.NO_VALUE,
+            averageBitrateBps = fmt?.averageBitrate ?: Format.NO_VALUE,
+            bytesLoaded = loadEventInfo.bytesLoaded,
+            durationMs = player.duration
+        )?.let(onDetectedFormat)
+    }
+}
+
+private fun buildPlayerEventListener(
+    player: ExoPlayer,
+    playerIdx: Int,
+    isActive: () -> Boolean,
+    isOutgoing: () -> Boolean,
+    isAwaitingIncoming: () -> Boolean,
+    hasEmittedTrackEnded: () -> Boolean,
+    onMediaTransition: () -> Unit,
+    onPlayingStateChanged: (Boolean) -> Unit,
+    onRefreshState: () -> Unit,
+    onPaused: (title: String?, outputGone: Boolean) -> Unit,
+    onClearWaitingSeek: () -> Unit,
+    onTrackEnded: () -> Unit,
+    onEvictUrl: (String) -> Unit,
+    onOutgoingError: () -> Unit,
+    onActiveError: (PlaybackException) -> Unit,
+    onStandbyError: () -> Unit,
+    onActiveDiscontinuity: (isSeek: Boolean, posMs: Long) -> Unit
+): Player.Listener = object : Player.Listener {
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = onMediaTransition()
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) = onPlayingStateChanged(isPlaying)
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        onRefreshState()
+        val paused = !playWhenReady && isActive() && !isAwaitingIncoming() && player.mediaItemCount > 0 &&
+            player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
+        if (paused) {
+            onPaused(player.mediaMetadata.title?.toString(), reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+        }
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_READY && isActive()) onClearWaitingSeek()
+        onRefreshState()
+        if (playbackState == Player.STATE_ENDED && isActive() && !isOutgoing()) {
+            Log.d("PlayerRepositoryImpl", "Player[$playerIdx] reached STATE_ENDED, crossfadeRequested=${hasEmittedTrackEnded()}")
+            onTrackEnded()
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        Log.e("PlayerRepositoryImpl", "ExoPlayer error on player[$playerIdx]: ${error.errorCodeName}", error)
+        player.currentMediaItem?.mediaId?.let(onEvictUrl)
+        when {
+            isOutgoing() -> onOutgoingError()
+            isActive() -> onActiveError(error)
+            else -> onStandbyError()
+        }
+        onRefreshState()
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (isActive()) {
+            onActiveDiscontinuity(reason == Player.DISCONTINUITY_REASON_SEEK, newPosition.positionMs)
+        }
+    }
+}
+
+private class TrackMediaItemFactory(
+    private val scope: CoroutineScope,
+    private val readArtwork: (String) -> ByteArray?,
+    private val fetchArtwork: suspend (String) -> ByteArray?
+) {
+    private val artworkCache = LruCache<String, ByteArray>(24)
+
+    @OptIn(UnstableApi::class)
+    suspend fun build(
+        trackId: String,
+        uri: String,
+        title: String?,
+        artist: String?,
+        coverUrl: String?,
+        albumTitle: String? = null
+    ): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title ?: "Unknown Track")
+            .setDisplayTitle(title ?: "Unknown Track")
+            .setArtist(artist ?: "Unknown Artist")
+        if (!albumTitle.isNullOrBlank()) metadata.setAlbumTitle(albumTitle)
+        // The cover of the user's own file is this app's alone: the system panel would fail to open its address
+        // (and Android 11's SystemUI falls over on it), so it goes as the picture itself
+        if (LocalArtProvider.isOurs(coverUrl)) {
+            localArtwork(coverUrl)?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+        } else {
+            metadata.setArtworkUri(coverUrl?.toUri())
+            if (coverUrl != null && (coverUrl.startsWith("https://") || coverUrl.startsWith("http://"))) {
+                remoteArtwork(coverUrl)?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+            }
+        }
+        val mediaMetadata = metadata.build()
+        return MediaItem.Builder()
+            .setMediaId(trackId)
+            // The key of its downloads: a link that runs out mid-track is renewed for this track (LinkRenewal)
+            .setCustomCacheKey(trackId)
+            .setUri(uri)
+            .setMediaMetadata(mediaMetadata)
+            .build()
+    }
+
+    private suspend fun localArtwork(coverUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { coverUrl?.let(readArtwork) }.getOrNull()
+    }
+
+    private suspend fun remoteArtwork(coverUrl: String): ByteArray? {
+        artworkCache.get(coverUrl)?.let { return it }
+        val loaded = withTimeoutOrNull(350L) {
+            withContext(Dispatchers.IO) { runCatching { fetchArtwork(coverUrl) }.getOrNull() }
+        }
+        if (loaded != null && loaded.isNotEmpty()) {
+            artworkCache.put(coverUrl, loaded)
+            return loaded
+        }
+        // Warm up the artwork cache asynchronously for upcoming transitions without delaying playback start.
+        scope.launch(Dispatchers.IO) {
+            runCatching { fetchArtwork(coverUrl) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                artworkCache.put(coverUrl, it)
+            }
+        }
+        return null
     }
 }

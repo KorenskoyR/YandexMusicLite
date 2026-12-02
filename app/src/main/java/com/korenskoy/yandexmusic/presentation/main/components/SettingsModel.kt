@@ -152,5 +152,6 @@ data class SettingsActions(
     val onPauseOnHeadUnitSleepChange: (Boolean) -> Unit = {},
     val onCensorBypassChange: (Boolean) -> Unit = {},
     val onRefreshCensorBypass: () -> Unit = {},
-    val onSafeInsetsChange: (left: Int, right: Int, top: Int, bottom: Int) -> Unit = { _, _, _, _ -> }
+    val onSafeInsetsChange: (left: Int, right: Int, top: Int, bottom: Int) -> Unit = { _, _, _, _ -> },
+    val onClearStorageError: () -> Unit = {}
 )

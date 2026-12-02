@@ -638,10 +638,9 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
         val palette = HiFi.palette
         SwitchRow(Icons.Rounded.Timeline, stringResource(R.string.settings_smooth), stringResource(R.string.settings_smooth_hint), state.smoothPlayback, actions.onSmoothPlaybackChange)
         RoadReserveRows(state.reserveMb, actions.onReserveChange, state.reserveUsedBytes, actions.onClearReserve)
-        // Only where a card or a flash drive can take it (the downloads' drive, with a key to encrypt)
-        val driveReserveEligible = state.storage.cardAvailable || state.storage.place == Place.USB || state.reserveOnDrive
+        // Only where a file-based card or direct drive can hold the reserve (SAF-only USB does not support File I/O)
         val hasAnyDrive = state.storage.cardAvailable || state.storage.usbAvailable
-        if (state.reserveMb > 0 && driveReserveEligible) {
+        if (shouldShowReserveOnDrive(state.storage, state.reserveMb, state.reserveOnDrive)) {
             ReservePlaceRow(state.reserveOnDrive, state.storage.cardIsUsb || state.storage.place == Place.USB, hasAnyDrive, actions.onReservePlaceChange)
         }
         // Nothing to play from while the link is uneven: said where the choice is made
@@ -686,7 +685,14 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
         }
         // Manual drive path entry is always accessible when no move is in progress (some OEM pickers hide USB drives)
         if (storage.moving == null) {
-            StoragePathRow(storage.pathCheck, noDrive = storage.drives.isEmpty() && !storage.onCard, onCheck = actions.onCheckPath)
+            StoragePathRow(
+                check = storage.pathCheck,
+                noDrive = shouldShowNoDriveBanner(storage),
+                onCheck = actions.onCheckPath,
+                candidates = storage.candidatePaths,
+                lastError = storage.lastError,
+                onClearError = actions.onClearStorageError
+            )
         }
         SettingsRow(
             icon = Icons.Rounded.Storage,
@@ -1215,21 +1221,23 @@ private fun StoragePlaceRow(storage: StorageStatus, actions: SettingsActions) {
             fontSize = 13.sp
         )
         val moving = storage.moving
-        val hint = when {
-            moving != null -> stringResource(R.string.settings_storage_moving, moving.first, moving.second)
-            noPicker -> stringResource(R.string.settings_storage_usb_no_picker)
-            storage.place == Place.USB && !storage.usbAvailable -> stringResource(R.string.settings_storage_usb_missing)
-            storage.place == Place.USB -> stringResource(R.string.settings_storage_usb_note, storage.usbLabel ?: stringResource(R.string.settings_storage_usb), formatSize(storage.usbFreeBytes))
-            storage.place == Place.CARD && !storage.cardAvailable -> stringResource(R.string.settings_storage_card_missing)
-            withCard && (storage.cardIsUsb || storage.cardPath?.let(RemovableDrives::isAppFolder) == false) -> stringResource(
-                if (storage.cardPath?.let(RemovableDrives::isAppFolder) == true) R.string.settings_storage_drive_note_app else R.string.settings_storage_drive_note,
-                cardName, formatSize(storage.cardFreeBytes)
+        val hint = when (resolveStorageHintKind(storage, noPicker)) {
+            StorageHintKind.MOVING -> moving?.let { stringResource(R.string.settings_storage_moving, it.first, it.second) }
+            StorageHintKind.NO_PICKER, StorageHintKind.NO_PICKER_HINT -> stringResource(R.string.settings_storage_usb_no_picker)
+            StorageHintKind.USB_MISSING -> stringResource(R.string.settings_storage_usb_missing)
+            StorageHintKind.USB_READY -> stringResource(
+                R.string.settings_storage_usb_note,
+                storage.usbLabel ?: stringResource(R.string.settings_storage_usb),
+                formatSize(storage.usbFreeBytes)
             )
-            withCard -> stringResource(R.string.settings_storage_card_note, formatSize(storage.cardFreeBytes))
-            // No window and no drive: the amber note under it says so, not twice
-            !storage.pickerAvailable && storage.drives.isEmpty() -> null
-            !storage.pickerAvailable -> stringResource(R.string.settings_storage_usb_no_picker)
-            else -> stringResource(R.string.settings_storage_usb_hint)
+            StorageHintKind.CARD_MISSING -> stringResource(R.string.settings_storage_card_missing)
+            StorageHintKind.CARD_DRIVE_APP -> stringResource(R.string.settings_storage_drive_note_app, cardName, formatSize(storage.cardFreeBytes))
+            StorageHintKind.CARD_DRIVE_DIRECT -> stringResource(R.string.settings_storage_drive_note, cardName, formatSize(storage.cardFreeBytes))
+            StorageHintKind.CARD_DEFAULT -> stringResource(R.string.settings_storage_card_note, formatSize(storage.cardFreeBytes))
+            StorageHintKind.INTERNAL_FREE -> stringResource(R.string.settings_storage_internal_note, formatSize(storage.internalFreeBytes))
+            StorageHintKind.INTERNAL_READY -> stringResource(R.string.settings_storage_internal_ready, cardName, formatSize(storage.cardFreeBytes))
+            StorageHintKind.USB_HINT -> stringResource(R.string.settings_storage_usb_hint)
+            StorageHintKind.NONE -> null
         }
         if (places.size > 1 && hint != null) Spacer(Modifier.heightIn(min = 10.dp))
         hint?.let { SettingsHint(it) }
@@ -1238,6 +1246,48 @@ private fun StoragePlaceRow(storage: StorageStatus, actions: SettingsActions) {
                 Text(stringResource(R.string.settings_storage_usb_other), color = HiFi.palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+}
+
+internal enum class StorageHintKind {
+    MOVING,
+    NO_PICKER,
+    USB_MISSING,
+    USB_READY,
+    CARD_MISSING,
+    CARD_DRIVE_APP,
+    CARD_DRIVE_DIRECT,
+    CARD_DEFAULT,
+    INTERNAL_FREE,
+    INTERNAL_READY,
+    NO_PICKER_HINT,
+    USB_HINT,
+    NONE
+}
+
+internal fun shouldShowNoDriveBanner(storage: StorageStatus): Boolean =
+    !storage.pickerAvailable && storage.drives.isEmpty() && !storage.onCard && storage.candidatePaths.isEmpty()
+
+internal fun shouldShowReserveOnDrive(storage: StorageStatus, reserveMb: Int, reserveOnDrive: Boolean): Boolean =
+    reserveMb > 0 && (storage.cardAvailable || reserveOnDrive)
+
+internal fun resolveStorageHintKind(storage: StorageStatus, noPicker: Boolean): StorageHintKind {
+    val withCard = storage.cardAvailable || storage.onCard
+    return when {
+        storage.moving != null -> StorageHintKind.MOVING
+        noPicker -> StorageHintKind.NO_PICKER
+        storage.place == Place.USB && !storage.usbAvailable -> StorageHintKind.USB_MISSING
+        storage.place == Place.USB -> StorageHintKind.USB_READY
+        storage.place == Place.CARD && !storage.cardAvailable -> StorageHintKind.CARD_MISSING
+        storage.place == Place.CARD && (storage.cardIsUsb || storage.cardPath?.let(RemovableDrives::isAppFolder) == false) ->
+            if (storage.cardPath?.let(RemovableDrives::isAppFolder) == true) StorageHintKind.CARD_DRIVE_APP
+            else StorageHintKind.CARD_DRIVE_DIRECT
+        storage.place == Place.CARD -> StorageHintKind.CARD_DEFAULT
+        storage.internalFreeBytes > 0L -> StorageHintKind.INTERNAL_FREE
+        withCard -> StorageHintKind.INTERNAL_READY
+        !storage.pickerAvailable && storage.drives.isEmpty() && storage.candidatePaths.isEmpty() -> StorageHintKind.NONE
+        !storage.pickerAvailable -> StorageHintKind.NO_PICKER_HINT
+        else -> StorageHintKind.USB_HINT
     }
 }
 

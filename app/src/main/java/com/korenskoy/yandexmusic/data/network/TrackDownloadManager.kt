@@ -75,6 +75,13 @@ class TrackDownloadManager @Inject constructor(
     private val _downloadProgress = MutableStateFlow<DownloadProgressInfo?>(null)
     val downloadProgress = _downloadProgress.asStateFlow()
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError = _lastError.asStateFlow()
+
+    fun reportError(message: String?) {
+        _lastError.value = message
+    }
+
     // Before init: declared after it, this empty value would overwrite what init reads from the disk
     @Volatile
     private var savedQualities: Map<String, TrackPreloadManager.StreamQuality> = emptyMap()
@@ -88,16 +95,19 @@ class TrackDownloadManager @Inject constructor(
 
     fun isExternalDestination(): Boolean = downloadsToUsb() || downloadsToCard()
 
-    /** Available bytes on the currently active download destination (USB, SD card, or internal storage). */
+    /** Free bytes in the app's internal track directory, or null when StatFs cannot measure. */
     @Suppress("UsableSpace")
+    fun internalFreeBytes(): Long? {
+        val target = tracksDir.apply { mkdirs() }
+        val stat = runCatching { StatFs(target.path).availableBytes }.getOrDefault(0L)
+        return maxOf(stat, target.usableSpace).takeIf { it > 0L }
+    }
+
+    /** Available bytes on the currently active download destination (USB, SD card, or internal storage). */
     fun targetFreeBytes(): Long? = when {
-        downloadsToUsb() -> usb?.freeBytes()
-        downloadsToCard() -> card?.freeBytes()
-        else -> {
-            val target = tracksDir.apply { mkdirs() }
-            val stat = runCatching { StatFs(target.path).availableBytes }.getOrDefault(0L)
-            maxOf(stat, target.usableSpace).takeIf { it > 0L }
-        }
+        downloadsToUsb() -> usb?.freeBytes()?.takeIf { it > 0L }
+        downloadsToCard() -> card?.freeBytes()?.takeIf { it > 0L }
+        else -> internalFreeBytes()
     }
 
     /** Re-reads both places, for instance after the card was put in or taken out. */
@@ -204,6 +214,27 @@ class TrackDownloadManager @Inject constructor(
 
         try {
             val request = Request.Builder().url(cleanUrl).build()
+            if (toUsb && key != null) {
+                val written = okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use false
+                    val rawStream = response.body.byteStream()
+                    val inputStream = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
+                    usb?.put(usbName(trackId)) { out ->
+                        inputStream.use { input ->
+                            CardStorage.encrypting(key, out).use { target -> input.copyTo(target) }
+                        }
+                    } == true
+                }
+                if (!written) return@withContext false
+                val qualityFile = File(tracksDir, "$trackId.quality")
+                if (quality != null) qualityFile.writeText("${quality.codec}:${quality.bitrateKbps}") else qualityFile.delete()
+                internalFile(trackId).delete()
+                cardDir()?.let { cardFile(it, trackId).delete(); File(it, "$trackId.quality").delete() }
+                _lastError.value = null
+                updateCacheStats()
+                return@withContext true
+            }
+
             val isSuccess = okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use false
                 val body = response.body
@@ -225,20 +256,6 @@ class TrackDownloadManager @Inject constructor(
                 return@withContext false
             }
 
-            if (toUsb && key != null) {
-                // Across to the flash drive; the encrypted temp file goes either way
-                val written = usb?.put(usbName(trackId)) { out -> tempFile.inputStream().use { it.copyTo(out) } } == true
-                tempFile.delete()
-                if (!written) return@withContext false
-                // Its quality is noted in the app's own folder; the copies elsewhere go
-                val qualityFile = File(tracksDir, "$trackId.quality")
-                if (quality != null) qualityFile.writeText("${quality.codec}:${quality.bitrateKbps}") else qualityFile.delete()
-                internalFile(trackId).delete()
-                cardDir()?.let { cardFile(it, trackId).delete(); File(it, "$trackId.quality").delete() }
-                updateCacheStats()
-                return@withContext true
-            }
-
             // Rename after successful download
             if (file.exists()) file.delete()
             val renamed = tempFile.renameTo(file)
@@ -251,6 +268,7 @@ class TrackDownloadManager @Inject constructor(
             // A replaced copy in the other place goes, so a track is never kept twice
             removeOtherCopy(trackId, keep = file)
             usbFiles[trackId]?.let { usb?.delete(it.uri) }
+            _lastError.value = null
             updateCacheStats()
             return@withContext true
         } catch (e: CancellationException) {
@@ -259,6 +277,7 @@ class TrackDownloadManager @Inject constructor(
         } catch (e: Exception) {
             Log.w("TrackDownloadManager", "Download failed", e)
             tempFile.delete()
+            _lastError.value = e.message
             return@withContext false
         }
     }
@@ -316,7 +335,7 @@ class TrackDownloadManager @Inject constructor(
                 val plain: () -> InputStream = when (from) {
                     Place.INTERNAL -> { -> internalFile(id).inputStream() }
                     Place.CARD -> { -> CardStorage.decryptingStream(key!!, cardFile(cardTracks!!, id)) }
-                    Place.USB -> { -> CardStorage.decryptingStream(key!!, card!!.openSeekable(usbFiles.getValue(id).uri)) }
+                    Place.USB -> { -> CardStorage.decryptingStream(key!!, card.openSeekable(usbFiles.getValue(id).uri)) }
                 }
                 plain().use { input ->
                     FileOutputStream(temp).use { fos ->

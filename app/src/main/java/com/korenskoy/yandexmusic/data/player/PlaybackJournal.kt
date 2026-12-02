@@ -229,14 +229,18 @@ class PlaybackJournal(
 
     /** One more gap of the device's sound; gaps of one track close together make one line. */
     @Synchronized
-    fun recordUnderrun(title: String?) {
+    fun recordUnderrun(title: String?, bufferSizeMs: Long = 0L, elapsedSinceLastFeedMs: Long = 0L) {
+        val detail = listOfNotNull(
+            bufferSizeMs.takeIf { it > 0L }?.let { "буфер $it мс" },
+            elapsedSinceLastFeedMs.takeIf { it > 0L }?.let { "задержка $it мс" }
+        ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
         val index = events.indexOfLast { it.kind == Kind.UNDERRUN }
         val last = events.getOrNull(index)
         if (last != null && last.title == title && now() - last.atMs < UNDERRUN_MERGE_MS) {
-            events[index] = last.copy(count = last.count + 1)
+            events[index] = last.copy(count = last.count + 1, detail = detail ?: last.detail)
             publish()
         } else {
-            record(Kind.UNDERRUN, title, count = 1)
+            record(Kind.UNDERRUN, title, count = 1, detail = detail)
         }
     }
 

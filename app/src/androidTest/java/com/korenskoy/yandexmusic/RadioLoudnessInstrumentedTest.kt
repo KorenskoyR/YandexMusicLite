@@ -188,7 +188,9 @@ class RadioLoudnessInstrumentedTest {
     @Test
     fun measureEveryStation() {
         assumeTrue("a measuring tool", InstrumentationRegistry.getArguments().getString("measure") == "true")
-        val stations = RadioRepository(context).getBuiltinStations()
+        val only = InstrumentationRegistry.getArguments().getString("onlyIds")
+            ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+        val stations = RadioRepository(context).getBuiltinStations().filter { only == null || it.id in only }
         for (station in stations) {
             val lufs = measure(station.streamUrl, SECONDS)
             Log.i(TAG, "LOUDNESS ${station.id} ${lufs?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "none"}")

@@ -135,8 +135,9 @@ class RoadReserve(
             try {
                 mutex.withLock {
                     lastWanted = runCatching { onDrive.first() }.getOrDefault(false)
-                    place = placeFor(lastWanted)
-                    load()
+                    val initial = placeFor(lastWanted)
+                    load(initial)
+                    place = initial
                 }
             } finally {
                 loaded.complete(Unit)
@@ -148,8 +149,9 @@ class RoadReserve(
                     val next = placeFor(wanted)
                     if (next.dir == place.dir) return@withLock
                     runCatching { place.dir.listFiles()?.forEach { it.delete() } }
+                    // Update entries/usedBytes before flipping volatile `place` so `onDrive` observers never see stale entries
+                    load(next)
                     place = next
-                    load()
                 }
             }
         }
@@ -162,8 +164,8 @@ class RoadReserve(
             mutex.withLock {
                 val next = placeFor(lastWanted)
                 if (next.dir == place.dir) return@withLock
+                load(next)
                 place = next
-                load()
             }
         }
     }
@@ -264,7 +266,7 @@ class RoadReserve(
             return false
         }
         val key = place.key
-        val ready = if (key != null && !encrypted) encryptInto(key, temp, file) else temp.renameTo(file)
+        val ready = if (key != null && !encrypted) encryptInto(key, temp, file) else moveFile(temp, file)
         if (!ready) {
             temp.delete()
             file.delete()
@@ -307,7 +309,8 @@ class RoadReserve(
     }
 
     /** On a drive "<id>.enc": the player reads such a file through the downloads' decryption. */
-    private fun fileFor(trackId: String) = File(dir, "$trackId." + if (place.key != null) CardStorage.EXTENSION else "audio")
+    private fun fileFor(trackId: String, target: ReservePlace = place) =
+        File(target.dir, "$trackId." + if (target.key != null) CardStorage.EXTENSION else "audio")
 
     private fun encryptInto(key: ByteArray, plain: File, target: File): Boolean = runCatching {
         plain.inputStream().use { input -> CardStorage.encrypting(key, FileOutputStream(target)).use { input.copyTo(it) } }
@@ -315,13 +318,25 @@ class RoadReserve(
         true
     }.onFailure { Log.w(TAG, "Could not encrypt ${plain.name}", it) }.getOrDefault(false)
 
-    private fun load() {
-        val saved = runCatching { json.decodeFromString<List<ReserveEntry>>(indexFile.readText()) }.getOrDefault(emptyList())
-        val present = saved.filter { fileFor(it.id).isFile }.associateBy { it.id }
+    private fun load(target: ReservePlace = place) {
+        val targetIndex = File(target.dir, "index.json")
+        val saved = runCatching { json.decodeFromString<List<ReserveEntry>>(targetIndex.readText()) }.getOrDefault(emptyList())
+        val present = saved.filter { fileFor(it.id, target).isFile }.associateBy { it.id }
         // Temp files of a download that did not finish, and files the index lost track of
-        dir.listFiles()?.filter { it != indexFile && it.nameWithoutExtension !in present }?.forEach { it.delete() }
+        target.dir.listFiles()?.filter { it != targetIndex && it.nameWithoutExtension !in present }?.forEach { it.delete() }
         _entries.value = present
         _usedBytes.value = present.values.sumOf { it.sizeBytes }
+    }
+
+    /** Renames [src] to [dst] with copy+delete fallback for FAT32 / FUSE head-unit filesystems. */
+    private fun moveFile(src: File, dst: File): Boolean {
+        if (src.renameTo(dst)) return true
+        return runCatching {
+            if (dst.exists()) dst.delete()
+            src.copyTo(dst, overwrite = true)
+            src.delete()
+            dst.isFile && dst.length() > 0L
+        }.onFailure { Log.w(TAG, "Copy fallback failed for ${dst.name}", it) }.getOrDefault(false)
     }
 
     private fun publish(new: Map<String, ReserveEntry>) {
@@ -332,9 +347,9 @@ class RoadReserve(
             val temp = File(dir, "index.tmp")
             temp.writeText(json.encodeToString<List<ReserveEntry>>(new.values.toList()))
             // Not every file system renames over an existing file
-            if (!temp.renameTo(indexFile)) {
+            if (!moveFile(temp, indexFile)) {
                 indexFile.delete()
-                temp.renameTo(indexFile)
+                moveFile(temp, indexFile)
             }
         }.onFailure { Log.w(TAG, "Could not save the index", it) }
     }

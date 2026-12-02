@@ -208,7 +208,10 @@ internal fun eventText(r: Resources, e: PlaybackJournal.Event): String {
             r.getString(R.string.journal_event_error, title, e.detail.orEmpty(), recoveryText(r, e.count)).removePrefix(" — ").trim()
         }
         PlaybackJournal.Kind.LINK_RENEWED -> r.getString(R.string.journal_event_link_renewed)
-        PlaybackJournal.Kind.UNDERRUN -> r.getString(R.string.journal_event_underrun, title, e.count).removePrefix(" — ").trim()
+        PlaybackJournal.Kind.UNDERRUN -> {
+            val base = r.getString(R.string.journal_event_underrun, title, e.count).removePrefix(" — ").trim()
+            if (e.detail.isNullOrBlank()) base else "$base (${e.detail})"
+        }
         PlaybackJournal.Kind.KILLED -> r.getString(R.string.journal_event_killed, exitText(r, e.detail))
         PlaybackJournal.Kind.SLOW_START -> r.getString(R.string.journal_event_slow_start, title, seconds(e.valueMs)).removePrefix(" — ").trim()
         PlaybackJournal.Kind.WAVE_STUCK -> r.getString(

@@ -3,7 +3,11 @@ package com.korenskoy.yandexmusic.di
 import android.os.SystemClock
 import com.korenskoy.yandexmusic.data.player.AudioOutputs
 import com.korenskoy.yandexmusic.data.player.AudioFlow
+import com.korenskoy.yandexmusic.data.player.BoostConfig
+import com.korenskoy.yandexmusic.data.player.LoudnessBoostProcessor
+import java.util.concurrent.atomic.AtomicReference
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import com.korenskoy.yandexmusic.data.player.eq.EqualizerProcessor
 import com.korenskoy.yandexmusic.data.player.eq.EqSettings
@@ -57,13 +61,28 @@ object PlayerModule {
         DefaultTrackSelector.Parameters.Builder(context).setForceHighestSupportedBitrate(true).build()
     )
 
-    private fun createConfiguredExoPlayer(context: Context, audioSessionId: Int, card: CardStorage, renewal: Renewal, eq: () -> EqSettings, flow: AudioFlow): ExoPlayer =
-        createConfiguredExoPlayer(context, card, renewal, eq, flow).apply { if (audioSessionId > 0) setAudioSessionId(audioSessionId) }
+    private fun createConfiguredExoPlayer(
+        context: Context,
+        audioSessionId: Int,
+        card: CardStorage,
+        renewal: Renewal,
+        eq: () -> EqSettings,
+        flow: AudioFlow,
+        boostRef: AtomicReference<BoostConfig>
+    ): ExoPlayer =
+        createConfiguredExoPlayer(context, card, renewal, eq, flow, boostRef).apply { if (audioSessionId > 0) setAudioSessionId(audioSessionId) }
 
     /** How a link that ran out mid-track is renewed, and who is told. */
     private class Renewal(val renew: (String) -> Uri?, val onRenewed: (String) -> Unit)
 
-    private fun createConfiguredExoPlayer(context: Context, card: CardStorage, renewal: Renewal, eq: () -> EqSettings, flow: AudioFlow): ExoPlayer {
+    private fun createConfiguredExoPlayer(
+        context: Context,
+        card: CardStorage,
+        renewal: Renewal,
+        eq: () -> EqSettings,
+        flow: AudioFlow,
+        boostRef: AtomicReference<BoostConfig>
+    ): ExoPlayer {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -84,11 +103,18 @@ object PlayerModule {
 
         // The app's own equalizer sits in the audio path of each player: every source, the crossfade too
         val renderersFactory = object : DefaultRenderersFactory(context) {
+            @Suppress("DEPRECATION")
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioProcessors(arrayOf(EqualizerProcessor(eq) { flow.fed(SystemClock.elapsedRealtime()) }))
+                    .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider())
+                    .setAudioProcessors(
+                        arrayOf(
+                            LoudnessBoostProcessor(boostRef),
+                            EqualizerProcessor(eq) { flow.fed(SystemClock.elapsedRealtime()) }
+                        )
+                    )
                     .build()
         }
             .setMediaCodecSelector(audioSoftwareCodecSelector)
@@ -140,6 +166,20 @@ object PlayerModule {
         }?.toUri()
     }
 
+    internal const val AUDIO_TRACK_MIN_PCM_BUFFER_US = 600_000
+    internal const val AUDIO_TRACK_MAX_PCM_BUFFER_US = 1_500_000
+    internal const val AUDIO_TRACK_PCM_MULTIPLICATION_FACTOR = 4
+
+    /** Larger AudioTrack buffer reduces CPU-jitter underruns on OEM head units and live radio streams. */
+    @OptIn(UnstableApi::class)
+    @Suppress("DEPRECATION")
+    internal fun audioTrackBufferSizeProvider(): DefaultAudioTrackBufferSizeProvider =
+        DefaultAudioTrackBufferSizeProvider.Builder()
+            .setMinPcmBufferDurationUs(AUDIO_TRACK_MIN_PCM_BUFFER_US)
+            .setMaxPcmBufferDurationUs(AUDIO_TRACK_MAX_PCM_BUFFER_US)
+            .setPcmBufferMultiplicationFactor(AUDIO_TRACK_PCM_MULTIPLICATION_FACTOR)
+            .build()
+
     private const val RENEW_TIMEOUT_MS = 15_000L
 
     @Provides
@@ -161,8 +201,9 @@ object PlayerModule {
         )
         val eq = { appEqualizer.current }
         val flows = listOf(AudioFlow(), AudioFlow())
-        val playerA = createConfiguredExoPlayer(context, equalizer.audioSessionId, card, renewal, eq, flows[0])
-        val playerB = createConfiguredExoPlayer(context, equalizer.audioSessionId, card, renewal, eq, flows[1])
+        val boostRefs = listOf(AtomicReference(BoostConfig()), AtomicReference(BoostConfig()))
+        val playerA = createConfiguredExoPlayer(context, equalizer.audioSessionId, card, renewal, eq, flows[0], boostRefs[0])
+        val playerB = createConfiguredExoPlayer(context, equalizer.audioSessionId, card, renewal, eq, flows[1], boostRefs[1])
         equalizer.announce()
         return PlayerRepositoryImpl(
             playerA, playerB, downloadManager, preloadManager, wakeLockHelper, journal,
@@ -180,7 +221,8 @@ object PlayerModule {
                         bytes.takeIf { it.isNotEmpty() && it.size <= 512 * 1024 }
                     }
                 }.getOrNull()
-            }
+            },
+            boostRefs = boostRefs
         )
     }
 
