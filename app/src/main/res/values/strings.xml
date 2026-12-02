@@ -253,7 +253,7 @@
     <string name="settings_smooth_no_cache">Без кэша музыке не из чего играть, пока связь неровная: она может прерываться.</string>
     <string name="settings_crossfade_hint">Начинается, только когда следующий трек готов звучать: без тишины и провалов громкости</string>
     <string name="journal_title">Журнал воспроизведения</string>
-    <string name="journal_hint">Последний час музыки. Поможет понять, где прерывается звук: связь, другое приложение, наушники, телефон или трек.</string>
+    <string name="journal_hint">Последний час музыки. Поможет понять, где прерывается звук: связь, другое приложение, наушники, устройство или трек.</string>
     <string name="journal_none">Остановок не было</string>
     <string name="journal_stops_row">Остановок: %1$d</string>
     <string name="journal_played">Играло</string>
@@ -390,7 +390,7 @@
     <string name="update_err_apk_check">Не удалось проверить файл обновления</string>
     <string name="update_share_title">Сохранить или отправить файл обновления</string>
     <string name="update_err_allow_install">Разрешите установку приложений для Yandex Music Lite в открывшихся настройках</string>
-    <string name="update_notes_default">• Улучшения стабильности и воспроизведения</string>
+    <string name="update_notes_default">Небольшие технические правки</string>
     <string name="update_status_checking">Проверяем обновления…</string>
     <string name="update_status_latest">Установлена последняя версия</string>
     <string name="update_status_check_failed">Не удалось проверить: %1$s</string>
@@ -752,13 +752,13 @@
     <string name="journal_errors">Ошибки трека</string>
     <string name="journal_kills">Закрыто системой</string>
     <string name="journal_slow_starts">Долгие старты</string>
-    <string name="journal_underruns">Провалы звука телефона</string>
+    <string name="journal_underruns">Краткие провалы буфера звука</string>
     <string name="journal_renewed">Ссылки обновлены на ходу</string>
     <string name="journal_event_paused">%1$s — пауза: %2$s</string>
     <string name="journal_event_resumed">Музыка снова играет через %1$s с (%2$s)</string>
     <string name="journal_event_error">%1$s — ошибка %2$s: %3$s</string>
     <string name="journal_event_link_renewed">Ссылка на поток обновлена без остановки</string>
-    <string name="journal_event_underrun">%1$s — телефон не успевал за звуком: %2$d раз</string>
+    <string name="journal_event_underrun">%1$s — краткий провал буфера звука: %2$d раз</string>
     <string name="journal_event_killed">Android закрыл приложение во время музыки: %1$s</string>
     <string name="journal_event_slow_start">%1$s — старт за %2$s с</string>
     <string name="journal_cause_user_app">вы в приложении</string>
@@ -986,4 +986,12 @@
     <string name="update_link_copied">Ссылка на обновление скопирована</string>
     <string name="update_share_apk">Открыть / поделиться APK</string>
     <string name="update_err_settings_unavailable">Настройки установки на этом устройстве недоступны — сохраните APK в «Загрузки» или откройте через проводник</string>
+    <string name="download_error_no_space">Недостаточно свободного места на выбранном накопителе</string>
+    <string name="settings_storage_move_failed">Не удалось перенести часть треков — проверьте место и права накопителя</string>
+    <string name="settings_storage_internal_note">В памяти устройства свободно %1$s.</string>
+    <string name="settings_storage_internal_ready">В памяти устройства. Также доступен накопитель: %1$s (%2$s свободно).</string>
+    <string name="settings_storage_path_readonly">Накопитель подключён только для чтения (EROFS)</string>
+    <string name="settings_storage_path_no_space">На этом накопителе нет свободного места</string>
+    <string name="settings_storage_grant_all_files">Разрешить доступ к файлам</string>
+    <string name="settings_storage_candidates">Найденные тома:</string>
 </resources>

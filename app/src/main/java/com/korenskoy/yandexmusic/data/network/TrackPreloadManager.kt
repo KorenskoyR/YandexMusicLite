@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic.data.network
 
+import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +24,8 @@ class TrackPreloadManager(
     private val okHttpClient: OkHttpClient,
     private val authRepository: com.korenskoy.yandexmusic.domain.repository.AuthRepository,
     private val soundMode: com.korenskoy.yandexmusic.data.player.SoundMode,
-    private val isOnline: () -> Boolean = { true }
+    private val isOnline: () -> Boolean = { true },
+    private val censorBypass: CensorBypassRepository? = null
 ) {
     @Inject
     constructor(
@@ -31,8 +34,9 @@ class TrackPreloadManager(
         okHttpClient: OkHttpClient,
         authRepository: com.korenskoy.yandexmusic.domain.repository.AuthRepository,
         soundMode: com.korenskoy.yandexmusic.data.player.SoundMode,
-        networkMonitor: NetworkMonitor
-    ) : this(api, downloadManager, okHttpClient, authRepository, soundMode, networkMonitor::isCurrentlyConnected)
+        networkMonitor: NetworkMonitor,
+        censorBypass: CensorBypassRepository
+    ) : this(api, downloadManager, okHttpClient, authRepository, soundMode, networkMonitor::isCurrentlyConnected, censorBypass)
     private data class CachedTrackUrl(val url: String, val fetchedAtMs: Long)
 
     /**
@@ -43,7 +47,8 @@ class TrackPreloadManager(
         val url: String,
         val quality: StreamQuality,
         val bestMp3: StreamQuality? = null,
-        val encrawKey: String? = null
+        val encrawKey: String? = null,
+        val fallbackUrls: List<String> = emptyList()
     )
 
     companion object {
@@ -79,10 +84,12 @@ class TrackPreloadManager(
 
     /**
      * The best stream for keeping offline, ignoring any copy already downloaded.
+     * Prefers uncensored original versions when [censorBypass] is enabled and holds a match.
      * Null when the track has no playable stream or the network failed.
      */
-    suspend fun resolveForDownload(trackId: String): ResolvedStream? = withContext(Dispatchers.IO) {
+    suspend fun resolveForDownload(trackId: String, track: TrackDetailsDto? = null): ResolvedStream? = withContext(Dispatchers.IO) {
         try {
+            bypassStream(trackId, track)?.let { return@withContext it }
             if (soundMode.isCompatible()) resolveCompatible(trackId) else resolveBest(trackId)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -96,8 +103,9 @@ class TrackPreloadManager(
      * The ordinary stream the service offers this app, for the road reserve: full tracks only (without a
      * subscription there are just previews, so null), and only what download-info lists.
      */
-    suspend fun resolveOrdinaryStream(trackId: String): ResolvedStream? = withContext(Dispatchers.IO) {
+    suspend fun resolveOrdinaryStream(trackId: String, track: TrackDetailsDto? = null): ResolvedStream? = withContext(Dispatchers.IO) {
         try {
+            bypassStream(trackId, track)?.let { return@withContext it }
             val offered = api.getTrackDownloadInfo(trackId).result.orEmpty()
             StreamVariants.ranked(offered).filter { !it.preview }.firstNotNullOfOrNull { variant ->
                 resolveXmlToStreamUrl(variant.downloadInfoUrl, variant.codec)?.let { url ->
@@ -110,6 +118,17 @@ class TrackPreloadManager(
             Log.w("TrackPreloadManager", "No ordinary stream for $trackId", e)
             null
         }
+    }
+
+    private fun bypassStream(trackId: String, track: TrackDetailsDto?): ResolvedStream? {
+        val repo = censorBypass ?: return null
+        val urls = if (track != null) repo.resolveUrls(track) else listOfNotNull(repo.audioUrlFor(trackId))
+        val primary = urls.firstOrNull() ?: return null
+        return ResolvedStream(
+            url = primary,
+            quality = StreamQuality("mp3", 320),
+            fallbackUrls = urls.drop(1)
+        )
     }
 
     /**

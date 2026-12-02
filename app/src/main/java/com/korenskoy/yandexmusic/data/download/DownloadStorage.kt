@@ -11,6 +11,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.first
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager.Place
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
@@ -55,7 +58,13 @@ data class StorageStatus(
     val cardPath: String? = null,
     val cardIsUsb: Boolean = false,
     /** The answer about the last path typed by the user. */
-    val pathCheck: PathCheck? = null
+    val pathCheck: PathCheck? = null,
+    /** Free bytes on internal storage (0L when StatFs cannot measure). */
+    val internalFreeBytes: Long = 0L,
+    /** Candidate mount points discovered for manual selection on OEM head units. */
+    val candidatePaths: List<String> = emptyList(),
+    /** Last user-facing storage / move / download error message. */
+    val lastError: String? = null
 ) {
     val place: Place get() = when {
         onUsb -> Place.USB
@@ -81,6 +90,7 @@ class DownloadStorage @Inject constructor(
 
     init {
         scope.launch { combine(card.wanted, card.chosen, usb.wanted, usb.folder) { _, _, _, _ -> }.collectLatest { refresh() } }
+        scope.launch { downloads.lastError.collectLatest { err -> _state.update { it.copy(lastError = err) } } }
         // A card or a flash drive put in or taken out while the app is open (a head unit never closes it)
         val volumes = IntentFilter().apply {
             addAction(Intent.ACTION_MEDIA_MOUNTED)
@@ -109,6 +119,8 @@ class DownloadStorage @Inject constructor(
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).resolveActivity(context.packageManager) != null
             val drives = card.drives()
             val cardPath = card.cardRoot()?.path
+            val candidates = card.candidatePaths()
+            val internalFree = downloads.internalFreeBytes() ?: 0L
             _state.update {
                 it.copy(
                     pickerAvailable = picker,
@@ -123,7 +135,9 @@ class DownloadStorage @Inject constructor(
                     usbAvailable = usbThere,
                     usbFreeBytes = if (usbThere) usb.freeBytes() else 0L,
                     usbLabel = if (usbThere) usb.label() else null,
-                    usbPickerStart = usb.pickerStart()
+                    usbPickerStart = usb.pickerStart(),
+                    internalFreeBytes = internalFree,
+                    candidatePaths = candidates
                 )
             }
             usb.invalidateCache()
@@ -153,12 +167,39 @@ class DownloadStorage @Inject constructor(
 
     private suspend fun move(place: Place) {
         choose(place)
-        _state.update { it.copy(onCard = place == Place.CARD, onUsb = place == Place.USB, moving = 0 to 0) }
+        downloads.reportError(null)
+        _state.update { it.copy(onCard = place == Place.CARD, onUsb = place == Place.USB, moving = 0 to 0, lastError = null) }
         val done = downloads.moveAll(place) { moved, total -> _state.update { it.copy(moving = moved to total) } }
         // Preserve USB choice when flash drive temporarily disconnects instead of silently resetting to internal storage.
-        if (!done && place == Place.CARD) choose(Place.INTERNAL)
+        if (!done && place == Place.CARD) {
+            choose(Place.INTERNAL)
+            downloads.reportError(context.getString(R.string.settings_storage_move_failed))
+        } else if (!done) {
+            downloads.reportError(context.getString(R.string.settings_storage_move_failed))
+        }
         _state.update { it.copy(moving = null) }
         refresh()
+    }
+
+    fun clearError() {
+        downloads.reportError(null)
+        _state.update { it.copy(lastError = null) }
+    }
+
+    /** Compact storage diagnostics appended to the shared playback journal. */
+    fun diagnosticSummary(): String {
+        val s = state.value
+        val allFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        return buildString {
+            append("Хранилище: ${s.place}")
+            append(" · внутр=${s.internalFreeBytes / (1024 * 1024)} МБ")
+            if (s.cardPath != null) append(" · диск=${s.cardPath} (${s.cardFreeBytes / (1024 * 1024)} МБ)")
+            if (s.usbChosen) append(" · SAF=${s.usbAvailable} (${s.usbFreeBytes / (1024 * 1024)} МБ)")
+            append(" · picker=${s.pickerAvailable} · allFiles=$allFiles")
+            if (s.candidatePaths.isNotEmpty()) append(" · тома=${s.candidatePaths.joinToString(",")}")
+            s.pathCheck?.let { append(" · проверка=$it") }
+            s.lastError?.let { append(" · ошибка=$it") }
+        }
     }
 
     /**

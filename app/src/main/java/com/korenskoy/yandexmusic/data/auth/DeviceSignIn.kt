@@ -55,10 +55,7 @@ class DeviceSignIn @Inject constructor(
     val available: Boolean get() = SECRET.isNotBlank()
 
     suspend fun requestCode(): Code = withContext(Dispatchers.IO) {
-        val form = FormBody.Builder()
-            .add("client_id", CLIENT_ID)
-            .add("device_name", deviceName())
-            .build()
+        val form = buildCodeRequestBody(deviceName = deviceName())
         val body = post(CODE_URL, form).second
         parseCode(body) ?: throw IOException("No device code in the answer")
     }
@@ -91,10 +88,22 @@ class DeviceSignIn @Inject constructor(
     companion object {
         /** The client the app signs in as everywhere (the same as the WebView sign-in). */
         const val CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
+        /** Minimal OAuth permissions requested for playback/library and avatar (Issue #49). */
+        const val OAUTH_SCOPE = "music:content music:read music:write login:avatar"
         private val SECRET: String get() = BuildConfig.YANDEX_DEVICE_SECRET
         private const val CODE_URL = "https://oauth.yandex.ru/device/code"
         private const val TOKEN_URL = "https://oauth.yandex.ru/token"
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        internal fun buildCodeRequestBody(
+            clientId: String = CLIENT_ID,
+            scope: String = OAUTH_SCOPE,
+            deviceName: String = "Android"
+        ): FormBody = FormBody.Builder()
+            .add("client_id", clientId)
+            .add("scope", scope)
+            .add("device_name", deviceName)
+            .build()
 
         private fun obj(body: String): JsonObject? = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
         private fun JsonObject.text(key: String) = this[key]?.jsonPrimitive?.contentOrNull

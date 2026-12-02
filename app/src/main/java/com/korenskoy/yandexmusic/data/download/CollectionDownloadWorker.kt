@@ -55,12 +55,17 @@ class CollectionDownloadWorker(
                 if (isStopped || collections.get(key) == null) return Result.success()
                 val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
                 val free = downloads.targetFreeBytes()
-                if (free != null && free < minFree) return Result.failure()
+                if (free != null && free < minFree) {
+                    downloads.reportError(applicationContext.getString(R.string.download_error_no_space))
+                    return Result.failure()
+                }
                 val done = collection.trackIds.distinct().count { it in downloads.downloadedTrackIds.value }
                 setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_CURRENT to track.idString))
-                setForeground(foregroundInfo(collection.title, done, total))
-                val stream = deps.preloadManager().resolveOrdinaryStream(track.idString)
-                if (stream != null && downloads.downloadTrack(track.idString, stream.url, stream.quality)) saved++
+                runCatching { setForeground(foregroundInfo(collection.title, done, total)) }
+                    .onFailure { android.util.Log.w("CollectionDownloadWorker", "setForeground skipped on OEM", it) }
+                val stream = deps.preloadManager().resolveOrdinaryStream(track.idString, track)
+                val candidates = stream?.let { listOf(it.url) + it.fallbackUrls }.orEmpty()
+                if (stream != null && candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality) }) saved++
             }
             // Nothing could be fetched in a whole pass (the network fell): WorkManager tries again later
             if (saved == 0) return Result.retry()
@@ -102,8 +107,8 @@ class CollectionDownloadWorker(
         const val KEY_TOTAL = "total"
         const val KEY_CURRENT = "current"
         private const val CHANNEL_ID = "yandex_music_lite_downloads"
-        private const val MIN_FREE_EXTERNAL_BYTES = 128L * 1024L * 1024L
-        private const val MIN_FREE_INTERNAL_BYTES = 256L * 1024L * 1024L
+        private const val MIN_FREE_EXTERNAL_BYTES = 64L * 1024L * 1024L
+        private const val MIN_FREE_INTERNAL_BYTES = 128L * 1024L * 1024L
         private const val NOTIFICATION_BASE = 5000
     }
 }

@@ -3,7 +3,21 @@ package com.korenskoy.yandexmusic.domain.repository
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+
+/** Codec and bitrate observed by the player for the active stream. */
+data class DetectedAudioFormat(
+    val trackId: String,
+    val codec: String,
+    val bitrateKbps: Int
+)
+
+/** Per-track positive boost and speech AGC configuration for quiet radio stations. */
+data class TrackBoost(
+    val boostDb: Float,
+    val speechAgc: Boolean = false
+)
 
 /** Playback failure of the active track; [positionMs] lets the controller retry from the same place. */
 data class PlaybackFailure(
@@ -29,6 +43,7 @@ interface PlayerRepository {
     val skipPrevEvent: Flow<Unit>
     val playbackErrorEvent: Flow<PlaybackFailure>
     val activePlayerState: StateFlow<ExoPlayer>
+    val detectedAudioFormat: StateFlow<DetectedAudioFormat?> get() = MutableStateFlow(null)
 
     /**
      * Starts [trackId]. With [crossfade] the currently audible track keeps playing until the new one
@@ -65,6 +80,8 @@ interface PlayerRepository {
     val inTransition: Boolean get() = false
     /** Volume multipliers by track id (1 = unchanged), for normalization; a track not listed plays as is. */
     fun setTrackGains(gains: Map<String, Float>)
+    /** Per-track positive DSP boost (dB) and speech AGC; a track not listed stays in bit-perfect bypass. */
+    fun setTrackBoosts(boosts: Map<String, TrackBoost>) = Unit
 
     /** Forgets the warmed-up next track: what it was prepared with no longer holds. */
     fun dropStandby()

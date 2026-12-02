@@ -32,6 +32,10 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <!-- For OEM head units (Android 11+) where DocumentProvider hides USB drives like /storage/udisk1/ -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- Android 11+ package visibility: lets the in-app updater find the system package installer -->
     <queries>
@@ -65,6 +69,7 @@
 
     <application
         android:name=".YandexMusicApp"
+        android:requestLegacyExternalStorage="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"

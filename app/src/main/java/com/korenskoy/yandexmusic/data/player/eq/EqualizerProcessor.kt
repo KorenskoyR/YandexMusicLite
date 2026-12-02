@@ -23,6 +23,7 @@ class EqualizerProcessor(
     private var runner: EqRunner? = null
     private var shown: EqSettings? = null
     private var samples = FloatArray(0)
+    private var shortScratch = ShortArray(0)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
@@ -54,18 +55,25 @@ class EqualizerProcessor(
         if (samples.size < count) samples = FloatArray(count)
         val input = inputBuffer.order(ByteOrder.nativeOrder())
         if (float) {
-            for (i in 0 until count) samples[i] = input.getFloat()
+            input.asFloatBuffer().get(samples, 0, count)
         } else {
-            for (i in 0 until count) samples[i] = input.getShort() / SHORT_SCALE
+            if (shortScratch.size < count) shortScratch = ShortArray(count)
+            input.asShortBuffer().get(shortScratch, 0, count)
+            for (i in 0 until count) samples[i] = shortScratch[i] * INV_SHORT_SCALE
         }
+        inputBuffer.position(inputBuffer.limit())
         run.process(samples, count / format.channelCount, format.sampleRate)
         output.order(ByteOrder.nativeOrder())
         if (float) {
-            for (i in 0 until count) output.putFloat(samples[i])
+            output.asFloatBuffer().put(samples, 0, count)
         } else {
-            for (i in 0 until count) output.putShort((samples[i] * SHORT_SCALE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+            for (i in 0 until count) {
+                shortScratch[i] = (samples[i] * SHORT_SCALE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+            output.asShortBuffer().put(shortScratch, 0, count)
         }
-        output.flip()
+        output.position(0)
+        output.limit(remaining)
     }
 
     // A seek or a new format: the filters start clean (and with the channels of the new format)
@@ -78,9 +86,11 @@ class EqualizerProcessor(
         runner = null
         shown = null
         samples = FloatArray(0)
+        shortScratch = ShortArray(0)
     }
 
     private companion object {
         const val SHORT_SCALE = 32768f
+        const val INV_SHORT_SCALE = 1f / SHORT_SCALE
     }
 }

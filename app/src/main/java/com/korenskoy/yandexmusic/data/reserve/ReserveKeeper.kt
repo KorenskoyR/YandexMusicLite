@@ -28,7 +28,8 @@ internal class ReserveKeeper(
     private val moreTracks: () -> List<TrackDetailsDto>,
     private val isDownloaded: (String) -> Boolean,
     private val fetchMore: suspend () -> Boolean,
-    private val onStored: (TrackDetailsDto) -> Unit
+    private val onStored: (TrackDetailsDto) -> Unit,
+    private val resolveTrack: (suspend (TrackDetailsDto) -> ResolvedStream?)? = null
 ) {
     private var filling: Job? = null
 
@@ -71,13 +72,14 @@ internal class ReserveKeeper(
                 continue
             }
             val minFree = if (reserve.onDrive) MIN_FREE_DRIVE_BYTES else MIN_FREE_BYTES
-            if (reserve.freeBytes() < minFree ||
+            val free = reserve.freeBytes()
+            if ((free in 1L until minFree) ||
                 !reserve.makeRoom(limitBytes, ReservePolicy.AVERAGE_TRACK_BYTES, upcomingIds())
             ) {
                 delay(IDLE_MS)
                 continue
             }
-            val stream = resolve(track.idString)
+            val stream = resolveTrack?.invoke(track) ?: resolve(track.idString)
             val stored = stream != null && reserve.store(track, stream, streamNeedsTheLine)
             if (stored) {
                 // A big track can run past the estimate; then it does not stay at the cost of what comes next
@@ -113,7 +115,7 @@ internal class ReserveKeeper(
         const val IDLE_MS = 60_000L
         const val BETWEEN_TRACKS_MS = 1_000L
         const val AFTER_FAILURE_MS = 30_000L
-        const val MIN_FREE_BYTES = 512L * 1024L * 1024L
-        const val MIN_FREE_DRIVE_BYTES = 256L * 1024L * 1024L
+        const val MIN_FREE_BYTES = 128L * 1024L * 1024L
+        const val MIN_FREE_DRIVE_BYTES = 64L * 1024L * 1024L
     }
 }

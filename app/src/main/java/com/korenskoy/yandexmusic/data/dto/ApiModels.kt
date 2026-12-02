@@ -136,7 +136,9 @@ data class TrackDetailsDto(
     /** Whether the open "supplement" method has the words of the track; null when the server did not say. */
     @SerialName("lyricsAvailable") val lyricsAvailable: Boolean? = null,
     /** The newer words, only behind a signed method this app does not use: read, never relied on. */
-    @SerialName("lyricsInfo") val lyricsInfo: LyricsInfoDto? = null
+    @SerialName("lyricsInfo") val lyricsInfo: LyricsInfoDto? = null,
+    /** Canonical track id shared across single/album/deluxe/compilation releases. */
+    @SerialName("realId") val realId: String? = null
 ) {
     /**
      * The words can be had (true), cannot (false), the server did not say (null: ask). Only [lyricsAvailable]

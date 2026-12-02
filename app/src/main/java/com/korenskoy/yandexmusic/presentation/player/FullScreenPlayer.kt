@@ -1,5 +1,13 @@
 package com.korenskoy.yandexmusic.presentation.player
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.korenskoy.yandexmusic.utils.LocalStreamQuality
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import com.korenskoy.yandexmusic.presentation.hifi.lyricsClose
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.size
@@ -244,27 +252,76 @@ fun FullScreenPlayer(
             showRepeatAndShuffle = showRepeatAndShuffle
         )
         Spacer(Modifier.height(10.dp))
+        val originalLabel = stringResource(R.string.original_version_badge)
+        val rawQuality = if (track.isRadio) stringResource(R.string.full_player_fm_stereo_128_kbps) else LocalStreamQuality.current
+        val (qualityToShow, showOriginalBadge) = resolveOriginalChips(
+            streamQuality = rawQuality,
+            isOriginalVersion = isOriginalVersion,
+            isRadio = track.isRadio,
+            isLocal = track.isLocal,
+            originalLabel = originalLabel
+        )
+        @OptIn(ExperimentalLayoutApi::class)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (showRepeatAndShuffle) 40.dp else 28.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            QualityChip(track.isRadio, onQualityClick)
-            if (isOriginalVersion && !track.isRadio && !track.isLocal) {
-                Box(
-                    Modifier
-                        .height(26.dp)
-                        .background(palette.pillFill, RoundedCornerShape(13.dp))
-                        .border(1.dp, palette.glassBorder, RoundedCornerShape(13.dp))
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = stringResource(R.string.original_version_badge),
-                        color = palette.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        maxLines = 1
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                if (qualityToShow != null) {
+                    QualityChip(
+                        isRadio = track.isRadio,
+                        onClick = onQualityClick,
+                        overrideText = qualityToShow
                     )
+                }
+                if (showOriginalBadge) {
+                    Box(
+                        Modifier
+                            .height(28.dp)
+                            .clip(CircleShape)
+                            .background(palette.pillFill, CircleShape)
+                            .border(1.dp, palette.glassBorder, CircleShape)
+                            .then(
+                                if (qualityToShow == null && !track.isRadio) {
+                                    Modifier.clickable(
+                                        onClickLabel = stringResource(R.string.quality_details_title),
+                                        role = Role.Button,
+                                        onClick = onQualityClick
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = originalLabel,
+                            color = palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (qualityToShow == null && !showOriginalBadge) {
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+            if (showRepeatAndShuffle) {
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RepeatActionButton(repeatMode = repeatMode, onClick = onCycleRepeat, size = 40.dp)
+                    ShuffleActionButton(shuffled = shuffled, onClick = onToggleShuffle, size = 40.dp)
                 }
             }
         }

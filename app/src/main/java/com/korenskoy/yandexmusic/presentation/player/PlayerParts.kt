@@ -424,6 +424,44 @@ internal fun PlayerCover(
 
 // --- Title, quality, timeline ------------------------------------------------------------------------
 
+internal data class TitleRowLayout(
+    val buttonDp: Float,
+    val gapDp: Float,
+    val titleGapDp: Float,
+    val stackActionsBelow: Boolean
+)
+
+/**
+ * Computes geometry for [TitleRow]: keeps up to 4 track action buttons to the right of the title
+ * on all phones, tablets, and car screens (>= 300 dp) and wraps below only when the title would
+ * get less than 108 dp of horizontal room.
+ */
+internal fun computeTitleRowLayout(maxWidthDp: Float, trackActionCount: Int, strip: Boolean): TitleRowLayout {
+    if (strip) return TitleRowLayout(buttonDp = 34f, gapDp = 6f, titleGapDp = 8f, stackActionsBelow = false)
+    val buttonDp = if ((trackActionCount >= 4 && maxWidthDp < 430f) || maxWidthDp < 400f) 40f else 44f
+    val gapDp = if (trackActionCount >= 4 && maxWidthDp < 430f) 6f else if (maxWidthDp < 400f) 8f else 10f
+    val titleGapDp = if (maxWidthDp < 400f) 8f else 12f
+    val actionsWidth = if (trackActionCount > 0) trackActionCount * buttonDp + (trackActionCount - 1) * gapDp else 0f
+    val stackActionsBelow = trackActionCount > 0 && (maxWidthDp - actionsWidth - titleGapDp) < MIN_TITLE_BUDGET_DP
+    return TitleRowLayout(buttonDp, gapDp, titleGapDp, stackActionsBelow)
+}
+
+/**
+ * Resolves the quality + original badges for a track without duplicating "Оригинал".
+ * Returns (streamQualityToShow, showOriginalBadge).
+ */
+internal fun resolveOriginalChips(
+    streamQuality: String?,
+    isOriginalVersion: Boolean,
+    isRadio: Boolean,
+    isLocal: Boolean,
+    originalLabel: String
+): Pair<String?, Boolean> {
+    if (!isOriginalVersion || isRadio || isLocal) return streamQuality to false
+    val hasRealQuality = !streamQuality.isNullOrBlank() && !streamQuality.equals(originalLabel, ignoreCase = true)
+    return if (hasRealQuality) streamQuality to true else null to true
+}
+
 @Composable
 internal fun TitleRow(
     track: TrackDetailsDto,
@@ -451,21 +489,19 @@ internal fun TitleRow(
     val showLyrics = showOnlineActions && lyrics?.offered == true
     val showDownload = showOnlineActions && offline != null
     val showTrackWave = showOnlineActions && onTrackWave != null
+    val showStripPlaybackModes = strip && showRepeatAndShuffle
     val actionCount = (if (showLyrics) 1 else 0) +
         (if (showDownload) 1 else 0) +
         (if (showOnlineActions) 1 else 0) +
         (if (showTrackWave) 1 else 0) +
-        (if (showRepeatAndShuffle) 2 else 0)
+        (if (showStripPlaybackModes) 2 else 0)
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val narrow = maxWidth < NARROW_TITLE_ROW_DP.dp
-        val button = when {
-            strip -> 34.dp
-            narrow -> 40.dp
-            else -> 44.dp
-        }
-        val gap = if (strip) 6.dp else if (narrow) 8.dp else 10.dp
-        val stackActionsBelow = !strip && actionCount > 3 && maxWidth < 520.dp
+        val layout = computeTitleRowLayout(maxWidth.value, actionCount, strip)
+        val button = layout.buttonDp.dp
+        val gap = layout.gapDp.dp
+        val titleGap = layout.titleGapDp.dp
+        val stackActionsBelow = layout.stackActionsBelow
 
         val titleColumn: @Composable (Modifier) -> Unit = { mod ->
             AnimatedContent(
@@ -518,7 +554,7 @@ internal fun TitleRow(
                         }
                     }
                 }
-                if (showRepeatAndShuffle) {
+                if (showStripPlaybackModes) {
                     RepeatActionButton(repeatMode = repeatMode, onClick = onCycleRepeat, size = button)
                     ShuffleActionButton(shuffled = shuffled, onClick = onToggleShuffle, size = button)
                 }
@@ -532,7 +568,7 @@ internal fun TitleRow(
                 actionButtons()
             }
         } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(if (narrow) 10.dp else 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(titleGap)) {
                 titleColumn(Modifier.weight(1f))
                 if (actionCount > 0) actionButtons()
             }
@@ -541,7 +577,7 @@ internal fun TitleRow(
 }
 
 @Composable
-private fun RepeatActionButton(repeatMode: RepeatMode, onClick: () -> Unit, size: Dp = 44.dp) {
+internal fun RepeatActionButton(repeatMode: RepeatMode, onClick: () -> Unit, size: Dp = 44.dp) {
     val palette = HiFi.palette
     val active = repeatMode != RepeatMode.OFF
     GlassCircleButton(
@@ -555,13 +591,13 @@ private fun RepeatActionButton(repeatMode: RepeatMode, onClick: () -> Unit, size
             imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
             contentDescription = null,
             tint = if (active) palette.ground else palette.textPrimary,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(if (size < 40.dp) 18.dp else 22.dp)
         )
     }
 }
 
 @Composable
-private fun ShuffleActionButton(shuffled: Boolean, onClick: () -> Unit, size: Dp = 44.dp) {
+internal fun ShuffleActionButton(shuffled: Boolean, onClick: () -> Unit, size: Dp = 44.dp) {
     val palette = HiFi.palette
     GlassCircleButton(
         onClick = onClick,
@@ -574,7 +610,7 @@ private fun ShuffleActionButton(shuffled: Boolean, onClick: () -> Unit, size: Dp
             imageVector = Icons.Rounded.Shuffle,
             contentDescription = null,
             tint = if (shuffled) palette.ground else palette.textPrimary,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(if (size < 40.dp) 18.dp else 22.dp)
         )
     }
 }
@@ -594,8 +630,7 @@ internal fun LyricsButton(open: Boolean, onClick: () -> Unit, size: Dp = 44.dp) 
     }
 }
 
-/** Narrower than this, the buttons beside the player's title are smaller. */
-private const val NARROW_TITLE_ROW_DP = 400
+private const val MIN_TITLE_BUDGET_DP = 108f
 
 /**
  * "Скачать" for the playing track: an arrow, then a ring that turns while it downloads (a tap stops it), then
@@ -636,16 +671,21 @@ internal fun TrackDownloadButton(state: TrackOfflineState, onClick: () -> Unit, 
 
 /** The real stream quality in a recessed chip; a tap explains what plays and what the server offered. */
 @Composable
-internal fun QualityChip(isRadio: Boolean, onClick: () -> Unit) {
+internal fun QualityChip(
+    isRadio: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    overrideText: String? = if (isRadio) stringResource(R.string.full_player_fm_stereo_128_kbps) else LocalStreamQuality.current
+) {
     val palette = HiFi.palette
-    val text = if (isRadio) stringResource(R.string.full_player_fm_stereo_128_kbps) else LocalStreamQuality.current
+    val text = overrideText
     // The chip's height is kept while the quality is not known yet
     if (text == null) {
-        Spacer(Modifier.height(28.dp))
+        Spacer(modifier.height(28.dp))
         return
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .height(28.dp)
             .hifiRecessed(14.dp)
             .clip(CircleShape)
@@ -659,7 +699,8 @@ internal fun QualityChip(isRadio: Boolean, onClick: () -> Unit) {
             fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = 0.12.em,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

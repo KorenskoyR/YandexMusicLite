@@ -505,7 +505,8 @@ internal fun settingsHost(
             onPauseOnHeadUnitSleepChange = settingsVm::setPauseOnHeadUnitSleep,
             onCensorBypassChange = settingsVm::setCensorBypassEnabled,
             onRefreshCensorBypass = settingsVm::refreshCensorBypass,
-            onSafeInsetsChange = settingsVm::setSafeInsets
+            onSafeInsetsChange = settingsVm::setSafeInsets,
+            onClearStorageError = settingsVm::clearStorageError
         )
     }
     return settings to settingsActions
