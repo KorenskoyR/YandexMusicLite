@@ -204,11 +204,10 @@ private fun LineButtons(context: Context, now: WidgetNow, spec: LineSpec, theme:
     }
 }
 
-// MediaButtonReceiver is marked unstable in media3; it is the documented receiver for media buttons
-@OptIn(markerClass = [UnstableApi::class])
+// AppMediaButtonReceiver forwards all media keys (including PAUSE/STOP on API 26+) to MusicService
 internal fun mediaButtonIntent(context: Context, keyCode: Int): Intent =
     Intent(Intent.ACTION_MEDIA_BUTTON)
-        .setComponent(ComponentName(context, MediaButtonReceiver::class.java))
+        .setComponent(ComponentName(context, com.korenskoy.yandexmusic.data.player.AppMediaButtonReceiver::class.java))
         .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
 
 internal fun skipIntent(context: Context, next: Boolean): Intent =

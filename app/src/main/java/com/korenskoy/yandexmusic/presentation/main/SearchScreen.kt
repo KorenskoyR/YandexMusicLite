@@ -54,6 +54,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
@@ -77,6 +78,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.R
@@ -126,7 +128,9 @@ fun SearchScreen(
     /** The microphone in the field; null when the device has no voice input. */
     onVoice: (() -> Unit)? = null,
     initiallyShowHistory: Boolean = false,
-    topChart: List<TrackDetailsDto> = emptyList()
+    topChart: List<TrackDetailsDto> = emptyList(),
+    onBack: (() -> Unit)? = null,
+    bottomPaddingOverride: Dp? = null
 ) {
     val palette = HiFi.palette
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
@@ -134,11 +138,12 @@ fun SearchScreen(
     val density = LocalDensity.current
     val contentStart = 20.dp
     val bottomSafe = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
-    val contentBottom = if (isLandscape) DockClearance + bottomSafe else (if (hasActiveTrack) 168.dp else 100.dp) + bottomSafe
+    val contentBottom = (bottomPaddingOverride ?: if (isLandscape) DockClearance else if (hasActiveTrack) 168.dp else 100.dp) + bottomSafe
     val focusManager = LocalFocusManager.current
     val historyPanel = remember { MutableTransitionState(initiallyShowHistory) }
     val historyOpen = historyPanel.targetState
     BackHandler(enabled = historyOpen) { historyPanel.targetState = false }
+    BackHandler(enabled = onBack != null && !historyOpen) { onBack?.invoke() }
     // The panel never outlives the history it shows
     LaunchedEffect(history.isEmpty(), query.isNotEmpty()) {
         if (history.isEmpty() || query.isNotEmpty()) historyPanel.targetState = false
@@ -219,6 +224,20 @@ fun SearchScreen(
                 .padding(start = contentStart, end = 20.dp, top = statusBar + fieldTopRest),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (onBack != null) {
+                GlassCircleButton(
+                    onClick = onBack,
+                    contentDescription = stringResource(R.string.car_search_back)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = null,
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+            }
             if (isLandscape) {
                 HiFiLargeTitle(stringResource(R.string.search_title))
                 Spacer(Modifier.width(20.dp))

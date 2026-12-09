@@ -12,8 +12,10 @@ import kotlinx.coroutines.CompletableDeferred
 import android.content.Context
 import android.util.Log
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.network.EncrawDecryptor
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager.ResolvedStream
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager.StreamQuality
+import java.util.concurrent.ConcurrentHashMap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -58,16 +60,41 @@ object ReservePolicy {
      * What to remove so that [incomingBytes] fit into [limitBytes]: what was played long ago first, then
      * tracks that never played and left the queue. Null when even that is not enough.
      */
-    fun toEvict(entries: Collection<ReserveEntry>, limitBytes: Long, incomingBytes: Long, keep: Set<String>): List<String>? {
+    fun toEvict(entries: Collection<ReserveEntry>, limitBytes: Long, incomingBytes: Long, keep: Set<String>): List<String>? =
+        toEvictWithWindow(entries, limitBytes, incomingBytes, hardKeep = keep, softKeep = emptySet(), allowEvictSoft = false)
+
+    /**
+     * Evicts oldest entries outside `[hardKeep] ∪ [softKeep]` first (played oldest -> unplayed oldest).
+     * When [allowEvictSoft] is true (e.g. read-through caching the active FLAC track under a tight 100 MB cap),
+     * allows trimming [softKeep] if needed while NEVER evicting [hardKeep].
+     */
+    fun toEvictWithWindow(
+        entries: Collection<ReserveEntry>,
+        limitBytes: Long,
+        incomingBytes: Long,
+        hardKeep: Set<String>,
+        softKeep: Set<String>,
+        allowEvictSoft: Boolean = false
+    ): List<String>? {
         var excess = entries.sumOf { it.sizeBytes } + incomingBytes - limitBytes
         if (excess <= 0) return emptyList()
         val evicted = mutableListOf<String>()
-        val order = entries.filter { it.id !in keep }
+        val protectedAll = hardKeep + softKeep
+        val tierOne = entries.filter { it.id !in protectedAll }
             .sortedWith(compareBy({ it.playedAtMs == null }, { it.playedAtMs ?: it.addedAtMs }))
-        for (entry in order) {
+        for (entry in tierOne) {
             if (excess <= 0) break
             evicted += entry.id
             excess -= entry.sizeBytes
+        }
+        if (excess > 0 && allowEvictSoft && softKeep.isNotEmpty()) {
+            val tierTwo = entries.filter { it.id in softKeep && it.id !in hardKeep }
+                .sortedWith(compareBy({ it.playedAtMs == null }, { it.playedAtMs ?: it.addedAtMs }))
+            for (entry in tierTwo) {
+                if (excess <= 0) break
+                evicted += entry.id
+                excess -= entry.sizeBytes
+            }
         }
         return if (excess > 0) null else evicted
     }
@@ -117,7 +144,16 @@ class RoadReserve(
     private val dir: File get() = place.dir
     private val indexFile: File get() = File(dir, "index.json")
     private val mutex = Mutex()
+    private val inFlightWrites = ConcurrentHashMap.newKeySet<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun tryAcquireWrite(trackId: String): Boolean = inFlightWrites.add(trackId)
+
+    fun releaseWrite(trackId: String) {
+        inFlightWrites.remove(trackId)
+    }
+
+    fun tempDirFor(): File = place.dir.apply { mkdirs() }
 
     private val _entries = MutableStateFlow<Map<String, ReserveEntry>>(emptyMap())
     val entries: StateFlow<Map<String, ReserveEntry>> = _entries.asStateFlow()
@@ -214,25 +250,59 @@ class RoadReserve(
     suspend fun store(track: TrackDetailsDto, stream: ResolvedStream, yieldTo: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         val id = track.idString
         loaded.await()
+        if (!tryAcquireWrite(id)) return@withContext false
         val target = place
-        val temp = File(target.dir, "$id.tmp")
+        val temp = File(target.dir, "$id.part")
         target.dir.mkdirs()
         try {
-            val saved = okHttpClient.newCall(Request.Builder().url(stream.url).build()).execute().use { response ->
+            val rawUrl = stream.url
+            val encrawKey = if (rawUrl.contains("#encraw_key=")) {
+                rawUrl.substringAfter("#encraw_key=").takeIf { it.isNotBlank() }
+            } else null
+            val cleanUrl = if (encrawKey != null) rawUrl.substringBefore("#encraw_key=") else rawUrl
+
+            val saved = okHttpClient.newCall(Request.Builder().url(cleanUrl).build()).execute().use { response ->
                 if (!response.isSuccessful) return@use false
-                response.body.byteStream().use { input ->
-                    // On a drive the track lands encrypted, as the downloads there
+                val body = response.body
+                val expectedLength = body.contentLength()
+                val headerBuf = ByteArray(16)
+                var headerSize = 0
+                var plainBytesWritten = 0L
+
+                val rawStream = body.byteStream()
+                val input = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
+                input.use { streamIn ->
                     val file = FileOutputStream(temp)
                     (target.key?.let { CardStorage.encrypting(it, file) } ?: file).use { output ->
                         val buffer = ByteArray(BUFFER_BYTES)
                         while (true) {
                             ensureActive()
                             while (yieldTo()) delay(YIELD_POLL_MS)
-                            val read = input.read(buffer)
+                            val read = streamIn.read(buffer)
                             if (read < 0) break
+                            if (headerSize < headerBuf.size) {
+                                val take = minOf(read, headerBuf.size - headerSize)
+                                System.arraycopy(buffer, 0, headerBuf, headerSize, take)
+                                headerSize += take
+                            }
                             output.write(buffer, 0, read)
+                            plainBytesWritten += read
                         }
                     }
+                }
+                if (expectedLength > 0L && plainBytesWritten != expectedLength) {
+                    Log.w(TAG, "Truncated download for $id: expected $expectedLength, got $plainBytesWritten")
+                    return@use false
+                }
+                if (AudioHeaderValidator.looksLikeErrorPayload(headerBuf, headerSize)) {
+                    Log.w(TAG, "Rejected error payload stored instead of audio for $id")
+                    return@use false
+                }
+                if (plainBytesWritten >= AudioHeaderValidator.MIN_REAL_AUDIO_BYTES &&
+                    !AudioHeaderValidator.isValidAudio(headerBuf, headerSize, stream.quality.codec)
+                ) {
+                    Log.w(TAG, "Rejected invalid audio header for $id (${stream.quality.codec})")
+                    return@use false
                 }
                 true
             }
@@ -253,6 +323,8 @@ class RoadReserve(
             Log.w(TAG, "Could not save $id", e)
             temp.delete()
             false
+        } finally {
+            releaseWrite(id)
         }
     }
 
@@ -280,10 +352,26 @@ class RoadReserve(
     }
 
     /** Makes room for [incomingBytes] within [limitBytes]; false when only [keep] tracks are left to remove. */
-    suspend fun makeRoom(limitBytes: Long, incomingBytes: Long, keep: Set<String>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun makeRoom(limitBytes: Long, incomingBytes: Long, keep: Set<String>): Boolean =
+        makeRoomWithWindow(limitBytes, incomingBytes, hardKeep = keep, softKeep = emptySet(), allowEvictSoft = false)
+
+    suspend fun makeRoomWithWindow(
+        limitBytes: Long,
+        incomingBytes: Long,
+        hardKeep: Set<String>,
+        softKeep: Set<String>,
+        allowEvictSoft: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
         loaded.await()
         mutex.withLock {
-            val evict = ReservePolicy.toEvict(_entries.value.values, limitBytes, incomingBytes, keep) ?: return@withLock false
+            val evict = ReservePolicy.toEvictWithWindow(
+                _entries.value.values,
+                limitBytes,
+                incomingBytes,
+                hardKeep,
+                softKeep,
+                allowEvictSoft
+            ) ?: return@withLock false
             removeLocked(evict)
             true
         }
@@ -322,8 +410,10 @@ class RoadReserve(
         val targetIndex = File(target.dir, "index.json")
         val saved = runCatching { json.decodeFromString<List<ReserveEntry>>(targetIndex.readText()) }.getOrDefault(emptyList())
         val present = saved.filter { fileFor(it.id, target).isFile }.associateBy { it.id }
-        // Temp files of a download that did not finish, and files the index lost track of
-        target.dir.listFiles()?.filter { it != targetIndex && it.nameWithoutExtension !in present }?.forEach { it.delete() }
+        // Temp files of a download that did not finish (.part / .tmp), and files the index lost track of
+        target.dir.listFiles()?.filter {
+            it != targetIndex && (it.extension == "part" || it.extension == "tmp" || it.nameWithoutExtension !in present)
+        }?.forEach { it.delete() }
         _entries.value = present
         _usedBytes.value = present.values.sumOf { it.sizeBytes }
     }

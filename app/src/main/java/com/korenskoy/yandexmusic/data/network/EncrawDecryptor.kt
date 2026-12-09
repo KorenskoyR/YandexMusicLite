@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.network
 
+import java.nio.ByteBuffer
 import java.io.InputStream
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
@@ -30,24 +31,29 @@ object EncrawDecryptor {
     }
 
     /**
-     * Initializes an AES-CTR cipher for the given hex key with a 16-byte zero IV.
+     * Initializes an AES-CTR cipher for the given hex key with a 16-byte zero nonce and big-endian block counter
+     * advanced to [byteOffset] for accurate seeks and partial downloads.
      */
-    fun createCipher(hexKey: String, mode: Int = Cipher.DECRYPT_MODE): Cipher {
+    fun createCipher(hexKey: String, mode: Int = Cipher.DECRYPT_MODE, byteOffset: Long = 0L): Cipher {
         val keyBytes = hexToBytes(hexKey)
         require(keyBytes.size == 16 || keyBytes.size == 32) {
             "AES key must be 16 or 32 bytes, got ${keyBytes.size}"
         }
-        val iv = ByteArray(16)
+        val safeOffset = byteOffset.coerceAtLeast(0L)
+        val blockIndex = safeOffset / 16L
+        val iv = ByteBuffer.allocate(16).putLong(0L).putLong(blockIndex).array()
         val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
         cipher.init(mode, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+        val skip = (safeOffset % 16L).toInt()
+        if (skip > 0) cipher.update(ByteArray(skip))
         return cipher
     }
 
     /**
      * Wraps an input stream with a streaming AES-CTR decrypting CipherInputStream.
      */
-    fun wrapInputStream(inputStream: InputStream, hexKey: String): InputStream {
-        val cipher = createCipher(hexKey, Cipher.DECRYPT_MODE)
+    fun wrapInputStream(inputStream: InputStream, hexKey: String, byteOffset: Long = 0L): InputStream {
+        val cipher = createCipher(hexKey, Cipher.DECRYPT_MODE, byteOffset)
         return CipherInputStream(inputStream, cipher)
     }
 

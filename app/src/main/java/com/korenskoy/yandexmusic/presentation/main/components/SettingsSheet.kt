@@ -637,7 +637,7 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
     SettingsGroup(stringResource(R.string.settings_group_reserve)) {
         val palette = HiFi.palette
         SwitchRow(Icons.Rounded.Timeline, stringResource(R.string.settings_smooth), stringResource(R.string.settings_smooth_hint), state.smoothPlayback, actions.onSmoothPlaybackChange)
-        RoadReserveRows(state.reserveMb, actions.onReserveChange, state.reserveUsedBytes, actions.onClearReserve)
+        RoadReserveRows(state.reserveMb, actions.onReserveChange, state.reserveUsedBytes, actions.onClearReserve, state.compatibleSound)
         // Only where a file-based card or direct drive can hold the reserve (SAF-only USB does not support File I/O)
         val hasAnyDrive = state.storage.cardAvailable || state.storage.usbAvailable
         if (shouldShowReserveOnDrive(state.storage, state.reserveMb, state.reserveOnDrive)) {

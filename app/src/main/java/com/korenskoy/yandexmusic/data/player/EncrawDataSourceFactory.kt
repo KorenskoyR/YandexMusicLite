@@ -10,26 +10,35 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.korenskoy.yandexmusic.data.network.EncrawDecryptor
+import okhttp3.Call
 
 /**
  * A Media3 DataSource.Factory that intercepts streams with `#encraw_key=<hexKey>` in their URI
  * and transparently decrypts the AES-CTR encrypted stream (used by Yandex Music FLAC encraw).
- * For all other streams (regular MP3/AAC, radio, local files), it acts as a normal DefaultDataSource.
+ * Clears `dataSpec.key` before delegating to [AesCipherDataSource] so Media3 uses Yandex's zero nonce IV
+ * instead of deriving a non-zero FNV nonce from `customCacheKey`.
  */
 @UnstableApi
 class EncrawDataSourceFactory(
-    context: Context
+    private val upstreamFactory: DataSource.Factory
 ) : DataSource.Factory {
 
-    private val httpFactory = DefaultHttpDataSource.Factory()
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(15_000)
-        .setReadTimeoutMs(15_000)
+    constructor(context: Context) : this(
+        DefaultDataSource.Factory(
+            context,
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(15_000)
+        )
+    )
 
-    private val defaultFactory = DefaultDataSource.Factory(context, httpFactory)
+    constructor(context: Context, streamCallFactory: Call.Factory) : this(
+        DefaultDataSource.Factory(context, OkHttpStreamDataSource.Factory(streamCallFactory))
+    )
 
     override fun createDataSource(): DataSource {
-        return EncrawDataSource(defaultFactory.createDataSource())
+        return EncrawDataSource(upstreamFactory.createDataSource())
     }
 
     internal class EncrawDataSource(
@@ -49,7 +58,8 @@ class EncrawDataSourceFactory(
                 val hexKey = fragment.substringAfter("encraw_key=")
                 val keyBytes = EncrawDecryptor.hexToBytes(hexKey)
                 val cleanUri = uri.buildUpon().fragment(null).build()
-                val cleanDataSpec = dataSpec.buildUpon().setUri(cleanUri).build()
+                // Clear dataSpec.key so AesFlushingCipher derives zero nonce (0L) matching Yandex AES-CTR zero IV.
+                val cleanDataSpec = dataSpec.buildUpon().setUri(cleanUri).setKey(null).build()
                 val cipherSource = AesCipherDataSource(keyBytes, upstream)
                 activeDataSource = cipherSource
                 return cipherSource.open(cleanDataSpec)
