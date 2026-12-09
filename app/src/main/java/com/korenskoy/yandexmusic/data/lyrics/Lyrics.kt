@@ -273,7 +273,9 @@ class Lyrics internal constructor(
             downloadClient: OkHttpClient,
             cleanId: String,
             format: String
-        ): FetchOutcome = try {
+        ): FetchOutcome {
+            if (LosslessSigner.ANDROID_SIGN_KEY.isBlank()) return FetchOutcome.Missing
+            return try {
             val sign = LosslessSigner.signLyrics(cleanId)
             val resp = api.getTrackLyrics(cleanId, format, sign.ts, sign.sign)
             val url = resp.result?.downloadUrl?.takeIf { it.isNotBlank() }
@@ -287,6 +289,7 @@ class Lyrics internal constructor(
         } catch (e: SerializationException) {
             Log.d(TAG, "$format of $cleanId unreadable: ${e.message}")
             FetchOutcome.Missing
+        }
         }
 
         private fun parseDownloaded(content: String?, format: String): FetchOutcome {
