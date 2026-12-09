@@ -198,8 +198,10 @@ fun FullScreenPlayer(
     val durationMs = (track.durationMs ?: 0L).coerceAtLeast(0L)
     val direction = rememberTrackDirection(track.idString, queue.indexOfFirst { it.idString == track.idString })
 
-    // Pull-down to close, following the finger; the offset is read only in the layer
+    // Pull-down to close, following the finger; reset on entry so a rapid re-open never keeps a stale offset
     val pull = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { pull.snapTo(0f) }
+    val landscapeControlsScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var heightPx by remember { mutableFloatStateOf(0f) }
     val cornerPx = with(LocalDensity.current) { 28.dp.toPx() }
@@ -371,6 +373,9 @@ fun FullScreenPlayer(
         )
     }
 
+    val canPullToCollapse by remember(isLandscape, landscapeControlsScroll) {
+        androidx.compose.runtime.derivedStateOf { (!isLandscape || landscapeControlsScroll.value == 0) }
+    }
     val groundColor = palette.ground
     Box(
         modifier = Modifier
@@ -391,7 +396,7 @@ fun FullScreenPlayer(
             .background(groundColor)
             .draggable(
                 orientation = Orientation.Vertical,
-                enabled = !showQueue,
+                enabled = !showQueue && !lyricsOpen && canPullToCollapse,
                 state = rememberDraggableState { delta ->
                     scope.launch { pull.snapTo((pull.value + delta).coerceAtLeast(0f)) }
                 },
@@ -495,7 +500,7 @@ fun FullScreenPlayer(
                             .weight(1f)
                             .widthIn(max = 560.dp)
                             .then(
-                                if (scrollableControls) Modifier.verticalScroll(rememberScrollState())
+                                if (scrollableControls) Modifier.verticalScroll(landscapeControlsScroll)
                                 else Modifier.fillMaxHeight()
                             )
                     ) {

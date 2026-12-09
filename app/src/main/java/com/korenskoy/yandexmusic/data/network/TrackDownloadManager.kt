@@ -238,6 +238,8 @@ class TrackDownloadManager @Inject constructor(
             val isSuccess = okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use false
                 val body = response.body
+                val expectedLength = body.contentLength()
+                var bytesCopied = 0L
 
                 FileOutputStream(tempFile).use { fos ->
                     val rawStream = body.byteStream()
@@ -245,8 +247,20 @@ class TrackDownloadManager @Inject constructor(
                     // On the card the file is written encrypted; the stream itself is untouched
                     val target = if (encrypted && key != null) CardStorage.encrypting(key, fos) else fos
                     inputStream.use { input ->
-                        target.use { out -> input.copyTo(out) }
+                        target.use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                out.write(buf, 0, read)
+                                bytesCopied += read
+                            }
+                        }
                     }
+                }
+                if (expectedLength > 0L && bytesCopied != expectedLength) {
+                    Log.w("TrackDownloadManager", "Truncated download for $trackId: expected $expectedLength, got $bytesCopied")
+                    return@use false
                 }
                 true
             }

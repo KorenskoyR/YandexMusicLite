@@ -40,6 +40,8 @@ class LoudnessBoostProcessor(
     private var agcDb = 0f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        val cfg = configRef.get()
+        if (!cfg.speechAgc && cfg.boostDb <= 0.01f) return AudioFormat.NOT_SET
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
         return if (supported && inputAudioFormat.channelCount > 0) inputAudioFormat else AudioFormat.NOT_SET

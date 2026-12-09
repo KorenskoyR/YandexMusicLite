@@ -597,6 +597,8 @@ class MainViewModel @Inject constructor(
      * plays. Music playing as the app opens (a head unit's Play at power-on, music left on in the background) opens
      * the player as music started then would.
      */
+    val isSessionRestored: StateFlow<Boolean> = playbackController.isSessionRestored
+
     fun applyStartMusic(launch: Long) {
         if (!isAuthorized.value || !playRequests.claimLaunchStart(launch)) return
         viewModelScope.launch {
@@ -605,7 +607,9 @@ class MainViewModel @Inject constructor(
             // The music the settings start counts as the user's own: «Разворачивать плеер» opens the player for it
             // too (not in «В авто», where the car screen is the player) — it stayed folded (1.14.11 feedback)
             // The tab may not be chosen yet at this moment: «Открывать: В авто» is asked directly
-            val toCar = settingsRepository.startPage.first() == StartPage.CAR
+            val startPage = settingsRepository.startPage.first()
+            val lastTab = settingsRepository.lastTab.first()
+            val toCar = startPage == StartPage.CAR || (startPage == StartPage.LAST && lastTab == MainTab.CAR.route)
             if (playbackController.isPlaying.value) {
                 if (!toCar) playRequests.userStarted()
                 return@launch

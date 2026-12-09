@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -28,15 +29,27 @@ import javax.inject.Singleton
 class SystemEqualizer(
     private val context: Context,
     /** One session for both players; 0 lets each player get its own when the system cannot make one. */
-    val audioSessionId: Int,
+    audioSessionId: Int,
     private val now: () -> Long = SystemClock::elapsedRealtime
 ) {
+    @Volatile
+    var audioSessionId: Int = audioSessionId
+        private set
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         context,
         runCatching { (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId() }
             .getOrDefault(0).coerceAtLeast(0)
     )
+
+    @Synchronized
+    fun updateSessionId(id: Int) {
+        if (id > 0 && id != audioSessionId) {
+            audioSessionId = id
+            lastAnnounced = null
+        }
+    }
 
     private fun panelIntent() = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
         .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
@@ -86,10 +99,12 @@ class SystemEqualizer(
      * within a second is once: after a call the regained focus and the sound coming back would both announce.
      */
     @Synchronized
-    fun announce() {
+    fun announce(force: Boolean = false) {
         if (audioSessionId <= 0) return
         val at = now()
-        lastAnnounced?.let { if (at - it < REPEAT_WINDOW_MS) return }
+        if (!force) {
+            lastAnnounced?.let { if (at - it < REPEAT_WINDOW_MS) return }
+        }
         lastAnnounced = at
         runCatching {
             context.sendBroadcast(
@@ -102,7 +117,9 @@ class SystemEqualizer(
     }
 
     /** Tells equalizer apps the session is over: they let go of it instead of holding a dead one. */
+    @Synchronized
     fun close() {
+        lastAnnounced = null
         if (audioSessionId <= 0) return
         runCatching {
             context.sendBroadcast(
@@ -148,14 +165,19 @@ class SystemEqualizer(
         }
     }
 
-    fun open() {
+    fun open(activity: Activity? = null) {
         val target = find() ?: return
         val intent = when (target) {
             Target.Panel -> panelIntent()
             is Target.App -> context.packageManager.getLaunchIntentForPackage(target.packageName) ?: return
         }
         try {
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (target is Target.Panel && activity != null) {
+                @Suppress("DEPRECATION")
+                activity.startActivityForResult(intent, REQUEST_CODE_PANEL)
+            } else {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "No equalizer to open", e)
         } catch (e: SecurityException) {
@@ -192,5 +214,6 @@ class SystemEqualizer(
         /** A pause at least this long is a real one, not the blink between two tracks. */
         const val RESUME_GAP_MS = 5_000L
         private const val REPEAT_WINDOW_MS = 1_000L
+        private const val REQUEST_CODE_PANEL = 7302
     }
 }

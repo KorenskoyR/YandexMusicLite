@@ -382,6 +382,7 @@ class PlayerRepositoryImpl(
             setVolume(standby, 0f)
             standby.playWhenReady = false
             standby.setMediaItem(mediaItems.build(trackId, playUri, title, artist, coverUrl, albumTitle), 0L)
+            applyVolume(standby)
             standby.prepare()
             preloadedTrackId = trackId
             Log.d(TAG, "Preloaded warm standby player with trackId = $trackId")
@@ -451,6 +452,7 @@ class PlayerRepositoryImpl(
         } else {
             incoming.stop()
             incoming.setMediaItem(item, startPositionMs)
+            applyVolume(incoming)
             incoming.prepare()
         }
 
@@ -646,6 +648,7 @@ class PlayerRepositoryImpl(
             setVolume(out, 1f)
         }
         outgoingPlayer = null
+        wakeLockHelper.releaseTransitionLock()
         if (restoreActiveVolume) setVolume(activePlayer, 1f)
     }
 
@@ -1116,16 +1119,9 @@ private class TrackMediaItemFactory(
         runCatching { coverUrl?.let(readArtwork) }.getOrNull()
     }
 
-    private suspend fun remoteArtwork(coverUrl: String): ByteArray? {
+    private fun remoteArtwork(coverUrl: String): ByteArray? {
         artworkCache.get(coverUrl)?.let { return it }
-        val loaded = withTimeoutOrNull(350L) {
-            withContext(Dispatchers.IO) { runCatching { fetchArtwork(coverUrl) }.getOrNull() }
-        }
-        if (loaded != null && loaded.isNotEmpty()) {
-            artworkCache.put(coverUrl, loaded)
-            return loaded
-        }
-        // Warm up the artwork cache asynchronously for upcoming transitions without delaying playback start.
+        // Never block playback start on network I/O; warm artwork asynchronously for notification/next transition.
         scope.launch(Dispatchers.IO) {
             runCatching { fetchArtwork(coverUrl) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 artworkCache.put(coverUrl, it)

@@ -319,7 +319,13 @@ internal fun ReservePlaceRow(onDrive: Boolean, driveIsUsb: Boolean, driveThere: 
 
 /** The road reserve: its size, what that means in tracks and hours, how full it is. */
 @Composable
-internal fun RoadReserveRows(sizeMb: Int, onSizeChange: (Int) -> Unit, usedBytes: Long, onClear: () -> Unit) {
+internal fun RoadReserveRows(
+    sizeMb: Int,
+    onSizeChange: (Int) -> Unit,
+    usedBytes: Long,
+    onClear: () -> Unit,
+    compatibleSound: Boolean = false
+) {
     val palette = HiFi.palette
     val sizes = SettingsRepository.ROAD_RESERVE_SIZES_MB
     val enabled = sizeMb > 0
@@ -340,16 +346,21 @@ internal fun RoadReserveRows(sizeMb: Int, onSizeChange: (Int) -> Unit, usedBytes
             fontSize = 13.sp
         )
         Spacer(Modifier.height(12.dp))
+        val estimateText = if (sizeMb <= 0) {
+            stringResource(R.string.settings_reserve_estimate_off)
+        } else {
+            val mbPerTrack = if (compatibleSound) 6 else 30
+            val approxTracks = (sizeMb / mbPerTrack).coerceAtLeast(1)
+            val approxHours = ((approxTracks * 3.5) / 60.0).coerceAtLeast(0.2)
+            val hoursStr = String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", approxHours).replace('.', ',')
+            if (compatibleSound) {
+                stringResource(R.string.settings_reserve_estimate_compatible, approxTracks, hoursStr)
+            } else {
+                stringResource(R.string.settings_reserve_estimate_flac, approxTracks, hoursStr)
+            }
+        }
         Text(
-            stringResource(
-                when (sizeMb) {
-                    0 -> R.string.settings_reserve_estimate_off
-                    100 -> R.string.settings_reserve_estimate_100
-                    300 -> R.string.settings_reserve_estimate_300
-                    500 -> R.string.settings_reserve_estimate_500
-                    else -> R.string.settings_reserve_estimate_1024
-                }
-            ),
+            estimateText,
             color = palette.textPrimary.copy(alpha = 0.86f),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,

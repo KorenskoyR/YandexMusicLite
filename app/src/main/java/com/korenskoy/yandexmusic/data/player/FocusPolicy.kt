@@ -21,44 +21,71 @@ class FocusPolicy(private val actions: Actions) {
         fun abandon()
         /** Whether the music plays or is starting. */
         fun wantsToPlay(): Boolean
+        /** True if Bluetooth/headphones disconnected right before transient loss (A2DP -> HFP call handover race). */
+        fun wasRecentlyInterruptedByOutput(): Boolean = false
         fun pause(cause: StopCause)
         fun resume()
         fun duck(on: Boolean)
     }
 
+    @Volatile
     var hasFocus = false
         private set
 
     /** The music comes back when the sound does. */
+    @Volatile
     var resumeOnGain = false
         private set
 
     /** Another app holds the sound for a while. */
+    @Volatile
     var lostForAWhile = false
         private set
 
+    /** True while ducked for a navigator/notification so GAIN does not re-open equalizer sessions. */
+    @Volatile
+    var isDucked = false
+        private set
+
+    @Volatile
+    var lastGainWasFromDuckOnly = false
+        private set
+
+    @Synchronized
     fun onFocusChange(change: Int) {
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasFocus = false
                 lostForAWhile = false
                 resumeOnGain = false
+                isDucked = false
+                lastGainWasFromDuckOnly = false
                 actions.duck(false)
                 if (actions.wantsToPlay()) actions.pause(StopCause.FOCUS_LOST)
+                actions.abandon()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasFocus = false
                 lostForAWhile = true
-                // Already waiting to come back (a second loss in a row) stays waiting
-                if (actions.wantsToPlay()) {
+                isDucked = false
+                lastGainWasFromDuckOnly = false
+                // Already waiting to come back (a second loss in a row) or output-blip handover stays waiting
+                if (actions.wantsToPlay() || actions.wasRecentlyInterruptedByOutput()) {
                     resumeOnGain = true
                     actions.pause(StopCause.FOCUS_TRANSIENT)
                 }
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> actions.duck(true)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                isDucked = true
+                lastGainWasFromDuckOnly = false
+                actions.duck(true)
+            }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                val cameFromDuckOnly = isDucked && !resumeOnGain && !lostForAWhile
                 hasFocus = true
                 lostForAWhile = false
+                isDucked = false
+                lastGainWasFromDuckOnly = cameFromDuckOnly
                 actions.duck(false)
                 if (resumeOnGain) {
                     resumeOnGain = false
@@ -71,7 +98,15 @@ class FocusPolicy(private val actions: Actions) {
         }
     }
 
+    /** Asks for focus synchronously before starting playback; returns true when sound may play now. */
+    @Synchronized
+    fun requestBeforePlay(): Boolean {
+        onWantsToPlay(true)
+        return hasFocus
+    }
+
     /** The music started or stopped wanting to play. */
+    @Synchronized
     fun onWantsToPlay(playing: Boolean) {
         if (!playing) {
             // Waiting for the sound to come back: holding the place in line is what brings it back
@@ -83,6 +118,7 @@ class FocusPolicy(private val actions: Actions) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
                 hasFocus = true
                 lostForAWhile = false
+                isDucked = false
                 // Playing already: nothing to bring back later
                 resumeOnGain = false
             }
@@ -100,13 +136,16 @@ class FocusPolicy(private val actions: Actions) {
     }
 
     /** The listener paused: the end of a call does not bring the music back. */
+    @Synchronized
     fun onListenerPause() {
         resumeOnGain = false
     }
 
+    @Synchronized
     fun abandon() {
         hasFocus = false
         lostForAWhile = false
+        isDucked = false
         actions.abandon()
     }
 

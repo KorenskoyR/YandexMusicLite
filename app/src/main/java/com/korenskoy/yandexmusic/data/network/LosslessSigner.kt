@@ -152,7 +152,7 @@ object LosslessSigner {
         quality: String = "lossless",
         codecs: String = DEFAULT_CODECS,
         transport: String = TRANSPORT,
-        tsSeconds: Long = System.currentTimeMillis() / 1000L,
+        tsSeconds: Long = TimeSync.currentTimestampSec(),
         key: String = ANDROID_SIGN_KEY
     ): FileInfoSign {
         val cleanCodecs = codecs.replace(",", "")
@@ -178,7 +178,7 @@ object LosslessSigner {
      */
     fun signLyrics(
         trackId: String,
-        tsSeconds: Long = System.currentTimeMillis() / 1000L,
+        tsSeconds: Long = TimeSync.currentTimestampSec(),
         key: String = ANDROID_SIGN_KEY
     ): FileInfoSign {
         val cleanId = trackId.substringBefore(':').trim()

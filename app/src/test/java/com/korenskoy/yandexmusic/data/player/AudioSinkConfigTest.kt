@@ -21,10 +21,10 @@ import kotlin.math.sqrt
 class AudioSinkConfigTest {
 
     @Test
-    fun audioTrackBufferIsAtLeast600MsForLiveStreams() {
-        assertTrue(PlayerModule.AUDIO_TRACK_MIN_PCM_BUFFER_US >= 600_000)
-        assertTrue(PlayerModule.AUDIO_TRACK_MAX_PCM_BUFFER_US >= 1_500_000)
-        assertTrue(PlayerModule.AUDIO_TRACK_PCM_MULTIPLICATION_FACTOR >= 4)
+    fun audioTrackBufferUsesBalanced300To750MsForBluetoothAndAndroid16() {
+        assertEquals(300_000, PlayerModule.AUDIO_TRACK_MIN_PCM_BUFFER_US)
+        assertEquals(750_000, PlayerModule.AUDIO_TRACK_MAX_PCM_BUFFER_US)
+        assertEquals(2, PlayerModule.AUDIO_TRACK_PCM_MULTIPLICATION_FACTOR)
 
         val provider = PlayerModule.audioTrackBufferSizeProvider()
         val sampleRate = 48_000
@@ -40,7 +40,7 @@ class AudioSinkConfigTest {
             1.0
         )
         val durationMs = (bytes * 1000L) / (sampleRate * frameSize)
-        assertTrue("Expected AudioTrack buffer >= 600 ms, got $durationMs ms", durationMs >= 600L)
+        assertTrue("Expected AudioTrack buffer in 300..750 ms, got $durationMs ms", durationMs in 300L..750L)
     }
 
     @Test

@@ -15,8 +15,8 @@ import javax.inject.Singleton
  */
 @Singleton
 class PlayRequests @Inject constructor() {
-    /** One start of the music by the user: its number and when ([SystemClock.elapsedRealtime]). */
-    data class Start(val id: Long, val atMs: Long)
+    /** One start of the music by the user: its number, process nonce and when ([SystemClock.elapsedRealtime]). */
+    data class Start(val id: Long, val atMs: Long, val processNonce: Long = 0L)
 
     // Kept, not fired: the screen that opens the player may not listen yet at that moment (the music on launch
     // starts as the screen appears, with the session restored already) — a fired event was lost then, and the
@@ -24,9 +24,10 @@ class PlayRequests @Inject constructor() {
     private val _starts = MutableStateFlow<Start?>(null)
     val starts: StateFlow<Start?> = _starts.asStateFlow()
     private val counter = AtomicLong()
+    val processNonce: Long = System.nanoTime()
 
     fun userStarted() {
-        _starts.value = Start(counter.incrementAndGet(), SystemClock.elapsedRealtime())
+        _starts.value = Start(counter.incrementAndGet(), SystemClock.elapsedRealtime(), processNonce)
     }
 
     private val claimedLaunch = AtomicLong(NO_LAUNCH)

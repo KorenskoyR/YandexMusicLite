@@ -55,9 +55,17 @@ class WaveRepeatsTest {
 
     @Test
     fun onlyHeardTracksOnOfferBringTheOnesHeardLongestAgoAFew() {
-        val heard = listOf("1", "2", "3", "4", "5") // 1 is the oldest
-        val (got, _) = gather("9", heard = heard, answers = mapOf("9" to answer("5", "4"), "4" to answer("3"), null to answer("2", "1")))
-        assertEquals(listOf("1", "2", "3"), got.tracks.map { it.idString })
+        val heard = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10") // 1 is the oldest
+        val (got, _) = gather(
+            "99",
+            heard = heard,
+            answers = mapOf(
+                "99" to answer("10", "9", "8", "7"),
+                "7" to answer("6", "5", "4"),
+                null to answer("3", "2", "1")
+            )
+        )
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8"), got.tracks.map { it.idString })
     }
 
     @Test

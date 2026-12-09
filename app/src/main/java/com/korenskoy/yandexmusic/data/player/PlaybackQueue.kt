@@ -26,6 +26,12 @@ enum class Recovery {
     SKIP
 }
 
+enum class OnlineRetryStep {
+    CDN_MIRROR,
+    DEGRADE_HQ,
+    DEGRADE_LIGHT
+}
+
 /** What "next" should do for a queue position. Pure logic, unit-tested in PlaybackQueueTest. */
 sealed interface NextAction {
     data class PlayIndex(val index: Int) : NextAction
@@ -199,6 +205,19 @@ object PlaybackQueue {
         weakLink && !isRadio && !isDownloaded -> Recovery.CONTINUE_OFFLINE
         isRadio || failedTracksInARow >= MAX_FAILED_TRACKS -> Recovery.STOP
         else -> Recovery.SKIP
+    }
+
+    fun nextOnlineStep(
+        triedMirrorCount: Int,
+        hasUnusedMirror: Boolean,
+        wasLossless: Boolean,
+        degradedToHq: Boolean,
+        degradedToLight: Boolean
+    ): OnlineRetryStep? = when {
+        hasUnusedMirror && triedMirrorCount < 2 -> OnlineRetryStep.CDN_MIRROR
+        wasLossless && !degradedToHq -> OnlineRetryStep.DEGRADE_HQ
+        !degradedToLight -> OnlineRetryStep.DEGRADE_LIGHT
+        else -> null
     }
 
     /** [list] with the item at [from] moved to [to]; out-of-range positions leave it unchanged. */

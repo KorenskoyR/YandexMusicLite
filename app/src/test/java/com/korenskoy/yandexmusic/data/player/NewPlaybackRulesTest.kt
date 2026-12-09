@@ -97,9 +97,10 @@ class NewPlaybackRulesTest {
 
     @Test
     fun waveSettingsGoBackUnderTheServerNames() {
-        assertEquals(listOf("favorite", "discover", "popular", "default"), WaveDiversity.entries.map { it.wire })
+        assertEquals(listOf("favorite", "discover", "popular", "default", "default"), WaveDiversity.entries.map { it.wire })
         assertEquals(listOf("active", "fun", "calm", "sad", "all"), WaveMood.entries.map { it.wire })
         assertEquals(listOf("russian", "not-russian", "without-words", "any"), WaveLanguage.entries.map { it.wire })
+        assertEquals(11, com.korenskoy.yandexmusic.domain.model.WaveStyle.entries.size)
     }
 
     @Test

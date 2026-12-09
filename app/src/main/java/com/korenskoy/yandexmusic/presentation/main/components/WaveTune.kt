@@ -82,6 +82,7 @@ import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.domain.model.WaveDiversity
 import com.korenskoy.yandexmusic.domain.model.WaveLanguage
 import com.korenskoy.yandexmusic.domain.model.WaveMood
+import com.korenskoy.yandexmusic.domain.model.WaveStyle
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
@@ -97,6 +98,7 @@ private fun WaveDiversity.label(): String = stringResource(
         WaveDiversity.FAVORITE -> R.string.wave_diversity_favorite
         WaveDiversity.DISCOVER -> R.string.wave_diversity_discover
         WaveDiversity.POPULAR -> R.string.wave_diversity_popular
+        WaveDiversity.KIDS -> R.string.wave_diversity_kids
         WaveDiversity.ANY -> R.string.wave_any_neuter
     }
 )
@@ -122,13 +124,31 @@ private fun WaveLanguage.label(): String = stringResource(
     }
 )
 
-/** "Незнакомое · Бодрое · Русский": only what differs from "any"; null when nothing does. */
+@Composable
+private fun WaveStyle.label(): String = stringResource(
+    when (this) {
+        WaveStyle.ANY -> R.string.wave_any_masculine
+        WaveStyle.ROCK -> R.string.wave_style_rock
+        WaveStyle.RAP -> R.string.wave_style_rap
+        WaveStyle.POP -> R.string.wave_style_pop
+        WaveStyle.ELECTRONIC -> R.string.wave_style_electronic
+        WaveStyle.RUS_ROCK -> R.string.wave_style_rus_rock
+        WaveStyle.JAZZ -> R.string.wave_style_jazz
+        WaveStyle.CLASSICAL -> R.string.wave_style_classical
+        WaveStyle.METAL -> R.string.wave_style_metal
+        WaveStyle.INDIE -> R.string.wave_style_indie
+        WaveStyle.CHANSON -> R.string.wave_style_chanson
+    }
+)
+
+/** "Незнакомое · Бодрое · Русский · Рок": only what differs from "any"; null when nothing does. */
 @Composable
 fun waveTuningSummary(tuning: WaveTuning): String? {
     val parts = buildList {
         if (tuning.diversity != WaveDiversity.ANY) add(tuning.diversity.label())
         if (tuning.mood != WaveMood.ANY) add(tuning.mood.label())
         if (tuning.language != WaveLanguage.ANY) add(tuning.language.label())
+        if (tuning.style != WaveStyle.ANY) add(tuning.style.label())
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
@@ -225,7 +245,15 @@ fun WavePill(
     }
 }
 
-/** Three choices, each a row of options: [segments] true lays each row as one strip (side panels, the car). */
+private data class TuneGroupSpec(
+    val title: String,
+    val options: List<String>,
+    val selected: Int,
+    val allowStrip: Boolean,
+    val onSelect: (Int) -> Unit
+)
+
+/** Four choices, each a row/flow of options: [segments] lays short rows as one strip (side panels, the car); style always wraps in FlowRow. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WaveTuneChoices(
@@ -237,27 +265,42 @@ fun WaveTuneChoices(
     captionSize: TextUnit = 12.sp,
     gap: Dp = 18.dp
 ) {
-    val groups: List<Triple<String, List<String>, Pair<Int, (Int) -> Unit>>> = listOf(
-        Triple(
-            stringResource(R.string.wave_group_diversity),
-            WaveDiversity.entries.map { it.label() },
-            WaveDiversity.entries.indexOf(tuning.diversity) to { i: Int -> onChange(tuning.copy(diversity = WaveDiversity.entries[i])) }
+    val groups = listOf(
+        TuneGroupSpec(
+            title = stringResource(R.string.wave_group_diversity),
+            options = WaveDiversity.entries.map { it.label() },
+            selected = WaveDiversity.entries.indexOf(tuning.diversity),
+            allowStrip = true,
+            onSelect = { i -> onChange(tuning.copy(diversity = WaveDiversity.entries[i])) }
         ),
-        Triple(
-            stringResource(R.string.wave_group_mood),
-            WaveMood.entries.map { it.label() },
-            WaveMood.entries.indexOf(tuning.mood) to { i: Int -> onChange(tuning.copy(mood = WaveMood.entries[i])) }
+        TuneGroupSpec(
+            title = stringResource(R.string.wave_group_mood),
+            options = WaveMood.entries.map { it.label() },
+            selected = WaveMood.entries.indexOf(tuning.mood),
+            allowStrip = true,
+            onSelect = { i -> onChange(tuning.copy(mood = WaveMood.entries[i])) }
         ),
-        Triple(
-            stringResource(R.string.wave_group_language),
-            WaveLanguage.entries.map { it.label() },
-            WaveLanguage.entries.indexOf(tuning.language) to { i: Int -> onChange(tuning.copy(language = WaveLanguage.entries[i])) }
+        TuneGroupSpec(
+            title = stringResource(R.string.wave_group_language),
+            options = WaveLanguage.entries.map { it.label() },
+            selected = WaveLanguage.entries.indexOf(tuning.language),
+            allowStrip = true,
+            onSelect = { i -> onChange(tuning.copy(language = WaveLanguage.entries[i])) }
+        ),
+        TuneGroupSpec(
+            title = stringResource(R.string.wave_group_style),
+            options = WaveStyle.entries.map { it.label() },
+            selected = WaveStyle.entries.indexOf(tuning.style),
+            allowStrip = false,
+            onSelect = { i -> onChange(tuning.copy(style = WaveStyle.entries[i])) }
         )
     )
-    groups.forEach { (title, options, choice) ->
-        val (selected, select) = choice
-        Text(title.uppercase(), style = HiFiType.SectionCaps.copy(fontSize = captionSize), modifier = Modifier.padding(top = gap, bottom = 10.dp))
-        // One strip when every word fits it whole (ticked and bold, as when picked); otherwise the options wrap
+    groups.forEach { group ->
+        val selected = group.selected
+        val select = group.onSelect
+        val options = group.options
+        val chipHeight = if (group.allowStrip) optionHeight else optionHeight.coerceAtMost(38.dp)
+        Text(group.title.uppercase(), style = HiFiType.SectionCaps.copy(fontSize = captionSize), modifier = Modifier.padding(top = gap, bottom = 10.dp))
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
         val words = remember(options, fontSize, density) {
@@ -266,20 +309,19 @@ fun WaveTuneChoices(
                 with(density) { text.toDp() + TUNE_OPTION_PADDING * 2 }
             }
         }
-        // Only the picked one carries the tick
         val tick = with(density) { fontSize.toDp() } + 2.dp + 4.dp
         val needed = words.mapIndexed { i, w -> if (i == selected) w + tick else w }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val fitsStrip = needed.fold(8.dp) { sum, w -> sum + w + 2.dp } <= maxWidth
-            if (segments && fitsStrip) {
-                TuneStrip(options, selected, select, optionHeight, fontSize, title, needed)
+            if (segments && group.allowStrip && fitsStrip) {
+                TuneStrip(options, selected, select, optionHeight, fontSize, group.title, needed)
             } else {
                 FlowRow(
                     Modifier.fillMaxWidth().selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    options.forEachIndexed { index, option -> TuneChip(option, index == selected, optionHeight, fontSize) { select(index) } }
+                    options.forEachIndexed { index, option -> TuneChip(option, index == selected, chipHeight, fontSize) { select(index) } }
                 }
             }
         }

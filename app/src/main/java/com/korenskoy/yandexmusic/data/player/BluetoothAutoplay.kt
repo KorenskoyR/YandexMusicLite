@@ -31,6 +31,25 @@ object AppPresence {
         get() = visibleActivities > 0 || playerServiceRunning
 }
 
+internal object BluetoothAutoplayRules {
+    fun canResumeBlip(audioMode: Int, canStartPlayback: Boolean): Boolean =
+        canStartPlayback && !AudioFocusBridge.isCallAudioMode(audioMode)
+
+    fun canAutoPlay(
+        isBluetooth: Boolean,
+        autoplayEnabled: Boolean,
+        canStartPlayback: Boolean,
+        audioMode: Int,
+        externalMusicActive: Boolean,
+        lastStopCause: StopCause?
+    ): Boolean = isBluetooth &&
+        autoplayEnabled &&
+        canStartPlayback &&
+        !AudioFocusBridge.isCallAudioMode(audioMode) &&
+        !externalMusicActive &&
+        lastStopCause != StopCause.FOCUS_LOST
+}
+
 /**
  * "Bluetooth of the car": the music starts when a Bluetooth audio output appears (the phone connected to
  * the car). Outputs already connected when the app starts do not count, nor does anything while music plays.
@@ -76,14 +95,28 @@ class BluetoothAutoplay @Inject constructor(
     private fun onConnected(bluetooth: Boolean) {
         scope.launch {
             if (auth.getToken().isNullOrEmpty() || playback.isPlaying.value) return@launch
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val audioMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+            // Never resume or autoplay over a phone call / HFP SCO session (#23)
+            if (AudioFocusBridge.isCallAudioMode(audioMode)) return@launch
             // Back within seconds of going away: the music it paused plays on
-            if (AppPresence.canStartPlayback && playback.resumeAfterOutputBlip()) {
+            if (BluetoothAutoplayRules.canResumeBlip(audioMode, AppPresence.canStartPlayback) && playback.resumeAfterOutputBlip()) {
                 Log.i(TAG, "The output came back at once: the music plays on")
                 return@launch
             }
-            if (!bluetooth || !settings.bluetoothAutoplay.first()) return@launch
-            if (!AppPresence.canStartPlayback) {
-                Log.i(TAG, "Car connected while the app is in the background: Android does not let it start the music")
+            val externalActive = audioManager?.isMusicActive == true
+            val canAutoPlay = BluetoothAutoplayRules.canAutoPlay(
+                isBluetooth = bluetooth,
+                autoplayEnabled = settings.bluetoothAutoplay.first(),
+                canStartPlayback = AppPresence.canStartPlayback,
+                audioMode = audioMode,
+                externalMusicActive = externalActive,
+                lastStopCause = playback.lastStopCause()
+            )
+            if (!canAutoPlay) {
+                if (bluetooth && !AppPresence.canStartPlayback) {
+                    Log.i(TAG, "Car connected while the app is in the background: Android does not let it start the music")
+                }
                 return@launch
             }
             playback.awaitRestoredSession()
@@ -100,12 +133,11 @@ class BluetoothAutoplay @Inject constructor(
         const val TAG = "BluetoothAutoplay"
         val BLUETOOTH_OUTPUTS = setOf(
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
             26, // TYPE_BLE_HEADSET (Android 12)
             27 // TYPE_BLE_SPEAKER (Android 12)
         )
 
-        /** Headphones of any kind and Bluetooth: what going away pauses the music. */
+        /** Headphones of any kind and media Bluetooth outputs (excluding call SCO channel): what going away pauses the music. */
         val PERSONAL_OUTPUTS = BLUETOOTH_OUTPUTS + setOf(
             AudioDeviceInfo.TYPE_WIRED_HEADSET,
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES,

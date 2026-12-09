@@ -191,15 +191,33 @@ fun MainScreen(
         if (wheelRoute == com.korenskoy.yandexmusic.presentation.voice.VoiceRoute.SYSTEM_WINDOW && main != null) main.listenFromWheel()
         else wheelVoice?.invoke()
     }
-    // "Open the player when the music starts": only for music the user started, never in the car. Each start once,
-    // and only a fresh one: a start made before this screen listened still counts, a previous opening's does not
+    // "Open the player when the music starts": track processNonce across process death so id reset to 1 never drops taps (#4)
     var handledStart by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var handledProcessNonce by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val tabKnownState = androidx.compose.runtime.rememberUpdatedState(tabKnown)
     LaunchedEffect(Unit) {
         viewModel.musicStarts.collect { start ->
-            if (start == null || start.id <= handledStart) return@collect
+            if (start == null) return@collect
+            if (start.processNonce != handledProcessNonce) {
+                handledProcessNonce = start.processNonce
+                handledStart = 0L
+            }
+            if (start.id <= handledStart) return@collect
             handledStart = start.id
             val fresh = com.korenskoy.yandexmusic.data.player.PlayRequests.isFresh(start, android.os.SystemClock.elapsedRealtime())
-            if (fresh && currentTabState.value != MainTab.CAR && viewModel.expandsOnPlay()) isPlayerExpanded = true
+            if (!fresh) return@collect
+            if (!tabKnownState.value) {
+                kotlinx.coroutines.withTimeoutOrNull(500L) {
+                    androidx.compose.runtime.snapshotFlow { tabKnownState.value }.first { it }
+                }
+            }
+            if (currentTabState.value == MainTab.CAR || !viewModel.expandsOnPlay()) return@collect
+            if (viewModel.currentTrack.value == null) {
+                kotlinx.coroutines.withTimeoutOrNull(OPEN_PLAYER_WAIT_MS) { viewModel.currentTrack.first { it != null } }
+            }
+            if (viewModel.currentTrack.value != null && currentTabState.value != MainTab.CAR && viewModel.expandsOnPlay()) {
+                isPlayerExpanded = true
+            }
         }
     }
     // Nothing to show: a stale "expanded" would open an empty player with the next track
@@ -381,7 +399,7 @@ fun MainScreen(
                             )
                             MainTab.RADIO -> RadioTab(viewModel, radioVm, now)
                             MainTab.CAR -> CarTab(
-                                viewModel, radioVm, now, progress, isLandscape, onExit = { chosenTab = MainTab.HOME },
+                                viewModel, radioVm, searchVm, catalogVm, now, progress, isLandscape, onExit = { chosenTab = MainTab.HOME },
                                 accountVm = accountVm, updateVm = updateVm, crashVm = crashVm,
                                 onOpenAccounts = { showAccountDialog = true },
                                 onOpenCrashLog = { showCrashLog = true },

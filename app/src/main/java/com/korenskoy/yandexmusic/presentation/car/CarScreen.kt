@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.presentation.car
 
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -231,6 +232,8 @@ fun CarScreen(
     onOpenSettings: (() -> Unit)? = null,
     /** The microphone: what is said plays at once; null — the device has no voice input. */
     onVoiceSearch: (() -> Unit)? = null,
+    /** Opens in-car search overlay; null — no button (for static previews/legacy callers). */
+    onOpenSearch: (() -> Unit)? = null,
     /** The user's own music: with some, "Скачанные" opens a choice; null — it plays the downloads at once. */
     deviceMusic: CarDeviceMusic? = null,
     /** Plays the music on the device, or one of its folders by key. */
@@ -248,7 +251,8 @@ fun CarScreen(
     initialPlaylistsOpen: Boolean = false,
     repeatMode: RepeatMode = RepeatMode.OFF,
     onCycleRepeat: () -> Unit = {},
-    onShareClick: ((TrackDetailsDto) -> Unit)? = null
+    onShareClick: ((TrackDetailsDto) -> Unit)? = null,
+    sessionRestored: Boolean = true
 ) {
     val palette = HiFi.palette
     var tuneOpen by rememberSaveable { mutableStateOf(initialTuneOpen) }
@@ -288,8 +292,8 @@ fun CarScreen(
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    LaunchedEffect(Unit) {
-        if (!isPlaying && currentTrack == null) onPlayMyVibe()
+    LaunchedEffect(sessionRestored) {
+        if (sessionRestored && !isPlaying && currentTrack == null) onPlayMyVibe()
     }
 
     val playPause = { if (!isPlaying && currentTrack == null) onPlayMyVibe() else onPlayPauseClick() }
@@ -605,7 +609,7 @@ fun CarScreen(
             onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
             onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
             sources = sources, active = active, onSeek = onSeek, onExit = onExit,
-            onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, steeringWheelOnLeft = steeringWheelOnLeft,
+            onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, onOpenSearch = onOpenSearch, steeringWheelOnLeft = steeringWheelOnLeft,
             onCoverClick = { if (isRadio && radio != null) openStations() else if (!isRadio) openQueue() },
             coverDescription = stringResource(if (isRadio) R.string.car_stations else R.string.cd_ochered),
             onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen,
@@ -619,10 +623,11 @@ fun CarScreen(
             CarHeader(
                 u, onExit, showClock,
                 pills = if (lyingShape) ({ wavePills(Modifier) }) else compactWaveIcons,
-                onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, grow = headerGrow,
-                showCaption = lyingShape || (onOpenSettings == null && onVoiceSearch == null),
+                onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, onOpenSearch = onOpenSearch, grow = headerGrow,
+                showCaption = lyingShape || (onOpenSettings == null && onVoiceSearch == null && onOpenSearch == null),
                 compact = !lyingShape,
-                showLinkBadge = lyingShape || usableWidth >= 420.dp
+                showLinkBadge = lyingShape || usableWidth >= 420.dp,
+                showClockDate = lyingShape || usableWidth >= 400.dp
             )
             if (lyingShape) BoxWithConstraints(
                 Modifier
@@ -786,21 +791,14 @@ fun CarScreen(
                     stationsOpen && lying && radio != null ->
                         CarStationsPanel(u, radio, lyingPanelModifier.fillMaxHeight(), onClose = { stationsOpen = false })
                 }
-            } else {
+            } else if (panelOpen) {
                 Column(
                     Modifier.fillMaxSize().padding(horizontal = u(28f)).padding(bottom = u(24f)),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // As on the phone's wave page: cover, track, controls, then "next" right above the sources.
-                    // "Настроить волну" takes the place of the cover and the "next" row (more room than it needs),
-                    // so the controls and the sources stay reachable
-                    // An open panel takes the whole room between the header and the sources, the controls come back
-                    // when it closes: squeezed in together with the grown controls, they did not fit (a split beside
-                    // a navigator, a phone); the panel at its full height is easier to use on the road too
-                    val overlay = panelOpen
-                    val panelSize: (Float) -> Modifier = { target ->
-                        if (overlay) Modifier.fillMaxSize() else Modifier.height(u(carStandingPanel(target, standingShort)))
-                    }
+                    // An open panel takes the whole room between the header and the sources; controls hide cleanly underneath
+                    val overlay = true
+                    val panelSize: (Float) -> Modifier = { Modifier.fillMaxSize() }
                     Crossfade(
                         targetState = when {
                             tuneOpen -> 1
@@ -810,25 +808,17 @@ fun CarScreen(
                             playlistsOpen -> 6
                             else -> 0
                         },
-                        modifier = Modifier.widthIn(max = u(640f)).fillMaxWidth().then(if (overlay) Modifier.weight(1f) else Modifier),
+                        modifier = Modifier.widthIn(max = u(640f)).fillMaxWidth().weight(1f),
                         label = "car_tune"
                     ) { open ->
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                             when (open) {
-                                // Scrolls inside when the screen lacks height: the controls under it keep their size
-                                1 -> tunePanel(Modifier.fillMaxWidth().then(if (overlay) Modifier.fillMaxHeight() else Modifier.heightIn(max = u(carStandingPanel(470f, standingShort)))), true)
+                                1 -> tunePanel(Modifier.fillMaxWidth().fillMaxHeight(), true)
                                 2 -> queuePanel(Modifier.fillMaxWidth().then(panelSize(400f)))
-                                // Taller than the queue: two big rows and the folders under them
                                 3 -> downloadsPanel(Modifier.fillMaxWidth().then(panelSize(470f)))
                                 5 -> radio?.let { CarStationsPanel(u, it, Modifier.fillMaxWidth().then(panelSize(470f)), onClose = { stationsOpen = false }) }
                                 6 -> if (playlists != null && currentTrack != null) {
                                     CarPlaylistsPanel(u, playlists, currentTrack, Modifier.fillMaxWidth().then(panelSize(470f)), onClose = { playlistsOpen = false })
-                                }
-                                else -> {
-                                    // The grown controls take their height from the cover; removing row 2 freed height for a richer cover
-                                    val grownBy = carStandingGaugeExtra(usableWidth.value / u.factor, controlsGrow)
-                                    val cover = carStandingCover(if (isRadio || withQueue) 460f else 370f, standingShort + grownBy)
-                                    if (cover > 0f) CarCover(u, currentTrack, Modifier.size(u(cover)))
                                 }
                             }
                         }
@@ -840,10 +830,7 @@ fun CarScreen(
                         onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
                         onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
                         sources = sources, active = active, onSeek = onSeek,
-                        // At most 560 wide and centred: on a wide standing screen (the Geely's 960) the controls
-                        // stay together instead of spreading to the edges
-                        modifier = Modifier.widthIn(max = u(560f * controlsGrow)).fillMaxWidth().then(if (overlay) Modifier else Modifier.weight(1f)),
-                        // The panel over the room: only the sources under it
+                        modifier = Modifier.widthIn(max = u(560f * controlsGrow)).fillMaxWidth(),
                         showUpper = !overlay,
                         compactDock = true,
                         onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
@@ -853,13 +840,86 @@ fun CarScreen(
                         onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
                         beforeDock = when {
                             isRadio && radio != null && !stationsOpen -> { { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StationsPill(u, radio.favourites.size, onClick = openStations) } } }
-                            isRadio || tuneOpen || downloadsOpen || playlistsOpen -> null
-                            // A narrow split or very compact standing screen hides the four thumbnails so controls keep their room;
-                            // standard portrait phones still show NextRow when the user chose it.
-                            withQueue || usableWidth < 340.dp || standingShort > 120f -> { { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QueuePill(u, queueCount, onClick = openQueue) } } }
-                            else -> { { NextRow(u, nextCaption, upcoming, upcomingLoading, maxCard = u(124f), gap = u(16f), onClick = onUpcomingClick, onCaptionClick = openQueue) } }
+                            else -> null
                         }
                     )
+                }
+            } else {
+                // Measure DriverPanel first at natural unshrunk height (prevents GaugeFirst scaleX/Y layer clipping on buttons
+                // and preserves two-row reaction fallback on narrow scaled splits), then give remaining room up to 38% to CarCover.
+                val grownBy = carStandingGaugeExtra(usableWidth.value / u.factor, controlsGrow)
+                val showsNextRow = !isRadio && !withQueue && usableWidth >= 340.dp && standingShort <= 120f
+                val coverTarget = if (showsNextRow) 400f else 520f
+                val rawCoverUnits = carStandingCover(coverTarget, standingShort + grownBy)
+                val capCoverDp = minOf(
+                    rawCoverUnits * u.factor,
+                    usableHeight.value * 0.38f,
+                    (usableWidth.value - 44f).coerceAtLeast(0f)
+                ).coerceAtLeast(0f).dp
+                val minCoverDp = u(STANDING_MIN_COVER)
+                val spacerDp = u(14f)
+                val driverMaxW = u(560f * controlsGrow)
+                val beforeDockSlot: (@Composable () -> Unit)? = when {
+                    isRadio && radio != null -> { { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StationsPill(u, radio.favourites.size, onClick = openStations) } } }
+                    isRadio -> null
+                    withQueue || usableWidth < 340.dp || standingShort > 120f -> { { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QueuePill(u, queueCount, onClick = openQueue) } } }
+                    else -> { { NextRow(u, nextCaption, upcoming, upcomingLoading, maxCard = u(124f), gap = u(16f), onClick = onUpcomingClick, onCaptionClick = openQueue) } }
+                }
+                SubcomposeLayout(
+                    Modifier.fillMaxSize().padding(horizontal = u(28f)).padding(bottom = u(24f))
+                ) { constraints ->
+                    val maxW = constraints.maxWidth
+                    val maxH = constraints.maxHeight
+                    val driverW = minOf(maxW, driverMaxW.roundToPx())
+                    val driverMeasureConstraints = Constraints(minWidth = driverW, maxWidth = driverW, minHeight = 0, maxHeight = Constraints.Infinity)
+                    val driverPlaceables = subcompose("driver") {
+                        DriverPanel(
+                            u = u, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
+                            ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
+                            onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
+                            onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
+                            sources = sources, active = active, onSeek = onSeek,
+                            modifier = Modifier.fillMaxWidth(),
+                            showUpper = true,
+                            stretchUpper = false,
+                            compactDock = true,
+                            onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
+                            repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
+                            shuffled = shuffled, onToggleShuffle = onToggleShuffle,
+                            showRepeatAndShuffle = showRepeatAndShuffle,
+                            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
+                            beforeDock = beforeDockSlot
+                        )
+                    }.map { it.measure(driverMeasureConstraints) }
+                    val driverH = driverPlaceables.sumOf { it.height }
+                    val spacerPx = spacerDp.roundToPx()
+                    val availForCoverPx = (maxH - driverH - spacerPx).coerceAtLeast(0)
+                    val capCoverPx = capCoverDp.roundToPx()
+                    val minCoverPx = minCoverDp.roundToPx()
+                    val finalCoverPx = minOf(capCoverPx, availForCoverPx).let { if (it < minCoverPx) 0 else it }
+                    val coverPlaceables = if (finalCoverPx > 0) {
+                        val coverConstraints = Constraints.fixed(finalCoverPx, finalCoverPx)
+                        subcompose("cover") {
+                            CarCover(u, currentTrack, Modifier.fillMaxSize())
+                        }.map { it.measure(coverConstraints) }
+                    } else {
+                        emptyList()
+                    }
+                    layout(maxW, maxH) {
+                        val driverX = (maxW - driverW) / 2
+                        val driverY = (maxH - driverH).coerceAtLeast(0)
+                        if (finalCoverPx > 0) {
+                            val topZoneH = (driverY - spacerPx).coerceAtLeast(finalCoverPx)
+                            val coverX = (maxW - finalCoverPx) / 2
+                            val coverY = (topZoneH - finalCoverPx) / 2
+                            coverPlaceables.forEach { it.placeRelative(coverX, coverY) }
+                        }
+                        var y = driverY
+                        driverPlaceables.forEach {
+                            it.placeRelative(driverX, y)
+                            y += it.height
+                        }
+                    }
                 }
             }
         }
@@ -999,9 +1059,8 @@ internal fun carStandingScaleOf(usableWidth: Dp, usableHeight: Dp, interfaceScal
     val comfort = STANDING_COMFORT / interfaceScale.coerceAtLeast(0.1f)
     val whole = minOf(usableWidth / 600.dp, usableHeight / STANDING_DESIGN_HEIGHT.dp)
     if (whole >= comfort) return whole
-    // The cover gives up all its height: everything else as big as the window lets it (a split of 40 % on a 10″
-    // unit: 0.85 instead of 0.68 — the buttons 25 % bigger)
-    val squeezed = minOf(usableWidth / 600.dp, usableHeight / STANDING_SQUEEZED_HEIGHT.dp)
+    // The cover gives up all its height: everything else as big as the window lets it, capped at comfort
+    val squeezed = minOf(comfort, minOf(usableWidth / 600.dp, usableHeight / STANDING_SQUEEZED_HEIGHT.dp))
     return maxOf(whole, squeezed)
 }
 
@@ -1030,11 +1089,11 @@ fun carDockClearance(usableWidth: Dp, usableHeight: Dp, isLandscape: Boolean, in
     return ((if (lying) 136f else 124f) * s).dp
 }
 
-/** The standing design's height, in its units: a screen shorter than this at the smallest scale cannot hold it all. */
-private const val STANDING_DESIGN_HEIGHT = 1200f
+/** The standing design's height, in its units: matches Stage 0 layout_math.js so split windows keep a rich cover. */
+private const val STANDING_DESIGN_HEIGHT = 1040f
 
 /** Below this a cover is a smudge, not a picture: it is left out and the room goes to the controls. */
-private const val STANDING_MIN_COVER = 140f
+private const val STANDING_MIN_COVER = 110f
 
 /** A panel standing keeps at least this height: two of its rows and its caption. */
 private const val STANDING_MIN_PANEL = 260f
@@ -1066,11 +1125,13 @@ private fun CarHeader(
     pills: (@Composable () -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     onVoiceSearch: (() -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
     showCaption: Boolean = true,
     /** The controls' growth: the round buttons here grow with them, up to [HEADER_MAX_GROW]. */
     grow: Float = 1f,
     compact: Boolean = false,
-    showLinkBadge: Boolean = true
+    showLinkBadge: Boolean = true,
+    showClockDate: Boolean = true
 ) {
     val palette = HiFi.palette
     val u = u0
@@ -1118,6 +1179,17 @@ private fun CarHeader(
                 Icon(Icons.Rounded.Mic, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(big(26f)))
             }
         }
+        // In-car search right beside microphone (#9, #52)
+        if (onOpenSearch != null) {
+            Spacer(Modifier.width(gap))
+            HiFiWellButton(
+                onClick = onOpenSearch,
+                contentDescription = stringResource(R.string.search_title),
+                size = big(56f)
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(big(26f)))
+            }
+        }
         if (showCaption) {
             Spacer(Modifier.width(gap))
             Text(stringResource(R.string.car_label), color = palette.textSecondary, fontSize = u.sp(14f), fontWeight = FontWeight.ExtraBold, letterSpacing = 0.16.em)
@@ -1135,7 +1207,7 @@ private fun CarHeader(
         }
         if (showClock) {
             Spacer(Modifier.width(u(if (compact) 10f else 16f)))
-            CarClock(u, compact = compact)
+            CarClock(u, compact = compact, showDate = showClockDate)
         }
     }
 }
@@ -1166,7 +1238,7 @@ private fun CarHeaderIconPill(
 
 /** Large bold time over a small-caps date, right-aligned like a dashboard; refreshes once a minute. */
 @Composable
-private fun CarClock(u: Scale, compact: Boolean = false) {
+private fun CarClock(u: Scale, compact: Boolean = false, showDate: Boolean = true) {
     val clock = LocalCarClock.current
     var time by remember { mutableStateOf("") }
     var date by remember { mutableStateOf("") }
@@ -1184,7 +1256,9 @@ private fun CarClock(u: Scale, compact: Boolean = false) {
     Column(horizontalAlignment = Alignment.End) {
         val palette = HiFi.palette
         Text(time, color = palette.textPrimary, fontSize = u.sp(if (compact) 34f else 40f), lineHeight = u.sp(if (compact) 36f else 42f), fontWeight = FontWeight.Bold, letterSpacing = (-0.02).em, style = Tabular, maxLines = 1)
-        Text(date, color = palette.textTertiary, fontSize = u.sp(if (compact) 11f else 12f), fontWeight = FontWeight.ExtraBold, letterSpacing = if (compact) 0.10.em else 0.16.em, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (showDate) {
+            Text(date, color = palette.textTertiary, fontSize = u.sp(if (compact) 11f else 12f), fontWeight = FontWeight.ExtraBold, letterSpacing = if (compact) 0.10.em else 0.16.em, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -1228,7 +1302,8 @@ private fun DriverPanel(
     shuffled: Boolean = false,
     onToggleShuffle: () -> Unit = {},
     showRepeatAndShuffle: Boolean = false,
-    onShare: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    stretchUpper: Boolean = showDock
 ) {
     val palette = HiFi.palette
     Column(modifier) {
@@ -1310,7 +1385,11 @@ private fun DriverPanel(
                 Modifier.fillMaxWidth(), grow = controlsGrow, availableHeight = roomDp
             )
         }
-        if (showUpper) GaugeFirst(head, gauge, tail, if (showDock) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxSize())
+        if (showUpper) GaugeFirst(head, gauge, tail, when {
+            stretchUpper -> Modifier.weight(1f).fillMaxWidth()
+            showDock -> Modifier.fillMaxWidth()
+            else -> Modifier.fillMaxSize()
+        })
         if (!showDock) return@Column
         if (beforeDock != null) {
             beforeDock()
@@ -1427,9 +1506,10 @@ private fun GaugeCluster(
                 }
             }
         } else {
+            val tightGap = ((maxWidth - k(2 * sideSize + 2 * skipSize + ringSize)) / 4f).coerceIn(k(6f), k(14f))
             Row(
                 Modifier.fillMaxWidth().height(k(ringSize + 4f)),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = if (compactDock) Arrangement.spacedBy(tightGap, Alignment.CenterHorizontally) else Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 dislike()
@@ -1547,6 +1627,7 @@ private fun CarStrip(
     onExit: () -> Unit,
     onOpenSettings: (() -> Unit)?,
     onVoiceSearch: (() -> Unit)?,
+    onOpenSearch: (() -> Unit)? = null,
     steeringWheelOnLeft: Boolean,
     onCoverClick: () -> Unit,
     coverDescription: String,
@@ -1568,8 +1649,9 @@ private fun CarStrip(
         // Fitted by the width, the strip is lower than its window: in the middle, not stuck to the top
         verticalArrangement = Arrangement.spacedBy(u(20f), Alignment.CenterVertically)
     ) {
+        val buttonGap = if (onOpenSearch != null && onVoiceSearch != null && onOpenSettings != null) 8f else 12f
         val buttons: @Composable () -> Unit = {
-            Column(Modifier.width(u(56f)), verticalArrangement = Arrangement.spacedBy(u(12f), Alignment.CenterVertically)) {
+            Column(Modifier.width(u(56f)), verticalArrangement = Arrangement.spacedBy(u(buttonGap), Alignment.CenterVertically)) {
                 Box(
                     Modifier.size(u(56f)).hifiGlass(CircleShape).clickable(role = Role.Button, onClick = onExit),
                     contentAlignment = Alignment.Center
@@ -1584,6 +1666,11 @@ private fun CarStrip(
                 if (onVoiceSearch != null) {
                     HiFiWellButton(onClick = onVoiceSearch, contentDescription = stringResource(R.string.voice_search), size = u(56f)) {
                         Icon(Icons.Rounded.Mic, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(u(26f)))
+                    }
+                }
+                if (onOpenSearch != null) {
+                    HiFiWellButton(onClick = onOpenSearch, contentDescription = stringResource(R.string.search_title), size = u(56f)) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(u(26f)))
                     }
                 }
             }

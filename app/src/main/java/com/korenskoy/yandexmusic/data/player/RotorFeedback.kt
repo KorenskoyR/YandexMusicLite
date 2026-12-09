@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic.data.player
 
+import com.korenskoy.yandexmusic.data.dto.RotorSessionFeedbackEvent
+import com.korenskoy.yandexmusic.data.dto.RotorSessionFeedbackRequest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -22,7 +24,9 @@ internal data class RotorFeedback(
     val albumId: String? = null,
     /** The answer of the station the track came in; it goes with the request, not in the body. */
     val batchId: String? = null,
-    val playedSeconds: Double? = null
+    val playedSeconds: Double? = null,
+    /** Active Rotor Session ID when delivered via `rotor/session/{id}/feedback`. */
+    val sessionId: String? = null
 ) {
     fun body(): JsonObject = buildJsonObject {
         put("type", type)
@@ -32,6 +36,18 @@ internal data class RotorFeedback(
         trackId?.let { put("trackId", if (albumId.isNullOrEmpty()) it else "$it:$albumId") }
         playedSeconds?.let { put("totalPlayedSeconds", it) }
     }
+
+    /** Nested payload required by `POST rotor/session/{radioSessionId}/feedback`. */
+    fun toSessionRequest(): RotorSessionFeedbackRequest = RotorSessionFeedbackRequest(
+        event = RotorSessionFeedbackEvent(
+            type = type,
+            timestamp = timestamp(atMs),
+            trackId = trackId?.let { if (albumId.isNullOrEmpty()) it else "$it:$albumId" },
+            totalPlayedSeconds = playedSeconds
+        ),
+        batchId = batchId,
+        from = WaveQueue.feedbackFrom(station)
+    )
 
     companion object {
         const val RADIO_STARTED = "radioStarted"

@@ -11,6 +11,7 @@ import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Log
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -255,7 +256,7 @@ class SettingsViewModel @Inject constructor(
 
     fun setCrossfade(seconds: Int) = save { setCrossfadeSeconds(seconds) }
     fun setNormalizeVolume(enabled: Boolean) = save { setNormalizeVolume(enabled) }
-    fun openEqualizer() = equalizer.open()
+    fun openEqualizer(activity: Activity? = null) = equalizer.open(activity)
 
     /**
      * The app's own equalizer: each change goes straight to it, in the order made (a drag sends many; on a pool of

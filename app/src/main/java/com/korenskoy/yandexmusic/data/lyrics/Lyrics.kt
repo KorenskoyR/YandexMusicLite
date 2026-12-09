@@ -154,12 +154,22 @@ class Lyrics internal constructor(
     /** The words of [trackId]; a failed answer is not kept, so the next look asks again. */
     suspend fun of(trackId: String): LyricsAnswer = withContext(Dispatchers.IO) {
         val cleanId = trackId.substringBefore(':').trim()
-        val overrideRaw = runCatching { fetchOverrideLrc(cleanId) }.getOrNull()
-        if (!overrideRaw.isNullOrBlank()) {
-            val lines = LyricsRules.parseLrc(overrideRaw)
-            if (lines.isNotEmpty()) return@withContext LyricsAnswer.Synced(lines)
+        val hasOverride = hasOverrideCheck(cleanId)
+        val cacheKey = if (hasOverride) "$cleanId#override" else cleanId
+        synchronized(known) { known[cacheKey] }?.let { return@withContext it }
+
+        if (hasOverride) {
+            val overrideRaw = runCatching { fetchOverrideLrc(cleanId) }.getOrNull()
+            if (!overrideRaw.isNullOrBlank()) {
+                val lines = LyricsRules.parseLrc(overrideRaw)
+                if (lines.isNotEmpty()) {
+                    return@withContext LyricsAnswer.Synced(lines).also { synchronized(known) { known[cacheKey] = it } }
+                }
+            }
         }
-        synchronized(known) { known[cleanId] }?.let { return@withContext it }
+        if (hasOverride) {
+            synchronized(known) { known[cleanId] }?.let { return@withContext it }
+        }
 
         readDisk(cleanId)?.let { diskAnswer ->
             synchronized(known) { known[cleanId] = diskAnswer }

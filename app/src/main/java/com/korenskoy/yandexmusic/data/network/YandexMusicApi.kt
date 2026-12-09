@@ -246,4 +246,21 @@ interface YandexMusicApi {
         @Path("station", encoded = true) station: String,
         @retrofit2.http.Body settings: kotlinx.serialization.json.JsonObject
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
+
+    @retrofit2.http.POST("rotor/session/new")
+    suspend fun createRotorSession(
+        @retrofit2.http.Body body: com.korenskoy.yandexmusic.data.dto.RotorSessionNewRequest
+    ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.RotorSessionResponseDto>
+
+    @retrofit2.http.POST("rotor/session/{sessionId}/tracks")
+    suspend fun getRotorSessionTracks(
+        @Path("sessionId") sessionId: String,
+        @retrofit2.http.Body body: com.korenskoy.yandexmusic.data.dto.RotorSessionTracksRequest
+    ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.RotorSessionResponseDto>
+
+    @retrofit2.http.POST("rotor/session/{sessionId}/feedback")
+    suspend fun sendRotorSessionFeedback(
+        @Path("sessionId") sessionId: String,
+        @retrofit2.http.Body body: com.korenskoy.yandexmusic.data.dto.RotorSessionFeedbackRequest
+    ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 }

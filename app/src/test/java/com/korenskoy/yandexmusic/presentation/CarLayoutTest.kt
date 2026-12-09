@@ -21,7 +21,7 @@ class CarLayoutTest {
     fun standingTheHeightLeftByTheBarsDecides() {
         // The Geely: 960 × 1280 dp, 24 + 48 of system bars
         val s = carScaleOf(960.dp, 1208.dp, isLandscape = false)
-        assertEquals(1208f / 1200f, s, 0.0001f)
+        assertEquals(1208f / 1040f, s, 0.0001f)
     }
 
     @Test
