@@ -98,8 +98,9 @@ class ReadThroughCacheAndNetworkResilienceTest {
         assertEquals(120L, TimeSync.serverTimeOffsetSec)
         assertEquals(1_700_000_120L, TimeSync.currentTimestampSec(localNowMs))
 
-        val explicit = LosslessSigner.signFileInfo(numericTrackId = 42L, tsSeconds = 1_700_000_120L)
+        val explicit = LosslessSigner.signFileInfo(numericTrackId = 42L, tsSeconds = 1_700_000_120L, key = "test-timesync-key")
         assertEquals(1_700_000_120L, explicit.ts)
+        assertTrue(explicit.sign.length == 43)
     }
 
     @Test

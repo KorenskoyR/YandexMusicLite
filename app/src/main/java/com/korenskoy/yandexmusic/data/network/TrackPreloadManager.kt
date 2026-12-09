@@ -303,6 +303,7 @@ class TrackPreloadManager(
         }
 
         for (strategy in orderedStrategies) {
+            if (strategy.key.isBlank()) continue
             try {
                 val sign = LosslessSigner.signFileInfo(
                     numericTrackId = numericId,
@@ -385,6 +386,7 @@ class TrackPreloadManager(
         }
 
         for (strategy in orderedHq) {
+            if (strategy.key.isBlank()) continue
             try {
                 val sign = LosslessSigner.signFileInfo(
                     numericTrackId = numericId,

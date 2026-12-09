@@ -1,39 +1,27 @@
 package com.korenskoy.yandexmusic.data.network
 
+import com.korenskoy.yandexmusic.BuildConfig
 import okio.ByteString.Companion.toByteString
 import java.nio.charset.StandardCharsets
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Generates cryptographic signatures for private Yandex Music endpoints,
- * notably `/get-file-info` for Lossless (FLAC) streams.
- *
- * Supports multiple official client profiles:
- * - Android client (primary, matching OAuth client_id)
- * - Desktop Windows client (fallback)
- * - Web Next client (unencrypted raw stream fallback)
+ * Generates HMAC-SHA256 request signatures for file-info and lyrics endpoints.
+ * Signing keys are injected at build time from `local.properties` or CI secrets
+ * (`BuildConfig`) and are never stored in the repository.
  */
 object LosslessSigner {
 
-    // Android client signing key (from official Yandex Music Android client)
-    val ANDROID_SIGN_KEY: String = String(
-        charArrayOf('p', '9', '3', 'j', 'h', 'g', 'h', '6', '8', '9', 'S', 'B', 'R', 'e', 'K', '6', 'g', 'h', 't', 'w', '6', '2')
-    )
+    val ANDROID_SIGN_KEY: String get() = BuildConfig.YANDEX_ANDROID_SIGN_KEY
     const val ANDROID_CLIENT = "YandexMusicAndroid/24023621"
     const val ANDROID_USER_AGENT = "YandexMusic/2024.01.0 (Android)"
 
-    // Desktop client HMAC sign key
-    val DESKTOP_SIGN_KEY: String = String(
-        charArrayOf('k', 'z', 'q', 'U', '4', 'X', 'h', 'f', 'C', 'a', 'Y', '6', 'B', '6', 'J', 'T', 'H', 'O', 'D', 'e', 'q', '5')
-    )
+    val DESKTOP_SIGN_KEY: String get() = BuildConfig.YANDEX_DESKTOP_SIGN_KEY
     const val DESKTOP_CLIENT = "YandexMusicDesktopAppWindows/5.95.0"
     const val DESKTOP_USER_AGENT = "Yandex-Music-API"
 
-    // Web Next client key
-    val WEB_SIGN_KEY: String = String(
-        charArrayOf('7', 't', 'v', 'S', 'm', 'F', 'b', 'y', 'f', '5', 'h', 'J', 'n', 'I', 'H', 'h', 'C', 'i', 'm', 'D', 'D', 'D')
-    )
+    val WEB_SIGN_KEY: String get() = BuildConfig.YANDEX_WEB_SIGN_KEY
     const val WEB_CLIENT = "YandexMusicWebNext/1.0.0"
     const val WEB_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -155,6 +143,7 @@ object LosslessSigner {
         tsSeconds: Long = TimeSync.currentTimestampSec(),
         key: String = ANDROID_SIGN_KEY
     ): FileInfoSign {
+        if (key.isBlank()) return FileInfoSign(ts = tsSeconds, sign = "")
         val cleanCodecs = codecs.replace(",", "")
         val message = "$tsSeconds$numericTrackId$quality$cleanCodecs$transport"
 
@@ -181,6 +170,7 @@ object LosslessSigner {
         tsSeconds: Long = TimeSync.currentTimestampSec(),
         key: String = ANDROID_SIGN_KEY
     ): FileInfoSign {
+        if (key.isBlank()) return FileInfoSign(ts = tsSeconds, sign = "")
         val cleanId = trackId.substringBefore(':').trim()
         val message = "$cleanId$tsSeconds"
 
