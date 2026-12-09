@@ -1,0 +1,79 @@
+package com.korenskoy.yandexmusic.data.player
+
+import android.content.Context
+import android.media.AudioManager
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Coordinates synchronous audio-focus checks before playback starts and immediate session release on head-unit sleep
+ * without introducing Hilt dependency cycles between [PlaybackController], [PlayerRepositoryImpl], and [MusicService].
+ */
+@Singleton
+class AudioFocusBridge @Inject constructor(
+    @param:ApplicationContext private val context: Context
+) {
+    @Volatile
+    private var requestBeforePlayHook: (() -> Boolean)? = null
+
+    @Volatile
+    private var releaseNowHook: (() -> Unit)? = null
+
+    @Volatile
+    private var audioTrackReadyHook: (() -> Unit)? = null
+
+    fun attach(
+        requestBeforePlay: () -> Boolean,
+        releaseNow: () -> Unit,
+        onAudioTrackReady: () -> Unit
+    ) {
+        requestBeforePlayHook = requestBeforePlay
+        releaseNowHook = releaseNow
+        audioTrackReadyHook = onAudioTrackReady
+    }
+
+    fun detach() {
+        requestBeforePlayHook = null
+        releaseNowHook = null
+        audioTrackReadyHook = null
+    }
+
+    /** True when the device is actively in a phone call, ringtone, or VoIP call. */
+    fun isCallActive(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return isCallAudioMode(am.mode)
+    }
+
+    /** True if another media player currently produces sound. */
+    fun isExternalMusicActive(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return am.isMusicActive
+    }
+
+    /** Requests focus synchronously from the running service before audio starts, or blocks if a call is active. */
+    fun ensureFocusBeforePlay(): Boolean {
+        if (isCallActive()) return false
+        val hook = requestBeforePlayHook ?: return true
+        return hook.invoke()
+    }
+
+    /** Immediately drops standby, closes equalizer session and abandons system audio focus. */
+    fun releaseFocusAndSessionNow() {
+        releaseNowHook?.invoke()
+    }
+
+    fun onAudioTrackInitialized() {
+        audioTrackReadyHook?.invoke()
+    }
+
+    companion object {
+        fun isCallAudioMode(mode: Int): Boolean =
+            mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_RINGTONE ||
+                mode == AudioManager.MODE_IN_COMMUNICATION ||
+                mode == 4 || // AudioManager.MODE_CALL_SCREENING (API 33+)
+                mode == 5 || // AudioManager.MODE_CALL_REDIRECT (API 33+)
+                mode == 6 // AudioManager.MODE_COMMUNICATION_REDIRECT (API 33+)
+    }
+}

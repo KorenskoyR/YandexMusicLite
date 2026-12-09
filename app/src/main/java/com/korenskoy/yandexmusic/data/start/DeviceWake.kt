@@ -16,6 +16,10 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.app.UiModeManager
+import com.korenskoy.yandexmusic.data.player.AudioFocusBridge
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.StopCause
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
@@ -40,7 +44,8 @@ import javax.inject.Singleton
 class DeviceWake @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val playbackController: Provider<PlaybackController>,
-    private val settings: SettingsRepository
+    private val settings: SettingsRepository,
+    private val audioFocusBridge: AudioFocusBridge
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
@@ -51,31 +56,37 @@ class DeviceWake @Inject constructor(
             when (val action = intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOffAt = SystemClock.elapsedRealtime()
-                    if (!batteryPresent(context)) {
+                    if (isHeadUnitEnvironment(context)) {
                         scope.launch {
                             if (settings.pauseOnHeadUnitSleep.first()) {
-                                val controller = playbackController.get()
-                                if (controller.isPlaying.value || controller.isStarting.value) {
-                                    controller.pause(StopCause.USER_DEVICE, "SCREEN_OFF")
-                                }
+                                pauseAndReleaseForSleep("SCREEN_OFF")
                             }
                         }
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     val slept = screenOffAt > 0 && SystemClock.elapsedRealtime() - screenOffAt >= WakeRules.LONG_SLEEP_MS
-                    if (slept && !batteryPresent(context)) DeviceStartReceiver.onStart(context, "SCREEN_ON")
+                    if (slept && isHeadUnitEnvironment(context)) DeviceStartReceiver.onStart(context, "SCREEN_ON")
                 }
                 else -> if (WakeRules.isSleep(action)) {
-                    val controller = playbackController.get()
-                    if (controller.isPlaying.value || controller.isStarting.value) {
-                        controller.pause(StopCause.USER_DEVICE, action)
+                    scope.launch {
+                        if (action == Intent.ACTION_SHUTDOWN || settings.pauseOnHeadUnitSleep.first()) {
+                            pauseAndReleaseForSleep(action.orEmpty())
+                        }
                     }
                 } else {
                     DeviceStartReceiver.onStart(context, action.orEmpty())
                 }
             }
         }
+    }
+
+    private fun pauseAndReleaseForSleep(detail: String) {
+        val controller = playbackController.get()
+        if (controller.isPlaying.value || controller.isStarting.value) {
+            controller.pause(StopCause.USER_DEVICE, detail)
+        }
+        audioFocusBridge.releaseFocusAndSessionNow()
     }
 
     fun start() {
@@ -97,9 +108,31 @@ class DeviceWake @Inject constructor(
         }.onFailure { Log.w(TAG, "No listening for the waking", it) }
     }
 
-    private fun batteryPresent(context: Context): Boolean = runCatching {
-        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
-    }.getOrNull() ?: true
+    private fun isHeadUnitEnvironment(context: Context): Boolean {
+        val battery = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val present = battery?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ?: true
+        val voltage = battery?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        val tech = battery?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)
+        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+            ?: BatteryManager.BATTERY_STATUS_UNKNOWN
+        val isAutomotive = runCatching {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
+        }.getOrDefault(false)
+        val isCarMode = runCatching {
+            val uiMode = context.getSystemService(UiModeManager::class.java)
+            uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+        }.getOrDefault(false)
+        return WakeRules.isLikelyHeadUnit(
+            batteryPresent = present,
+            voltageMv = voltage,
+            batteryTechnology = tech,
+            batteryStatus = status,
+            isAutomotive = isAutomotive,
+            isCarUiMode = isCarMode
+        )
+    }
 
     companion object {
         private const val TAG = "DeviceWake"
@@ -116,12 +149,15 @@ object WakeRules {
         "android.intent.action.ACTION_BOOT_IPO"
     )
 
-    /** The ignition turned on: FYT (Teyes, Joying and others), GLSX, Microntek (two spellings). */
+    /** The ignition turned on: FYT (Teyes, Joying and others), GLSX, Microntek, XYAuto, Topway, QF. */
     val VENDOR_WAKES = setOf(
         "com.fyt.boot.ACCON",
         "com.glsx.boot.ACCON",
         "com.cayboy.action.ACC_ON",
-        "com.carboy.action.ACC_ON"
+        "com.carboy.action.ACC_ON",
+        "com.xyauto.broadcast.ACC_ON",
+        "com.ts.MainUI.ACC_ON",
+        "com.qf.action.ACC_ON"
     )
 
     /** Ignition off / head-unit sleep or shutdown: pause playback immediately (Issue #46 Voyah/FYT/GLSX). */
@@ -130,6 +166,9 @@ object WakeRules {
         "com.glsx.boot.ACCOFF",
         "com.cayboy.action.ACC_OFF",
         "com.carboy.action.ACC_OFF",
+        "com.xyauto.broadcast.ACC_OFF",
+        "com.ts.MainUI.ACC_OFF",
+        "com.qf.action.ACC_OFF",
         Intent.ACTION_SHUTDOWN
     )
 
@@ -145,6 +184,24 @@ object WakeRules {
 
     /** Whether a start at [now] opens the app, the last having opened it at [lastAt]. */
     fun opens(now: Long, lastAt: Long): Boolean = lastAt == 0L || now - lastAt >= ONCE_PER_MS
+
+    /**
+     * Head units often have no battery or report a dummy Battery HAL (0 mV, empty technology, UNKNOWN status).
+     * Phones/tablets with real batteries must never be mistaken for head units on normal screen-off.
+     */
+    fun isLikelyHeadUnit(
+        batteryPresent: Boolean,
+        voltageMv: Int,
+        batteryTechnology: String?,
+        batteryStatus: Int,
+        isAutomotive: Boolean,
+        isCarUiMode: Boolean
+    ): Boolean {
+        if (!batteryPresent || isAutomotive || isCarUiMode) return true
+        return voltageMv <= 0 &&
+            batteryTechnology.isNullOrBlank() &&
+            batteryStatus == BatteryManager.BATTERY_STATUS_UNKNOWN
+    }
 }
 
 /**

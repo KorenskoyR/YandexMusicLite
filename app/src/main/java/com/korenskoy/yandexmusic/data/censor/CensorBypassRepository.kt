@@ -96,6 +96,7 @@ class CensorBypassRepository internal constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    private val etags = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val prefs by lazy { context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     @Volatile
@@ -137,20 +138,40 @@ class CensorBypassRepository internal constructor(
         _trackCount.value = newIndex.audioUrls.size
     }
 
+    private sealed interface FetchResult {
+        data class Body(val content: String) : FetchResult
+        data object NotModified : FetchResult
+        data object Failed : FetchResult
+    }
+
     suspend fun refreshNow(): Boolean = withContext(Dispatchers.IO) {
         val client = okHttpClient ?: return@withContext false
         syncMutex.withLock {
             val fetchedBodies = mutableListOf<String>()
             val parsedParts = mutableListOf<Index>()
+            var anyNotModified = false
             for (url in indexSources) {
-                val body = fetchWithMirrorFallback(client, url) ?: continue
-                val parsed = parseIndex(body, json)
-                if (parsed.audioUrls.isNotEmpty() || parsed.lyricsUrls.isNotEmpty()) {
-                    fetchedBodies += body
-                    parsedParts += parsed
+                when (val outcome = fetchWithMirrorFallback(client, url)) {
+                    is FetchResult.Body -> {
+                        val parsed = parseIndex(outcome.content, json)
+                        if (parsed.audioUrls.isNotEmpty() || parsed.lyricsUrls.isNotEmpty()) {
+                            fetchedBodies += outcome.content
+                            parsedParts += parsed
+                        }
+                    }
+                    FetchResult.NotModified -> anyNotModified = true
+                    FetchResult.Failed -> Unit
                 }
             }
-            if (parsedParts.isEmpty()) return@withLock false
+            if (parsedParts.isEmpty()) {
+                if (anyNotModified && index.audioUrls.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    prefs?.edit { putLong(KEY_LAST_UPDATED_MS, now) }
+                    _lastUpdatedAtMs.value = now
+                    return@withLock true
+                }
+                return@withLock false
+            }
             val merged = mergeIndices(parsedParts)
             if (merged.audioUrls.isEmpty()) return@withLock false
 
@@ -176,23 +197,33 @@ class CensorBypassRepository internal constructor(
         }
     }
 
-    private fun fetchWithMirrorFallback(client: OkHttpClient, primaryUrl: String): String? {
-        val candidates = listOfNotNull(primaryUrl, toJsDelivrMirror(primaryUrl)).distinct()
+    private fun fetchWithMirrorFallback(client: OkHttpClient, primaryUrl: String): FetchResult {
+        // Prefer cdn.jsdelivr.net first to avoid slow/hanging raw.githubusercontent.com timeouts.
+        val candidates = listOfNotNull(toJsDelivrMirror(primaryUrl), primaryUrl).distinct()
         for (url in candidates) {
-            fetchSingleUrl(client, url)?.let { return it }
+            when (val res = fetchSingleUrl(client, url)) {
+                is FetchResult.Body, FetchResult.NotModified -> return res
+                FetchResult.Failed -> Unit
+            }
         }
-        return null
+        return FetchResult.Failed
     }
 
-    private fun fetchSingleUrl(client: OkHttpClient, url: String): String? = try {
-        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (response.isSuccessful) response.body.string().takeIf { it.isNotBlank() } else null
+    private fun fetchSingleUrl(client: OkHttpClient, url: String): FetchResult = try {
+        val reqBuilder = Request.Builder().url(url)
+        etags[url]?.let { reqBuilder.header("If-None-Match", it) }
+        client.newCall(reqBuilder.build()).execute().use { response ->
+            if (response.code == 304) return@use FetchResult.NotModified
+            if (!response.isSuccessful) return@use FetchResult.Failed
+            response.header("ETag")?.takeIf { it.isNotBlank() }?.let { etags[url] = it }
+            val text = response.body.string().takeIf { it.isNotBlank() }
+            if (text != null) FetchResult.Body(text) else FetchResult.Failed
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: IOException) {
         Log.w(TAG, "Index fetch failed for $url", e)
-        null
+        FetchResult.Failed
     }
 
     fun audioUrlFor(trackId: String): String? {
@@ -220,6 +251,20 @@ class CensorBypassRepository internal constructor(
 
     fun nextFallbackUrl(track: TrackDetailsDto, triedUrls: Set<String>): String? =
         resolveUrls(track).firstOrNull { it !in triedUrls }
+
+    /** Playback variant ordering that prioritizes cdn.jsdelivr.net CDN mirrors before raw GitHub origins. */
+    fun nextPreferredFallbackUrl(track: TrackDetailsDto, triedUrls: Set<String>): String? {
+        val urls = resolveUrls(track)
+        if (urls.isEmpty()) return null
+        val prioritized = urls.sortedBy { url ->
+            when {
+                url.contains("cdn.jsdelivr.net") -> 0
+                url.contains("huggingface.co") -> 1
+                else -> 2
+            }
+        }
+        return prioritized.firstOrNull { it !in triedUrls }
+    }
 
     private fun matchByMetadata(track: TrackDetailsDto): String? {
         val rawTitle = track.title?.takeIf { it.isNotBlank() } ?: return null
@@ -260,7 +305,7 @@ class CensorBypassRepository internal constructor(
             return@withContext runCatching { cached.readText() }.getOrNull()
         }
         val client = okHttpClient ?: return@withContext null
-        val candidates = listOfNotNull(url, toJsDelivrMirror(url)).distinct()
+        val candidates = listOfNotNull(toJsDelivrMirror(url), url).distinct()
         for (candidate in candidates) {
             val lrc = runCatching {
                 client.newCall(Request.Builder().url(candidate).build()).execute().use { response ->
@@ -289,6 +334,12 @@ class CensorBypassRepository internal constructor(
         private const val ADDITIONAL_INDEX_URL = "https://raw.githubusercontent.com/seuyh/FckCensorDataAdditional/main/list_v2.json"
         private const val LIBERTY_INDEX_URL = "https://raw.githubusercontent.com/gagayhhad-tech/ym-liberty-db/main/list.json"
         internal val DEFAULT_INDEX_SOURCES = listOf(FK_INDEX_URL, ADDITIONAL_INDEX_URL, LIBERTY_INDEX_URL)
+
+        private val NON_ALNUM_SPACES = Regex("[^\\p{L}\\p{N}\\s]")
+        private val MULTI_SPACE = Regex("\\s+")
+        private val FEAT_PARENS = Regex("\\((feat\\.|ft\\.)[^)]*\\)", RegexOption.IGNORE_CASE)
+        private val FEAT_TAIL = Regex("(feat\\.|ft\\.).*$", RegexOption.IGNORE_CASE)
+        private val SPLIT_NON_ALNUM = Regex("[^\\p{L}\\p{N}]+")
 
         private const val INDEX_FILE_NAME = "original_tracks_index.json"
         private const val LYRICS_DIR_NAME = "original_lyrics"
@@ -350,25 +401,25 @@ class CensorBypassRepository internal constructor(
         internal fun normalizeArtist(raw: String): String =
             raw.lowercase(Locale.ROOT)
                 .replace('ё', 'е')
-                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-                .replace(Regex("\\s+"), " ")
+                .replace(NON_ALNUM_SPACES, " ")
+                .replace(MULTI_SPACE, " ")
                 .trim()
 
         internal fun normalizeTitle(raw: String): String {
             val noFeat = raw
-                .replace(Regex("\\((feat\\.|ft\\.)[^)]*\\)", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("(feat\\.|ft\\.).*$", RegexOption.IGNORE_CASE), " ")
+                .replace(FEAT_PARENS, " ")
+                .replace(FEAT_TAIL, " ")
             return noFeat.lowercase(Locale.ROOT)
                 .replace('ё', 'е')
-                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-                .replace(Regex("\\s+"), " ")
+                .replace(NON_ALNUM_SPACES, " ")
+                .replace(MULTI_SPACE, " ")
                 .trim()
         }
 
         internal fun versionMarkers(rawTitle: String): Set<String> {
             val tokens = rawTitle.lowercase(Locale.ROOT)
                 .replace('ё', 'е')
-                .split(Regex("[^\\p{L}\\p{N}]+"))
+                .split(SPLIT_NON_ALNUM)
                 .filter { it.isNotEmpty() }
             return tokens.filterTo(mutableSetOf()) { it in VERSION_MARKERS }
         }

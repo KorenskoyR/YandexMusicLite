@@ -90,10 +90,10 @@ class CarStripTest {
         // Half of a lying 1024×600 unit beside a navigator (Android 7.1 split screen): the whole design came out at
         // 0.5 with 32 dp buttons over each other; the cover gives up all its height instead: 600 / 800
         assertEquals(0.75f, carScaleOf(507.dp, 600.dp, isLandscape = false), 0.001f)
-        // A split of 40 % on a 10″ 1280×720: 0.85, not 0.6
-        assertEquals(512f / 600f, carScaleOf(512.dp, 720.dp, isLandscape = false), 0.001f)
+        // A split of 40 % on a 10″ 1280×720: capped at comfort 0.75 so the cover keeps height without squeezing dock
+        assertEquals(0.75f, carScaleOf(512.dp, 720.dp, isLandscape = false), 0.001f)
         // Where the whole design is big enough nothing changes: the Geely's standing 960×1280, a phone
-        assertEquals(1280f / 1200f, carScaleOf(960.dp, 1280.dp, isLandscape = false), 0.001f)
+        assertEquals(1280f / 1040f, carScaleOf(960.dp, 1280.dp, isLandscape = false), 0.001f)
         assertEquals(0.6f, carScaleOf(360.dp, 800.dp, isLandscape = false), 0.001f)
     }
 

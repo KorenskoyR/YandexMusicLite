@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.di
 
+import com.korenskoy.yandexmusic.data.network.TimeSync
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import android.content.Context
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -25,6 +26,10 @@ import javax.inject.Singleton
 /** The client for GitHub: everything that isn't Yandex must not see the Yandex token. */
 @Qualifier
 annotation class UpdateClient
+
+/** Shared pooled OkHttp client for Media3 audio streaming (no Auth header, no HTTP disk cache). */
+@Qualifier
+annotation class StreamClient
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -55,6 +60,14 @@ object NetworkModule {
         val cache = Cache(File(context.cacheDir, "http_cache"), cacheSize)
 
         return OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val response = chain.proceed(request)
+                if (AuthInterceptor.isYandexHost(request.url.host)) {
+                    TimeSync.updateFromHttpDate(response.header("Date"))
+                }
+                response
+            }
             .addInterceptor(authInterceptor)
             .addInterceptor(loggingInterceptor)
             .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
@@ -71,6 +84,20 @@ object NetworkModule {
     fun provideUpdateClient(client: OkHttpClient): OkHttpClient =
         client.newBuilder()
             .apply { interceptors().removeAll { it is AuthInterceptor } }
+            .build()
+
+    /** Shared audio streaming client with pooled HTTP/2 sockets, longer read timeout and no HTTP cache. */
+    @Provides
+    @Singleton
+    @StreamClient
+    fun provideStreamClient(client: OkHttpClient): OkHttpClient =
+        client.newBuilder()
+            .apply {
+                interceptors().removeAll { it is AuthInterceptor || it is HttpLoggingInterceptor }
+            }
+            .cache(null)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .build()
 
     @Provides

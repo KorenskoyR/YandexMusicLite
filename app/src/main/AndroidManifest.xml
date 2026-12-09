@@ -234,9 +234,9 @@
             </intent-filter>
         </receiver>
 
-        <!-- Headset/Bluetooth Play after the process died: resumes the saved session -->
+        <!-- Headset/Bluetooth Play after the process died: resumes the saved session; supports steering-wheel PAUSE/STOP/NEXT/PREV when running -->
         <receiver
-            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:name=".data.player.AppMediaButtonReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
