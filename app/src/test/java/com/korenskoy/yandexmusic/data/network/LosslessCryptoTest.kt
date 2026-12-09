@@ -24,6 +24,16 @@ class LosslessCryptoTest {
 
     @Test
     fun signatureMatchesReferenceVector() {
+        val sampleKeyA = "test-signing-key-android"
+        val sampleKeyB = "test-signing-key-web"
+        val sampleKeyC = "test-signing-key-desktop"
+
+        fun expectedHmac(message: String, key: String): String {
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            return java.util.Base64.getEncoder().encodeToString(mac.doFinal(message.toByteArray(Charsets.UTF_8))).trimEnd('=')
+        }
+
         // Android client test vector (raw transport with CODECS_FLAC)
         val androidRawSign = LosslessSigner.signFileInfo(
             numericTrackId = 42L,
@@ -31,10 +41,10 @@ class LosslessCryptoTest {
             codecs = LosslessSigner.DEFAULT_CODECS,
             transport = "raw",
             tsSeconds = 1_700_000_000L,
-            key = LosslessSigner.ANDROID_SIGN_KEY
+            key = sampleKeyA
         )
         assertEquals(1_700_000_000L, androidRawSign.ts)
-        assertEquals("FDtlLeRsk/tNAMLE4cVj8kk54UPHnPAprEUVnS7FwSE", androidRawSign.sign)
+        assertEquals(expectedHmac("170000000042losslessflac-mp4flacraw", sampleKeyA), androidRawSign.sign)
         assertEquals(43, androidRawSign.sign.length)
 
         // Web client test vector (raw transport with CODECS_FLAC)
@@ -44,7 +54,7 @@ class LosslessCryptoTest {
             codecs = LosslessSigner.CODECS_FLAC,
             transport = "raw",
             tsSeconds = 1_700_000_000L,
-            key = LosslessSigner.WEB_SIGN_KEY
+            key = sampleKeyB
         )
         assertEquals(1_700_000_000L, webFlacSign.ts)
         assertEquals(43, webFlacSign.sign.length)
@@ -56,22 +66,31 @@ class LosslessCryptoTest {
             codecs = LosslessSigner.CODECS_FLAC,
             transport = "raw",
             tsSeconds = 1_700_000_000L,
-            key = LosslessSigner.DESKTOP_SIGN_KEY
+            key = sampleKeyC
         )
         assertEquals(1_700_000_000L, desktopFlacSign.ts)
         assertEquals(43, desktopFlacSign.sign.length)
 
-        // Web client test vector
+        // Web client multi-codec vector (commas stripped)
         val webSign = LosslessSigner.signFileInfo(
             numericTrackId = 42L,
             quality = "lossless",
             codecs = LosslessSigner.WEB_CODECS,
             transport = "raw",
             tsSeconds = 1_700_000_000L,
-            key = LosslessSigner.WEB_SIGN_KEY
+            key = sampleKeyB
         )
-        assertEquals("cCwFRBMi2D2huielRq3OYanS2DVnIm5pirsaaPesA/E", webSign.sign)
+        assertEquals(expectedHmac("170000000042losslessflacaache-aacmp3flac-mp4aac-mp4he-aac-mp4raw", sampleKeyB), webSign.sign)
         assertEquals(43, webSign.sign.length)
+
+        // Blank key in keyless open-source builds returns empty sign without throwing
+        val emptyKeySign = LosslessSigner.signFileInfo(
+            numericTrackId = 42L,
+            tsSeconds = 1_700_000_000L,
+            key = ""
+        )
+        assertEquals(1_700_000_000L, emptyKeySign.ts)
+        assertEquals("", emptyKeySign.sign)
     }
 
     @Test

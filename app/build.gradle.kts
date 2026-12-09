@@ -31,6 +31,12 @@ val yandexSalt = if (rawSalt.isNullOrBlank()) {
 // It is never kept in the repository: local.properties or the CI secret. Without it the app explains how to enable WebView.
 val deviceSecret = (localProperties.getProperty("YANDEX_DEVICE_SECRET") ?: System.getenv("YANDEX_DEVICE_SECRET")).orEmpty()
     .trim().removeSurrounding("\"")
+val androidSignKey = (localProperties.getProperty("YANDEX_ANDROID_SIGN_KEY") ?: System.getenv("YANDEX_ANDROID_SIGN_KEY")).orEmpty()
+    .trim().removeSurrounding("\"")
+val desktopSignKey = (localProperties.getProperty("YANDEX_DESKTOP_SIGN_KEY") ?: System.getenv("YANDEX_DESKTOP_SIGN_KEY")).orEmpty()
+    .trim().removeSurrounding("\"")
+val webSignKey = (localProperties.getProperty("YANDEX_WEB_SIGN_KEY") ?: System.getenv("YANDEX_WEB_SIGN_KEY")).orEmpty()
+    .trim().removeSurrounding("\"")
 
 composeCompiler {
     stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("app/compose-stability.conf"))
@@ -65,6 +71,9 @@ android {
 
         buildConfigField("String", "YANDEX_SALT", yandexSalt)
         buildConfigField("String", "YANDEX_DEVICE_SECRET", "\"$deviceSecret\"")
+        buildConfigField("String", "YANDEX_ANDROID_SIGN_KEY", "\"$androidSignKey\"")
+        buildConfigField("String", "YANDEX_DESKTOP_SIGN_KEY", "\"$desktopSignKey\"")
+        buildConfigField("String", "YANDEX_WEB_SIGN_KEY", "\"$webSignKey\"")
 
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
