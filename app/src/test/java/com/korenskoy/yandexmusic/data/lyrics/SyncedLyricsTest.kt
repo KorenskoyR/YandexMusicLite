@@ -22,11 +22,13 @@ class SyncedLyricsTest {
 
     @Test
     fun lyricsSignatureHasPaddingAndStripsAlbum() {
-        val sign1 = LosslessSigner.signLyrics("12345", tsSeconds = 1700000000L)
-        val sign2 = LosslessSigner.signLyrics("12345:6789", tsSeconds = 1700000000L)
+        val sampleKey = "test-lyrics-signing-key"
+        val sign1 = LosslessSigner.signLyrics("12345", tsSeconds = 1700000000L, key = sampleKey)
+        val sign2 = LosslessSigner.signLyrics("12345:6789", tsSeconds = 1700000000L, key = sampleKey)
         assertEquals(sign1.sign, sign2.sign)
         assertEquals(1700000000L, sign1.ts)
         assertTrue("Base64 string", sign1.sign.isNotBlank())
+        assertEquals("", LosslessSigner.signLyrics("12345", tsSeconds = 1700000000L, key = "").sign)
     }
 
     // --- LRC Parsing ---

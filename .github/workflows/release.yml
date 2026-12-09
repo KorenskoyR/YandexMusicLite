@@ -57,6 +57,9 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           YANDEX_SALT: "XGRlBW9FXlekgbPrRHuSiA"
           YANDEX_DEVICE_SECRET: ${{ secrets.YANDEX_DEVICE_SECRET }}
+          YANDEX_ANDROID_SIGN_KEY: ${{ secrets.YANDEX_ANDROID_SIGN_KEY }}
+          YANDEX_DESKTOP_SIGN_KEY: ${{ secrets.YANDEX_DESKTOP_SIGN_KEY }}
+          YANDEX_WEB_SIGN_KEY: ${{ secrets.YANDEX_WEB_SIGN_KEY }}
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Check APK contents
