@@ -27,6 +27,7 @@ canvas.html
 design-studio/
 scripts/
 backups/
+emulators/
 
 # Secrets, signing keys, local properties, and environment files
 local.properties
