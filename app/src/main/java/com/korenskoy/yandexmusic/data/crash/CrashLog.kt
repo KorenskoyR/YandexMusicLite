@@ -1,8 +1,11 @@
 package com.korenskoy.yandexmusic.data.crash
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Build
 import com.korenskoy.yandexmusic.BuildConfig
+import com.korenskoy.yandexmusic.data.player.AppPresence
+import com.korenskoy.yandexmusic.data.player.CallAndAssistantWatch
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -26,6 +29,14 @@ object CrashLog {
     @Volatile
     var recentPlayback: () -> String? = { null }
 
+    /** Receives non-fatal critical errors so they appear in PlaybackJournal even without a process crash. */
+    @Volatile
+    var nonFatalSink: ((tag: String, summary: String) -> Unit)? = null
+
+    /** Last known playback stop cause summary for crash diagnostics. */
+    @Volatile
+    var lastStopSummary: () -> String? = { null }
+
     /** Call first thing in Application.onCreate; keeps the system handler (the "app stopped" dialog). */
     fun install(context: Context) {
         val appContext = context.applicationContext
@@ -48,6 +59,9 @@ object CrashLog {
             runCatching { memoryLine(context) }.getOrNull()?.let { appendLine(it) }
             runCatching { webViewLine() }.getOrNull()?.let { appendLine(it) }
             runCatching { "Вывод звука: " + com.korenskoy.yandexmusic.data.player.AudioOutputs.current(context) }.getOrNull()?.let { appendLine(it) }
+            appendLine("Сервис: running=${AppPresence.playerServiceRunning}, fgsPromise=${AppPresence.foregroundPromiseActive}")
+            runCatching { audioModeLine(context) }.getOrNull()?.let { appendLine(it) }
+            runCatching { lastStopSummary() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { appendLine("Последняя пауза: $it") }
             appendLine()
             append(stack)
             runCatching { recentPlayback() }.getOrNull()?.takeIf { it.isNotBlank() }?.let {
@@ -93,6 +107,18 @@ object CrashLog {
 
     fun clear(context: Context) {
         File(context.filesDir, DIR).deleteRecursively()
+    }
+
+    /** Records a caught critical error into the playback journal (with OAuth token redaction). */
+    fun recordNonFatal(tag: String, error: Throwable) {
+        val summary = redact("${error.javaClass.simpleName}: ${error.message.orEmpty().take(160)}")
+        runCatching { nonFatalSink?.invoke(tag, summary) }
+    }
+
+    private fun audioModeLine(context: Context): String {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mode = am?.mode ?: AudioManager.MODE_NORMAL
+        return "Режим звука: ${CallAndAssistantWatch.audioModeName(mode)}"
     }
 
     internal fun truncateStackTrace(raw: String, maxLines: Int = 120): String {

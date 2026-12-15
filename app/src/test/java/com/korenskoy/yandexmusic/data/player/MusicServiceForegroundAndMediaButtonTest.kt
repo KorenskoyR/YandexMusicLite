@@ -1,0 +1,183 @@
+package com.korenskoy.yandexmusic.data.player
+
+import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.view.KeyEvent
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+
+/**
+ * Regression suite for Android 8.1+ RemoteServiceException (startForegroundService() did not then call startForeground())
+ * and hardware media button routing.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [Build.VERSION_CODES.O_MR1, 35], application = Application::class)
+class MusicServiceForegroundAndMediaButtonTest {
+
+    private val app: Application = ApplicationProvider.getApplicationContext()
+
+    @Before
+    fun setUp() {
+        AppPresence.playerServiceRunning = false
+        AppPresence.foregroundPromiseActive = false
+        shadowOf(app).clearStartedServices()
+    }
+
+    @After
+    fun tearDown() {
+        AppPresence.playerServiceRunning = false
+        AppPresence.foregroundPromiseActive = false
+        shadowOf(app).clearStartedServices()
+    }
+
+    @Test
+    fun appMediaButtonReceiverMarksExtraStartedForegroundOnColdPlay() {
+        val receiver = AppMediaButtonReceiver()
+        val intent = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+            Intent.EXTRA_KEY_EVENT,
+            KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
+        )
+
+        receiver.onReceive(app, intent)
+
+        val started = shadowOf(app).nextStartedService
+        assertNotNull("Cold PLAY button must start MusicService in foreground", started)
+        assertEquals(MusicService::class.java.name, started.component?.className)
+        assertTrue(
+            "MusicService must receive EXTRA_STARTED_FOREGROUND so it calls startForeground synchronously",
+            started.getBooleanExtra(MusicService.EXTRA_STARTED_FOREGROUND, false)
+        )
+    }
+
+    @Test
+    fun appMediaButtonReceiverDoesNotWakeStoppedServiceOnActionUpOrPause() {
+        val receiver = AppMediaButtonReceiver()
+        receiver.onReceive(
+            app,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY)
+            )
+        )
+        receiver.onReceive(
+            app,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            )
+        )
+
+        assertNull("Stopped service must not be started by ACTION_UP or PAUSE", shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun appMediaButtonReceiverForwardsPauseAndNextWhenServiceIsRunning() {
+        AppPresence.playerServiceRunning = true
+        val receiver = AppMediaButtonReceiver()
+        receiver.onReceive(
+            app,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT)
+            )
+        )
+
+        val forwarded = shadowOf(app).nextStartedService
+        assertNotNull("Running service must receive NEXT key", forwarded)
+        assertFalse(forwarded.getBooleanExtra(MusicService.EXTRA_STARTED_FOREGROUND, false))
+    }
+
+    @Test
+    fun foregroundPromiseRulesPromoteSynchronouslyAndRespectIsStarting() {
+        assertTrue(
+            "Intent from startForegroundService must trigger immediate startForeground()",
+            ForegroundPromiseRules.shouldPromoteImmediately(
+                fromFgsExtra = true,
+                sdkInt = Build.VERSION_CODES.O_MR1,
+                isDownWakeKey = true,
+                isPlaybackOngoing = false,
+                promiseActive = false
+            )
+        )
+        assertTrue(
+            "Cold ACTION_DOWN wake key on API 26+ must promote synchronously even without extra",
+            ForegroundPromiseRules.shouldPromoteImmediately(
+                fromFgsExtra = false,
+                sdkInt = Build.VERSION_CODES.O,
+                isDownWakeKey = true,
+                isPlaybackOngoing = false,
+                promiseActive = false
+            )
+        )
+        assertFalse(
+            "Repeated promote is skipped when promise is already active and not triggered via new startForegroundService",
+            ForegroundPromiseRules.shouldPromoteImmediately(
+                fromFgsExtra = false,
+                sdkInt = Build.VERSION_CODES.O_MR1,
+                isDownWakeKey = false,
+                isPlaybackOngoing = false,
+                promiseActive = true
+            )
+        )
+        assertTrue(
+            "Promise watcher must keep waiting while track stream URL is still resolving (isStarting=true)",
+            ForegroundPromiseRules.shouldKeepWaiting(resumptionPending = false, isPlaying = false, isStarting = true)
+        )
+        assertFalse(
+            "Promise watcher must exit when nothing is pending, starting, or playing",
+            ForegroundPromiseRules.shouldKeepWaiting(resumptionPending = false, isPlaying = false, isStarting = false)
+        )
+        assertFalse(
+            "Player has not taken over yet while still starting",
+            ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing = true, isStarting = true)
+        )
+        assertTrue(
+            "Player took over once playback is ongoing and starting finished",
+            ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing = true, isStarting = false)
+        )
+    }
+
+    @Test
+    fun coldResumptionDoesNotImmediatelyCancelPromiseBeforeMedia3Runs() {
+        assertTrue(
+            "Cold start from startForegroundService must promote synchronously",
+            ForegroundPromiseRules.shouldPromoteImmediately(
+                fromFgsExtra = true,
+                sdkInt = Build.VERSION_CODES.O_MR1,
+                isDownWakeKey = true,
+                isPlaybackOngoing = false,
+                promiseActive = false
+            )
+        )
+        assertTrue(
+            "Once Media3 marks resumptionPending=true, watcher keeps service alive",
+            ForegroundPromiseRules.shouldKeepWaiting(resumptionPending = true, isPlaying = false, isStarting = false)
+        )
+
+        val serviceFile = File("src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
+        val source = serviceFile.readText()
+        val onStartBody = source.substringAfter("override fun onStartCommand(").substringBefore("override fun onTaskRemoved(")
+        val superIdx = onStartBody.indexOf("super.onStartCommand(intent, flags, startId)")
+        val promiseIdx = onStartBody.indexOf("keepTheForegroundPromise()")
+        assertTrue("super.onStartCommand must run before keepTheForegroundPromise so Media3 sets resumptionPending", superIdx in 0 until promiseIdx)
+        assertTrue(
+            "keepTheForegroundPromise must schedule watchThePromise via postDelayed instead of cancelling synchronously",
+            source.contains("promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)")
+        )
+    }
+}

@@ -64,6 +64,7 @@ fun PlaybackJournalDialog(
     val resources = LocalResources.current
     val locale = LocalConfiguration.current.locales[0]
     val time = remember(locale) { SimpleDateFormat("HH:mm", locale) }
+    val exportTime = remember(locale) { SimpleDateFormat("HH:mm:ss", locale) }
     val s = snapshot.summary
     val palette = HiFi.palette
     HiFiAlertDialog(
@@ -101,7 +102,7 @@ fun PlaybackJournalDialog(
                 }
             }
         },
-        confirm = { HiFiDialogAction(stringResource(R.string.journal_share), { onShare(journalText(resources, snapshot, time)) }) },
+        confirm = { HiFiDialogAction(stringResource(R.string.journal_share), { onShare(journalText(resources, snapshot, exportTime)) }) },
         dismiss = { HiFiDialogAction(stringResource(R.string.journal_clear), { onClear(); onDismiss() }, HiFiDialogActionKind.Quiet) }
     )
 }
@@ -147,7 +148,8 @@ private fun eventColor(event: PlaybackJournal.Event): Color {
         PlaybackJournal.Kind.STALL, PlaybackJournal.Kind.CROSSFADE_LATE, PlaybackJournal.Kind.LINK_WEAK, PlaybackJournal.Kind.LINK_NONE,
         PlaybackJournal.Kind.WAVE_REPEAT, PlaybackJournal.Kind.ERROR, PlaybackJournal.Kind.KILLED, PlaybackJournal.Kind.UNDERRUN,
         PlaybackJournal.Kind.SLOW_START, PlaybackJournal.Kind.WAVE_STUCK, PlaybackJournal.Kind.OUTPUT_STALL,
-        PlaybackJournal.Kind.POSITION_BACK, PlaybackJournal.Kind.RETURN_FAILED -> palette.warning
+        PlaybackJournal.Kind.POSITION_BACK, PlaybackJournal.Kind.RETURN_FAILED,
+        PlaybackJournal.Kind.SUPPRESSED, PlaybackJournal.Kind.NON_FATAL -> palette.warning
         PlaybackJournal.Kind.PAUSED -> if (event.cause?.byListener == true) palette.textPrimary.copy(alpha = 0.82f) else palette.warning
         PlaybackJournal.Kind.COPY, PlaybackJournal.Kind.STEADY, PlaybackJournal.Kind.LINK_BACK, PlaybackJournal.Kind.RESUMED,
         PlaybackJournal.Kind.LINK_RENEWED -> palette.success
@@ -232,6 +234,10 @@ internal fun eventText(r: Resources, e: PlaybackJournal.Event): String {
         PlaybackJournal.Kind.RETURN_TRY -> r.getString(R.string.journal_event_return_try)
         PlaybackJournal.Kind.RETURN_FAILED -> r.getString(R.string.journal_event_return_failed, minutes(e.valueMs))
         PlaybackJournal.Kind.AUTOSTART -> r.getString(R.string.journal_event_autostart, e.detail.orEmpty())
+        PlaybackJournal.Kind.FOCUS -> r.getString(R.string.journal_event_focus, e.detail.orEmpty())
+        PlaybackJournal.Kind.SERVICE -> r.getString(R.string.journal_event_service, e.detail.orEmpty())
+        PlaybackJournal.Kind.SUPPRESSED -> r.getString(R.string.journal_event_suppressed, title, e.detail.orEmpty()).removePrefix(" — ").trim()
+        PlaybackJournal.Kind.NON_FATAL -> r.getString(R.string.journal_event_non_fatal, e.detail.orEmpty())
     }
 }
 

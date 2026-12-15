@@ -7,6 +7,7 @@ import com.korenskoy.yandexmusic.data.dto.NonAutoRenewableDto
 import com.korenskoy.yandexmusic.data.dto.PlusInfoDto
 import com.korenskoy.yandexmusic.data.dto.SubscriptionDto
 import com.korenskoy.yandexmusic.domain.model.PLUS_OFFLINE_GRACE_MS
+import com.korenskoy.yandexmusic.domain.model.PLUS_PREEMPTIVE_REFRESH_MS
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -109,5 +110,18 @@ class PlusGateStrictTest {
         assertEquals("42", decoded.uid)
         assertEquals(null, decoded.plusExpiresAt)
         assertTrue(decoded.hasVerifiedActivePlus(1780000000000L + 10_000L))
+    }
+
+    @Test
+    fun preemptiveRefreshTriggersAt18HoursBefore24hGraceExpires() {
+        val unverified = UserAccount(uid = "10", token = "t", hasPlus = true, plusCheckedAt = 0L)
+        assertTrue(unverified.needsPreemptivePlusRefresh(baseNow))
+
+        val fresh = UserAccount(uid = "10", token = "t", hasPlus = true, plusCheckedAt = baseNow - PLUS_PREEMPTIVE_REFRESH_MS + 60_000L)
+        assertFalse(fresh.needsPreemptivePlusRefresh(baseNow))
+
+        val due = UserAccount(uid = "10", token = "t", hasPlus = true, plusCheckedAt = baseNow - PLUS_PREEMPTIVE_REFRESH_MS)
+        assertTrue(due.needsPreemptivePlusRefresh(baseNow))
+        assertTrue("At 18h offline grace is still valid while background refresh runs", due.hasVerifiedActivePlus(baseNow))
     }
 }

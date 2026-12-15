@@ -52,12 +52,14 @@ class LikedTracksDownloadWorker(
         val downloads = deps.downloadManager()
         val library = deps.libraryRepository()
         library.loadCached()
-        // No likes kept on the device yet (some devices, the first run): asked from the server, or "Скачать всю
-        // коллекцию" ended at once and nothing was downloaded
-        if (library.likedTracks.value.isEmpty()) runCatching { library.syncLikes() }
         val single = inputData.getString(KEY_TRACK_ID)
         val upgrade = inputData.getBoolean(KEY_UPGRADE, false)
         val newLikesOnly = inputData.getBoolean(KEY_NEW_LIKES, false)
+        // Always refresh likes when downloading the whole collection online so newly hearted tracks are included
+        if (shouldSyncLikesForWork(library.likedTracks.value.isEmpty(), single, upgrade, newLikesOnly, isOnline())) {
+            runCatching { library.syncLikes() }
+                .onFailure { com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("LikedDownloadWorker.sync", it) }
+        }
         val baseline = if (newLikesOnly) deps.autoDownloadBaseline().get() ?: return Result.success() else emptySet()
         val tracks = library.likedTracks.value
             .filter { single == null || it.idString == single }
@@ -73,6 +75,10 @@ class LikedTracksDownloadWorker(
                 val free = downloads.targetFreeBytes()
                 if (free != null && free < minFree) {
                     downloads.reportError(applicationContext.getString(R.string.download_error_no_space))
+                    com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal(
+                        "LikedDownloadWorker.space",
+                        IllegalStateException("Insufficient storage: free=$free min=$minFree")
+                    )
                     return Result.failure()
                 }
                 val title = track.title.orEmpty()
@@ -150,5 +156,13 @@ class LikedTracksDownloadWorker(
         private const val MIN_FREE_EXTERNAL_BYTES = 64L * 1024L * 1024L
         private const val MIN_FREE_INTERNAL_BYTES = 128L * 1024L * 1024L
         private const val NOTIFICATION_ID = 4201
+
+        internal fun shouldSyncLikesForWork(
+            cachedEmpty: Boolean,
+            singleTrackId: String?,
+            upgrade: Boolean,
+            newLikesOnly: Boolean,
+            online: Boolean
+        ): Boolean = cachedEmpty || (singleTrackId == null && !upgrade && !newLikesOnly && online)
     }
 }

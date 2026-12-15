@@ -307,11 +307,17 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val s = state.value
             val eq = s.appEqualizer
+            val audioMode = runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                com.korenskoy.yandexmusic.data.player.CallAndAssistantWatch.audioModeName(am?.mode ?: android.media.AudioManager.MODE_NORMAL)
+            }.getOrDefault("UNKNOWN")
+            val plusStatus = if (playbackController.plusBlocked.value) "не подтверждена / истекла" else "активна"
             val sound = listOf(
                 "Эквалайзер: " + if (eq.settings.enabled) "включён (" + (eq.preset?.name ?: "своя настройка") + ")" else "выключен",
                 "Кроссфейд: " + if (s.crossfadeSeconds == 0) "выкл" else "${s.crossfadeSeconds} с",
                 "Выравнивание громкости: " + if (s.normalizeVolume) "вкл" else "выкл",
                 "Качество: " + if (s.compatibleSound) "совместимое" else "максимальное",
+                "Режим аудио: $audioMode · Подписка Плюс: $plusStatus",
                 storage.diagnosticSummary()
             )
             val full = (text + "\n\n" + runCatching { PlaybackEnvironment.describe(context, sound) }.getOrDefault("")).trimEnd()

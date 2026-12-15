@@ -5,6 +5,9 @@ import kotlinx.serialization.Serializable
 /** Maximum offline window (24h) during which cached downloads stay playable after the last online Plus verification. */
 const val PLUS_OFFLINE_GRACE_MS = 24L * 60L * 60L * 1000L
 
+/** Preemptive background Plus refresh window (18h) so continuous head-unit sessions renew before 24h expiry. */
+const val PLUS_PREEMPTIVE_REFRESH_MS = 18L * 60L * 60L * 1000L
+
 @Serializable
 data class UserAccount(
     val uid: String,
@@ -41,6 +44,10 @@ data class UserAccount(
     /** Strict Plus check: active subscription, verified online within the last 24 hours, and not expired. */
     fun hasVerifiedActivePlus(nowMs: Long = System.currentTimeMillis()): Boolean =
         hasPlus && !isPlusGraceExpired(nowMs) && !isPlusSubscriptionExpired(nowMs)
+
+    /** True when the subscription status should be silently refreshed in background (>= 18h since last check). */
+    fun needsPreemptivePlusRefresh(nowMs: Long = System.currentTimeMillis()): Boolean =
+        plusCheckedAt <= 0L || (nowMs - plusCheckedAt) >= PLUS_PREEMPTIVE_REFRESH_MS
 
     /**
      * False until the server has told who this is: right after sign-in the account carries a provisional

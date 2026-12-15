@@ -1,5 +1,8 @@
 package com.korenskoy.yandexmusic.presentation.main
 
+import android.content.Context
+import android.widget.Toast
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,8 +87,38 @@ import javax.inject.Inject
  * Playback and the "Liked" library with its downloads and settings. Accounts, search, playlists, radio
  * and updates have their own ViewModels; data and the network live in the repositories.
  */
+internal sealed interface CollectionDownloadDecision {
+    data object BlockedNoPlus : CollectionDownloadDecision
+    data object AlreadyRunning : CollectionDownloadDecision
+    data object EmptyNoLikes : CollectionDownloadDecision
+    data object EmptyNoNetwork : CollectionDownloadDecision
+    data object AllAlreadyDownloaded : CollectionDownloadDecision
+    data class StartNow(val missingCount: Int) : CollectionDownloadDecision
+    data class QueuedWaitingNetwork(val missingCount: Int) : CollectionDownloadDecision
+}
+
+internal object CollectionDownloadRules {
+    fun shouldSyncLikesBeforeCheck(online: Boolean): Boolean = online
+
+    fun decide(
+        plusBlocked: Boolean,
+        isRunning: Boolean,
+        likedCount: Int,
+        missingCount: Int,
+        online: Boolean
+    ): CollectionDownloadDecision = when {
+        plusBlocked -> CollectionDownloadDecision.BlockedNoPlus
+        isRunning -> CollectionDownloadDecision.AlreadyRunning
+        likedCount <= 0 -> if (online) CollectionDownloadDecision.EmptyNoLikes else CollectionDownloadDecision.EmptyNoNetwork
+        missingCount <= 0 -> CollectionDownloadDecision.AllAlreadyDownloaded
+        online -> CollectionDownloadDecision.StartNow(missingCount)
+        else -> CollectionDownloadDecision.QueuedWaitingNetwork(missingCount)
+    }
+}
+
 @HiltViewModel
 class MainViewModel @Inject constructor(
+    @param:ApplicationContext private val context: Context,
     authRepository: AuthRepository,
     private val session: AccountSessionManager,
     private val playbackController: PlaybackController,
@@ -93,7 +126,7 @@ class MainViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val downloadManager: TrackDownloadManager,
     private val downloadScheduler: DownloadScheduler,
-    networkMonitor: NetworkMonitor,
+    private val networkMonitor: NetworkMonitor,
     private val reactions: TrackReactions,
     private val playRequests: PlayRequests,
     private val offline: OfflineDownloads,
@@ -449,14 +482,61 @@ class MainViewModel @Inject constructor(
     /** Offline downloads run in WorkManager: they continue after the app is closed. */
     fun downloadAllLikedTracks() {
         viewModelScope.launch {
-            // Everything already here: said so, instead of a job that ends at once with nothing seen
-            val liked = libraryRepository.likedTracks.value
-            val allHere = withContext(Dispatchers.IO) {
-                liked.isNotEmpty() && liked.all { downloadManager.isTrackDownloaded(it.idString) }
+            if (playbackController.isPlusBlocked()) {
+                showDownloadFeedback(context.getString(R.string.download_all_no_plus))
+                return@launch
             }
-            if (allHere) _trackMessages.tryEmit(UiMessage(R.string.download_all_nothing))
-            else downloadScheduler.downloadAllLiked()
+            val activelyRunning = downloadProgress.value != null || downloadScheduler.isDownloadAllActivelyRunning()
+            if (activelyRunning) {
+                val info = downloadProgress.value
+                val msg = if (info != null && info.total > 0) {
+                    context.getString(R.string.download_all_already_running_progress, info.current, info.total)
+                } else {
+                    context.getString(R.string.download_all_already_running)
+                }
+                showDownloadFeedback(msg)
+                return@launch
+            }
+            withContext(Dispatchers.IO) { libraryRepository.loadCached() }
+            if (CollectionDownloadRules.shouldSyncLikesBeforeCheck(networkMonitor.isCurrentlyConnected())) {
+                runCatching { libraryRepository.syncLikes() }
+            }
+            val liked = libraryRepository.likedTracks.value
+            val missingCount = withContext(Dispatchers.IO) {
+                liked.count { !downloadManager.isTrackDownloaded(it.idString) }
+            }
+            val online = networkMonitor.isCurrentlyConnected()
+            when (val decision = CollectionDownloadRules.decide(
+                plusBlocked = false,
+                isRunning = false,
+                likedCount = liked.size,
+                missingCount = missingCount,
+                online = online
+            )) {
+                CollectionDownloadDecision.BlockedNoPlus ->
+                    showDownloadFeedback(context.getString(R.string.download_all_no_plus))
+                CollectionDownloadDecision.AlreadyRunning ->
+                    showDownloadFeedback(context.getString(R.string.download_all_already_running))
+                CollectionDownloadDecision.EmptyNoLikes ->
+                    showDownloadFeedback(context.getString(R.string.download_all_empty))
+                CollectionDownloadDecision.EmptyNoNetwork ->
+                    showDownloadFeedback(context.getString(R.string.download_all_empty_offline))
+                CollectionDownloadDecision.AllAlreadyDownloaded ->
+                    showDownloadFeedback(context.getString(R.string.download_all_nothing))
+                is CollectionDownloadDecision.StartNow -> {
+                    downloadScheduler.downloadAllLiked(replaceIfNotRunning = true)
+                    showDownloadFeedback(context.getString(R.string.download_all_started, decision.missingCount))
+                }
+                is CollectionDownloadDecision.QueuedWaitingNetwork -> {
+                    downloadScheduler.downloadAllLiked(replaceIfNotRunning = true)
+                    showDownloadFeedback(context.getString(R.string.download_all_waiting_network, decision.missingCount))
+                }
+            }
         }
+    }
+
+    private fun showDownloadFeedback(text: String) {
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     }
 
     fun cancelDownloadAll() {
