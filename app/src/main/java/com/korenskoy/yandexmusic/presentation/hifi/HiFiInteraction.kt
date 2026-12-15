@@ -117,8 +117,8 @@ fun Modifier.appearOnce(appearance: Appearance, key: Any, index: Int): Modifier 
     }
 }
 
-private const val STAGGER_MS = 25L
-private const val MAX_STAGGERED = 14
+private const val STAGGER_MS = 18L
+private const val MAX_STAGGERED = 10
 
 /**
  * Drag-to-reorder for a lazy list: the dragged row follows the finger while its neighbours swap

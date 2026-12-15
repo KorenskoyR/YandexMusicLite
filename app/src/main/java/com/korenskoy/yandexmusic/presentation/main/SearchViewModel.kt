@@ -37,6 +37,15 @@ class SearchViewModel @Inject constructor(
     private val _results = MutableStateFlow<List<TrackDetailsDto>>(emptyList())
     val results: StateFlow<List<TrackDetailsDto>> = _results.asStateFlow()
 
+    private val _suggestions = MutableStateFlow<List<String>>(emptyList())
+    val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
+
+    private val _correctedQuery = MutableStateFlow<String?>(null)
+    val correctedQuery: StateFlow<String?> = _correctedQuery.asStateFlow()
+
+    private val _originalQuery = MutableStateFlow<String?>(null)
+    val originalQuery: StateFlow<String?> = _originalQuery.asStateFlow()
+
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
@@ -52,12 +61,23 @@ class SearchViewModel @Inject constructor(
     fun loadMoreTrends() = libraryRepository.loadMoreTrends()
 
     private var searchJob: Job? = null
+    private var suggestJob: Job? = null
 
     fun onQueryChange(query: String) {
         _query.value = query
         searchJob?.cancel()
+        suggestJob?.cancel()
         val trimmed = query.trim()
-        if (trimmed.length > 2) {
+        if (trimmed.length >= 2) {
+            suggestJob = viewModelScope.launch {
+                try {
+                    delay(150L)
+                    _suggestions.value = searchRepository.suggest(trimmed).suggestions
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
             searchJob = viewModelScope.launch {
                 try {
                     delay(300L) // typing pause
@@ -65,6 +85,8 @@ class SearchViewModel @Inject constructor(
                     val found = searchRepository.search(trimmed)
                     _found.value = found
                     _results.value = found.tracks
+                    _correctedQuery.value = found.correctedQuery
+                    _originalQuery.value = found.originalQuery
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -76,6 +98,9 @@ class SearchViewModel @Inject constructor(
         } else {
             _found.value = SearchRepository.SearchResults()
             _results.value = emptyList()
+            _suggestions.value = emptyList()
+            _correctedQuery.value = null
+            _originalQuery.value = null
             _isSearching.value = false
         }
     }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +87,15 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun loadLikedAlbums(userFolder: String): List<AlbumDto> =
         getValue(sanitizeUserFolder(userFolder), LIKED_ALBUMS)
             ?.let { runCatching { json.decodeFromString<List<AlbumDto>>(it) }.getOrNull() }
+            .orEmpty()
+
+    /** Liked artists in the user's collection. */
+    suspend fun saveLikedArtists(userFolder: String, artists: List<ArtistDto>) =
+        putValue(sanitizeUserFolder(userFolder), LIKED_ARTISTS, json.encodeToString(artists))
+
+    suspend fun loadLikedArtists(userFolder: String): List<ArtistDto> =
+        getValue(sanitizeUserFolder(userFolder), LIKED_ARTISTS)
+            ?.let { runCatching { json.decodeFromString<List<ArtistDto>>(it) }.getOrNull() }
             .orEmpty()
 
     /** Tracks of one playlist, stored with the revision they belong to; an older revision is replaced. */
@@ -292,6 +302,7 @@ class PlaylistCacheManager @Inject constructor(
         const val USER_PLAYLISTS = "user_playlists"
         const val SAVED_PLAYLISTS = "saved_playlists"
         const val LIKED_ALBUMS = "liked_albums"
+        const val LIKED_ARTISTS = "liked_artists"
         val LEGACY_PLAYLIST = Regex("""playlist_(.+)_(\d+)\.json""")
 
         fun playlistList(kind: String) = "playlist:$kind"

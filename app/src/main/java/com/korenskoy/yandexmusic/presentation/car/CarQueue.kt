@@ -145,7 +145,7 @@ internal fun CarQueuePanel(
             }
         }
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.weight(1f, fill = false).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(u(4f))
         ) {
             current?.let { track -> item(key = "now") { QueueRow(u, track, isCurrent = true, onClick = null) } }

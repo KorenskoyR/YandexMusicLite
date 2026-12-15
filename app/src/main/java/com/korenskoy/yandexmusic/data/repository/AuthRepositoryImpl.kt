@@ -222,7 +222,8 @@ class AuthRepositoryImpl @Inject constructor(
                 // The fresher word about Plus wins: an expired Plus clears, and a save that knows nothing
                 // about Plus (a new token) does not take back what the server said
                 hasPlus = if (account.plusCheckedAt >= currentAccounts[existingIndex].plusCheckedAt) account.hasPlus else currentAccounts[existingIndex].hasPlus,
-                plusCheckedAt = maxOf(account.plusCheckedAt, currentAccounts[existingIndex].plusCheckedAt)
+                plusCheckedAt = maxOf(account.plusCheckedAt, currentAccounts[existingIndex].plusCheckedAt),
+                plusExpiresAt = if (account.plusCheckedAt >= currentAccounts[existingIndex].plusCheckedAt) account.plusExpiresAt else currentAccounts[existingIndex].plusExpiresAt
             )
         } else {
             account.copy(lastActiveTimestamp = System.currentTimeMillis())

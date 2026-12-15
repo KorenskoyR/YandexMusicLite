@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.presentation.hifi.AppDialog
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import androidx.compose.ui.window.DialogProperties
 import com.korenskoy.yandexmusic.data.updater.UpdateCheckResult
 
@@ -88,12 +93,20 @@ fun UpdateDialog(
     val installFailed = installState is InstallState.Failed || installState == InstallState.NoAnswer
     val installing = installState == InstallState.Started || installState == InstallState.Confirming
     val offerFile = downloadProgress >= 2f && (!hasInstallPermission || installFailed || failedBefore || permissionSettingsFailed)
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
             contentAlignment = Alignment.Center
         ) {
         // The window never hides its buttons: the header stays on top, the buttons at the bottom, and what lies
@@ -103,6 +116,7 @@ fun UpdateDialog(
         val showSkipHint = maxHeight >= UpdateWindowRoomForHint
         // A narrow window (a third of a phone, a free window) keeps its room for the words, not for the margins
         val margin = if (maxWidth < UpdateNarrowWindow) 10.dp else 24.dp
+        AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
         Box(
             modifier = Modifier
                 .padding(margin)
@@ -118,6 +132,7 @@ fun UpdateDialog(
                     ),
                     RoundedCornerShape(28.dp)
                 )
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(if (maxWidth < UpdateNarrowWindow) 16.dp else 22.dp)
         ) {
             val palette = HiFi.palette
@@ -563,6 +578,7 @@ fun UpdateDialog(
                     }
                 }
             }
+        }
         }
         }
     }

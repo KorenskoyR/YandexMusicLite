@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -531,31 +532,52 @@ fun AppNavigation(
             )
         }
         composable("main") {
-            // Without Plus (the server said so) the app does not play: it shows how to get it
-            val plusMissing by mainViewModel.plusMissing.collectAsStateWithLifecycle()
-            if (plusMissing) {
-                val accountVm: AccountViewModel = hiltViewModel()
-                val account by accountVm.accountName.collectAsStateWithLifecycle()
-                val checking by mainViewModel.plusChecking.collectAsStateWithLifecycle()
-                NoPlusScreen(
-                    account = account,
-                    checking = checking,
-                    onCheck = mainViewModel::recheckPlus,
-                    onOtherAccount = { navController.navigate("auth") },
-                    onSignOut = accountVm::logoutCurrentAccount
-                )
-            } else {
-                MainScreen(
-                    viewModel = mainViewModel,
-                    openPlayerSignal = openPlayerSignal,
-                    voiceSignal = voiceSignal,
-                    launch = launch,
-                    waveSignal = waveSignal,
-                    tabSignal = tabSignal,
-                    onNavigateToAuth = {
-                        navController.navigate("auth")
+            val plusBlocked by mainViewModel.plusBlocked.collectAsStateWithLifecycle()
+            val checking by mainViewModel.plusChecking.collectAsStateWithLifecycle()
+            val activeAccount by mainViewModel.activeAccount.collectAsStateWithLifecycle()
+            val isOnline by mainViewModel.isOnline.collectAsStateWithLifecycle()
+            when {
+                plusBlocked && activeAccount?.isPlusUnverified == true && checking -> {
+                    val palette = HiFi.palette
+                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop()
+                        androidx.compose.foundation.layout.Column(
+                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)
+                        ) {
+                            com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator(size = 32.dp)
+                            androidx.compose.material3.Text(
+                                text = androidx.compose.ui.res.stringResource(R.string.plus_checking_startup),
+                                color = palette.textSecondary
+                            )
+                        }
                     }
-                )
+                }
+                plusBlocked -> {
+                    val accountVm: AccountViewModel = hiltViewModel()
+                    val account by accountVm.accountName.collectAsStateWithLifecycle()
+                    NoPlusScreen(
+                        account = account,
+                        checking = checking,
+                        onCheck = mainViewModel::recheckPlus,
+                        onOtherAccount = { navController.navigate("auth") },
+                        onSignOut = accountVm::logoutCurrentAccount,
+                        offlineExpired = !isOnline && (activeAccount?.isPlusGraceExpired() != false)
+                    )
+                }
+                else -> {
+                    MainScreen(
+                        viewModel = mainViewModel,
+                        openPlayerSignal = openPlayerSignal,
+                        voiceSignal = voiceSignal,
+                        launch = launch,
+                        waveSignal = waveSignal,
+                        tabSignal = tabSignal,
+                        onNavigateToAuth = {
+                            navController.navigate("auth")
+                        }
+                    )
+                }
             }
         }
     }

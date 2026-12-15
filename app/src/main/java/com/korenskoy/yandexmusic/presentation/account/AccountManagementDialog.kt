@@ -5,12 +5,16 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogActionKind
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogAction
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiAlertDialog
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import com.korenskoy.yandexmusic.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -64,6 +68,7 @@ fun AccountManagementDialog(
     val window = com.korenskoy.yandexmusic.utils.currentWindowSizeDp()
 
     val palette = HiFi.palette
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -73,23 +78,28 @@ fun AccountManagementDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.72f))
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .clickable(onClick = onDismiss),
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
             contentAlignment = Alignment.Center
         ) {
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
             Surface(
                 modifier = Modifier
                     .padding(if (window.widthDp < 340) 8.dp else 12.dp)
                     .widthIn(max = 460.dp)
                     .fillMaxWidth()
                     .wrapContentHeight()
-                    .clickable(enabled = false) {}
                     .clip(RoundedCornerShape(28.dp))
                     .border(
                         BorderStroke(1.dp, Brush.verticalGradient(
                             listOf(palette.glassBorder, palette.cardBorder)
                         )),
                         RoundedCornerShape(28.dp)
-                    ),
+                    )
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
                 color = HiFiDialogDefaults.containerColor(),
                 tonalElevation = 0.dp
             ) {
@@ -403,6 +413,7 @@ fun AccountManagementDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

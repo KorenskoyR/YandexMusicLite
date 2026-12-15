@@ -35,7 +35,9 @@ internal class ReserveKeeper(
     private val resolveTrack: (suspend (TrackDetailsDto) -> ResolvedStream?)? = null,
     private val protectedWindow: () -> Pair<Set<String>, Set<String>> = { emptySet<String>() to emptySet() },
     private val isCompatibleSound: () -> Boolean = { false },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val isScreenInteractive: () -> Boolean = { true },
+    private val hasHealthyPlaybackBuffer: () -> Boolean = { true }
 ) {
     private var filling: Job? = null
 
@@ -70,6 +72,10 @@ internal class ReserveKeeper(
         val failed = mutableSetOf<String>()
         var askedForMore = false
         while (true) {
+            if (!isScreenInteractive() && hasHealthyPlaybackBuffer() && upcoming().firstOrNull()?.let { reserve.has(it.idString) } == true) {
+                delay(IDLE_MS)
+                continue
+            }
             val estBytes = estimatedTrackBytes()
             val track = nextTrack(failed)
             if (track == null) {

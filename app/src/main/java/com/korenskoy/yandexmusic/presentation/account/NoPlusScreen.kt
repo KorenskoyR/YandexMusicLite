@@ -74,7 +74,8 @@ fun NoPlusScreen(
     checking: Boolean,
     onCheck: () -> Unit,
     onOtherAccount: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    offlineExpired: Boolean = false
 ) {
     // Back on the screen (bought on the phone meanwhile): asked again by itself
     LifecycleResumeEffect(Unit) {
@@ -99,7 +100,7 @@ fun NoPlusScreen(
                     horizontalArrangement = Arrangement.spacedBy(56.dp)
                 ) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = false)
+                        Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = false, offlineExpired = offlineExpired)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         HiFiQrCode(PLUS_URL, 232.dp, stringResource(R.string.plus_qr_cd))
@@ -118,7 +119,7 @@ fun NoPlusScreen(
                         .widthIn(max = 560.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = true)
+                    Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = true, offlineExpired = offlineExpired)
                 }
             }
         }
@@ -133,14 +134,21 @@ private fun ColumnScope.Body(
     onCheck: () -> Unit,
     onOtherAccount: () -> Unit,
     onSignOut: () -> Unit,
-    showBuy: Boolean
+    showBuy: Boolean,
+    offlineExpired: Boolean
 ) {
     val context = LocalContext.current
     val palette = HiFi.palette
     var noBrowser by remember { mutableStateOf(false) }
     IconPlaque(Icons.Rounded.StarOutline, size = 56.dp, tint = if (palette.isDark) Color(0xFFFFD27A) else palette.warning)
-    Text(stringResource(R.string.plus_title), color = palette.textPrimary, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold)
-    Text(stringResource(R.string.plus_why, account), color = palette.textSecondary, fontSize = 16.sp, lineHeight = 24.sp)
+    Text(
+        stringResource(if (offlineExpired) R.string.plus_offline_title else R.string.plus_title),
+        color = palette.textPrimary, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold
+    )
+    Text(
+        stringResource(if (offlineExpired) R.string.plus_offline_why else R.string.plus_why, account),
+        color = palette.textSecondary, fontSize = 16.sp, lineHeight = 24.sp
+    )
     if (showBuy) {
         MetalPillButton(
             stringResource(R.string.plus_buy), onClick = { noBrowser = !openPlus(context) }, icon = Icons.AutoMirrored.Rounded.OpenInNew,

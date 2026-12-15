@@ -282,7 +282,10 @@ class PlayerRepositoryImpl(
                 isOutgoing = { player === outgoingPlayer },
                 isAwaitingIncoming = { awaitingIncoming },
                 hasEmittedTrackEnded = { hasEmittedTrackEndedForCurrent },
-                onMediaTransition = { applyVolume(player) },
+                onMediaTransition = {
+                    applyVolume(player)
+                    wakeLockHelper.refreshPlaybackLock()
+                },
                 onPlayingStateChanged = { isPlaying ->
                     if (isPlaying) {
                         if (playbackStartedAtMs[playerIdx] == 0L) playbackStartedAtMs[playerIdx] = SystemClock.elapsedRealtime()
@@ -340,6 +343,7 @@ class PlayerRepositoryImpl(
             p.mediaItemCount > 0 &&
             p.playbackState != Player.STATE_ENDED
         _isPlaying.value = wantsToPlay
+        wakeLockHelper.setPlaying(wantsToPlay)
         // Kept on the device: the app closed while this is on was closed by Android
         journal.setPlaying(wantsToPlay)
         // Only a real STATE_BUFFERING counts as loading: a paused-but-wants-to-play limbo (focus loss) is not a
@@ -659,6 +663,17 @@ class PlayerRepositoryImpl(
         refreshPlaybackState()
     }
 
+    override fun pauseImmediatelySilent() {
+        fadeJob?.cancel()
+        logicalVolume[0] = 0f
+        logicalVolume[1] = 0f
+        playerA.volume = 0f
+        playerB.volume = 0f
+        finishCrossfadeNow(restoreActiveVolume = false)
+        activePlayer.pause()
+        refreshPlaybackState()
+    }
+
     private var fadeJob: Job? = null
 
     override fun fadeOutAndPause(durationMs: Long) {
@@ -711,7 +726,7 @@ class PlayerRepositoryImpl(
         preloadedTrackId = null
         hasEmittedPrepareForCurrent = false
         hasEmittedTrackEndedForCurrent = false
-        wakeLockHelper.releaseTransitionLock()
+        wakeLockHelper.release()
         _currentTrackId.value = null
         _detectedAudioFormat.value = null
         _progress.value = 0L
@@ -722,7 +737,7 @@ class PlayerRepositoryImpl(
         scope.cancel()
         crossfadeJob?.cancel()
         playJob?.cancel()
-        wakeLockHelper.releaseTransitionLock()
+        wakeLockHelper.release()
         playerA.release()
         playerB.release()
     }

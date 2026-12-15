@@ -4,10 +4,17 @@ import android.content.Context
 import androidx.core.content.edit
 import com.korenskoy.yandexmusic.data.player.eq.EqDesign
 import com.korenskoy.yandexmusic.data.player.eq.EqSettings
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -20,9 +27,19 @@ import javax.inject.Singleton
  * device; the system's equalizer (when the device has one) is offered inside, second.
  */
 @Singleton
-class AppEqualizer @Inject constructor(
-    @ApplicationContext context: Context
+class AppEqualizer private constructor(
+    context: Context,
+    private val authRepository: AuthRepository?,
+    @Suppress("UNUSED_PARAMETER") internalTag: Byte
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        authRepository: AuthRepository
+    ) : this(context, authRepository, 0)
+
+    constructor(context: Context) : this(context, null, 0)
+
     @Serializable
     data class Preset(
         val id: String,
@@ -62,7 +79,12 @@ class AppEqualizer @Inject constructor(
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
-    private val _state = MutableStateFlow(load())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var loadedUid: String = activeUid()
+
+    private val _state = MutableStateFlow(loadFor(loadedUid))
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
@@ -73,6 +95,55 @@ class AppEqualizer @Inject constructor(
     var current: EqSettings = effective(_state.value)
         private set
 
+    init {
+        authRepository?.activeAccount
+            ?.map { it?.uid?.takeIf { uid -> uid.isNotBlank() } ?: DEFAULT_UID }
+            ?.distinctUntilChanged()
+            ?.let { uidFlow ->
+                scope.launch {
+                    uidFlow.collect { uid ->
+                        switchProfile(uid)
+                    }
+                }
+            }
+    }
+
+    private fun activeUid(): String =
+        authRepository?.getActiveAccount()?.uid?.takeIf { it.isNotBlank() } ?: DEFAULT_UID
+
+    private fun keyFor(uid: String): String = "u_${uid}__$KEY"
+
+    @Synchronized
+    private fun switchProfile(uid: String) {
+        if (uid == loadedUid) return
+        loadedUid = uid
+        publish(loadFor(uid))
+    }
+
+    @Synchronized
+    private fun ensureCurrentProfile() {
+        val uid = activeUid()
+        if (uid != loadedUid) {
+            loadedUid = uid
+            publish(loadFor(uid))
+        }
+    }
+
+    private fun migrateLegacyIfNeeded(uid: String) {
+        if (uid == DEFAULT_UID) return
+        if (prefs.getBoolean(KEY_MIGRATED, false)) return
+        val legacyRaw = prefs.getString(KEY, null)
+        if (legacyRaw != null && prefs.getString(keyFor(uid), null) == null) {
+            prefs.edit {
+                putString(keyFor(uid), legacyRaw)
+                remove(KEY)
+                putBoolean(KEY_MIGRATED, true)
+            }
+        } else {
+            prefs.edit { putBoolean(KEY_MIGRATED, true) }
+        }
+    }
+
     private fun effective(s: State): EqSettings = if (s.comparing) s.settings.copy(enabled = false) else s.settings
 
     private fun publish(next: State) {
@@ -80,8 +151,11 @@ class AppEqualizer @Inject constructor(
         current = effective(next)
     }
 
-    private fun load(): State {
-        val saved = prefs.getString(KEY, null)?.let { runCatching { json.decodeFromString(Saved.serializer(), it) }.getOrNull() } ?: Saved()
+    private fun loadFor(uid: String): State {
+        migrateLegacyIfNeeded(uid)
+        val saved = prefs.getString(keyFor(uid), null)
+            ?.let { runCatching { json.decodeFromString(Saved.serializer(), it) }.getOrNull() }
+            ?: Saved()
         val gains = saved.gains.takeIf { it.size == EqDesign.BANDS.size }?.map(::clamp) ?: List(EqDesign.BANDS.size) { 0f }
         return State(
             settings = EqSettings(saved.enabled, gains, clamp(saved.bass), clamp(saved.treble), saved.preamp.coerceIn(-EqDesign.MAX_DB, MAX_PREAMP), saved.noClipping),
@@ -90,9 +164,21 @@ class AppEqualizer @Inject constructor(
         )
     }
 
+    /** Clears stored equalizer settings for [uid] when that profile is removed. */
+    @Synchronized
+    fun clearProfile(uid: String) {
+        if (uid.isBlank()) return
+        prefs.edit { remove(keyFor(uid)) }
+        if (uid == activeUid()) {
+            loadedUid = uid
+            publish(State())
+        }
+    }
+
     /** "Без — сравнить": held, the music plays without the equalizer. */
     @Synchronized
     fun setComparing(on: Boolean) {
+        ensureCurrentProfile()
         if (_state.value.comparing != on) publish(_state.value.copy(comparing = on))
     }
 
@@ -150,17 +236,20 @@ class AppEqualizer @Inject constructor(
     }
 
     private fun change(edit: (State) -> State) {
+        ensureCurrentProfile()
         val next = edit(_state.value)
         if (next == _state.value) return
         publish(next)
         val s = next.settings
         val saved = Saved(s.enabled, s.gains, s.bass, s.treble, s.preamp, s.noClipping, next.presetId, next.presets.filter { it.custom })
-        prefs.edit { putString(KEY, json.encodeToString(Saved.serializer(), saved)) }
+        prefs.edit { putString(keyFor(loadedUid), json.encodeToString(Saved.serializer(), saved)) }
     }
 
     companion object {
         private const val PREFS = "app_equalizer"
         private const val KEY = "settings_v2"
+        private const val KEY_MIGRATED = "eq_profile_migrated_v1173"
+        private const val DEFAULT_UID = "default"
         private const val MAX_PREAMP = 6f
         private const val DEFAULT_CUSTOM_NAME = "Моя"
         const val FLAT_ID = "flat"

@@ -129,7 +129,7 @@ internal fun CarStationsPanel(u: Scale, radio: CarRadio, modifier: Modifier, onC
                 Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_zakryt), tint = palette.textPrimary, modifier = Modifier.size(u(24f)))
             }
         }
-        CarStationsList(u, radio, Modifier.weight(1f).fillMaxWidth(), onPlayed = onClose)
+        CarStationsList(u, radio, Modifier.weight(1f, fill = false).fillMaxWidth(), onPlayed = onClose)
     }
 }
 
@@ -177,7 +177,7 @@ internal fun CarStationsList(u: Scale, radio: CarRadio, modifier: Modifier, onPl
                 modifier = Modifier.fillMaxWidth().padding(horizontal = u(16f), vertical = u(24f))
             )
         } else {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(shown, key = { it.id }) { station ->
                     StationRow(
                         u, station, onAir = station.id == radio.onAir, favourite = station.id in radio.favourites,

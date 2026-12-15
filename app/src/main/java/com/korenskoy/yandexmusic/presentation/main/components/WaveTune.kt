@@ -6,23 +6,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.BasicText
-import com.korenskoy.yandexmusic.utils.currentWindowSizeDp
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,16 +31,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -68,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -153,6 +144,18 @@ fun waveTuningSummary(tuning: WaveTuning): String? {
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
+/** Chip options for My Wave tuning without "ANY" placeholders (#11, #15). */
+object WaveTuneOptions {
+    val diversities: List<WaveDiversity> = WaveDiversity.entries.filter { it != WaveDiversity.ANY }
+    val moods: List<WaveMood> = WaveMood.entries.filter { it != WaveMood.ANY }
+    val languages: List<WaveLanguage> = WaveLanguage.entries.filter { it != WaveLanguage.ANY }
+    val styles: List<WaveStyle> = WaveStyle.entries.filter { it != WaveStyle.ANY }
+}
+
+/** Tapping an already selected option resets that field back to [default]. */
+fun <T> toggleWaveField(current: T, clicked: T, default: T): T =
+    if (current == clicked) default else clicked
+
 /**
  * The line under the wave's title. My Wave: one chip with the current choice (or "Настроить волну").
  * A wave by a track: "К моей волне" and "Настроить".
@@ -165,8 +168,10 @@ fun WaveTuneChips(
     onBackToMyWave: () -> Unit,
     modifier: Modifier = Modifier,
     height: Dp = 36.dp,
-    fontSize: TextUnit = 14.sp
+    fontSize: TextUnit = 14.sp,
+    onReset: (() -> Unit)? = null
 ) {
+    val palette = HiFi.palette
     BoxWithConstraints(modifier) {
         val compact = maxWidth < 170.dp
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -186,6 +191,15 @@ fun WaveTuneChips(
                     description = summary?.let { stringResource(R.string.wave_tune_cd, it) } ?: stringResource(R.string.wave_tune_title),
                     modifier = Modifier.weight(1f, fill = false)
                 )
+            }
+            if (!tuning.isDefault && onReset != null) {
+                GlassCircleButton(
+                    onClick = onReset,
+                    contentDescription = stringResource(R.string.wave_tune_reset),
+                    size = height
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(height * 0.52f))
+                }
             }
         }
     }
@@ -268,31 +282,43 @@ fun WaveTuneChoices(
     val groups = listOf(
         TuneGroupSpec(
             title = stringResource(R.string.wave_group_diversity),
-            options = WaveDiversity.entries.map { it.label() },
-            selected = WaveDiversity.entries.indexOf(tuning.diversity),
+            options = WaveTuneOptions.diversities.map { it.label() },
+            selected = WaveTuneOptions.diversities.indexOf(tuning.diversity),
             allowStrip = true,
-            onSelect = { i -> onChange(tuning.copy(diversity = WaveDiversity.entries[i])) }
+            onSelect = { i ->
+                val clicked = WaveTuneOptions.diversities[i]
+                onChange(tuning.copy(diversity = toggleWaveField(tuning.diversity, clicked, WaveDiversity.ANY)))
+            }
         ),
         TuneGroupSpec(
             title = stringResource(R.string.wave_group_mood),
-            options = WaveMood.entries.map { it.label() },
-            selected = WaveMood.entries.indexOf(tuning.mood),
+            options = WaveTuneOptions.moods.map { it.label() },
+            selected = WaveTuneOptions.moods.indexOf(tuning.mood),
             allowStrip = true,
-            onSelect = { i -> onChange(tuning.copy(mood = WaveMood.entries[i])) }
+            onSelect = { i ->
+                val clicked = WaveTuneOptions.moods[i]
+                onChange(tuning.copy(mood = toggleWaveField(tuning.mood, clicked, WaveMood.ANY)))
+            }
         ),
         TuneGroupSpec(
             title = stringResource(R.string.wave_group_language),
-            options = WaveLanguage.entries.map { it.label() },
-            selected = WaveLanguage.entries.indexOf(tuning.language),
+            options = WaveTuneOptions.languages.map { it.label() },
+            selected = WaveTuneOptions.languages.indexOf(tuning.language),
             allowStrip = true,
-            onSelect = { i -> onChange(tuning.copy(language = WaveLanguage.entries[i])) }
+            onSelect = { i ->
+                val clicked = WaveTuneOptions.languages[i]
+                onChange(tuning.copy(language = toggleWaveField(tuning.language, clicked, WaveLanguage.ANY)))
+            }
         ),
         TuneGroupSpec(
             title = stringResource(R.string.wave_group_style),
-            options = WaveStyle.entries.map { it.label() },
-            selected = WaveStyle.entries.indexOf(tuning.style),
+            options = WaveTuneOptions.styles.map { it.label() },
+            selected = WaveTuneOptions.styles.indexOf(tuning.style),
             allowStrip = false,
-            onSelect = { i -> onChange(tuning.copy(style = WaveStyle.entries[i])) }
+            onSelect = { i ->
+                val clicked = WaveTuneOptions.styles[i]
+                onChange(tuning.copy(style = toggleWaveField(tuning.style, clicked, WaveStyle.ANY)))
+            }
         )
     )
     groups.forEach { group ->
@@ -426,7 +452,6 @@ fun sidePanelWidth(screenWidth: Dp): Dp = (screenWidth * 0.45f).coerceIn(360.dp,
  */
 @Composable
 fun WaveTuneSheet(tuning: WaveTuning, onChange: (WaveTuning) -> Unit, onDismiss: () -> Unit) {
-    val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     LaunchedEffect(visible.currentState, visible.targetState) {
         if (!visible.targetState && visible.isIdle) onDismiss()
@@ -434,75 +459,80 @@ fun WaveTuneSheet(tuning: WaveTuning, onChange: (WaveTuning) -> Unit, onDismiss:
     val close = { visible.targetState = false }
     AppDialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize()) {
-            AnimatedVisibility(visibleState = visible, enter = fadeIn(HiFiMotion.standard()), exit = fadeOut(HiFiMotion.standard())) {
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = if (isLandscape) 0.35f else 0.55f))
+                        .background(Color.Black.copy(alpha = 0.55f))
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close)
                 )
             }
-            AnimatedVisibility(
-                visibleState = visible,
-                enter = if (isLandscape) slideInHorizontally(HiFiMotion.large()) { it } else slideInVertically(HiFiMotion.large()) { it },
-                exit = if (isLandscape) slideOutHorizontally(HiFiMotion.standard()) { it } else slideOutVertically(HiFiMotion.standard()) { it },
-                modifier = Modifier.align(if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter)
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                contentAlignment = Alignment.Center
             ) {
-                val palette = HiFi.palette
-                val shape = if (isLandscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-                // On a side the panel follows the screen: wide enough for the words, never more than half of it
-                val sideWidth = sidePanelWidth(currentWindowSizeDp().widthDp.dp)
-                Column(
-                    Modifier
-                        // Clear of every system bar on any side and of a camera cutout
-                        .then(
-                            if (isLandscape) Modifier.windowInsetsPadding(WindowInsets.safeDrawing).width(sideWidth).fillMaxHeight().padding(12.dp)
-                            else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).widthIn(max = 640.dp).fillMaxWidth()
-                        )
-                        .clip(shape)
-                        .background(palette.sheetFill)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                        .verticalScroll(rememberScrollState())
-                        .then(if (isLandscape) Modifier else Modifier.navigationBarsPadding())
-                        .padding(start = 20.dp, end = 16.dp, top = if (isLandscape) 18.dp else 10.dp, bottom = 22.dp)
+                val veryNarrow = maxWidth < 380.dp
+                val narrow = maxWidth < 440.dp
+                val maxSafeHeight = (maxHeight * if (veryNarrow) 0.95f else 0.90f).coerceAtLeast(220.dp)
+                AnimatedVisibility(
+                    visibleState = visible,
+                    enter = HiFiMotion.windowEnter(),
+                    exit = HiFiMotion.windowExit(),
+                    modifier = Modifier.padding(horizontal = if (veryNarrow) 4.dp else if (narrow) 10.dp else 16.dp, vertical = if (veryNarrow) 8.dp else 14.dp)
                 ) {
-                    if (!isLandscape) {
-                        Box(
-                            Modifier
-                                .size(width = 40.dp, height = 5.dp)
-                                .clip(CircleShape)
-                                .background(palette.textPrimary.copy(alpha = 0.25f))
-                                .align(Alignment.CenterHorizontally)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(R.string.wave_tune_title), style = HiFiType.LargeTitle.copy(fontSize = 24.sp, lineHeight = 30.sp),
-                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                        )
-                        // On a side the reset is a round button: the title keeps its one line beside it
-                        if (isLandscape) {
-                            GlassCircleButton(onClick = { onChange(WaveTuning()) }, contentDescription = stringResource(R.string.wave_tune_reset)) {
-                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                    val palette = HiFi.palette
+                    val shape = RoundedCornerShape(28.dp)
+                    Column(
+                        Modifier
+                            .testTag("wave_tune_window")
+                            .then(
+                                if (veryNarrow) Modifier.fillMaxWidth()
+                                else Modifier.widthIn(max = 540.dp).fillMaxWidth(if (narrow) 0.96f else 0.92f)
+                            )
+                            .wrapContentHeight()
+                            .heightIn(max = maxSafeHeight)
+                            .animateContentSize(HiFiMotion.windowSize())
+                            .clip(shape)
+                            .background(palette.sheetFill)
+                            .border(1.dp, palette.glassBorder, shape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 18.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BasicText(
+                                text = stringResource(R.string.wave_tune_title),
+                                style = HiFiType.LargeTitle.copy(fontSize = 24.sp, lineHeight = 30.sp, color = palette.textPrimary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 17.sp, maxFontSize = 24.sp, stepSize = 1.sp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            if (narrow) {
+                                GlassCircleButton(onClick = { onChange(WaveTuning()) }, contentDescription = stringResource(R.string.wave_tune_reset)) {
+                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                WavePill(Icons.Rounded.RestartAlt, stringResource(R.string.wave_tune_reset), active = false, height = 36.dp, fontSize = 14.sp, onClick = { onChange(WaveTuning()) })
                             }
-                        } else {
-                            WavePill(Icons.Rounded.RestartAlt, stringResource(R.string.wave_tune_reset), active = false, height = 36.dp, fontSize = 14.sp, onClick = { onChange(WaveTuning()) })
+                            Spacer(Modifier.width(8.dp))
+                            GlassCircleButton(onClick = close, contentDescription = stringResource(R.string.cd_zakryt)) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                            }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        GlassCircleButton(onClick = close, contentDescription = stringResource(R.string.cd_zakryt)) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                        }
+                        // Options wrap onto the next line wherever the panel is: a strip of five cuts the words short
+                        WaveTuneChoices(tuning, onChange, segments = false, optionHeight = 44.dp, fontSize = 15.sp, gap = 12.dp)
+                        Text(
+                            stringResource(R.string.wave_tune_note),
+                            color = palette.textTertiary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
                     }
-                    // Options wrap onto the next line wherever the panel is: a strip of five cuts the words short
-                    WaveTuneChoices(tuning, onChange, segments = false, optionHeight = 44.dp, fontSize = 15.sp, gap = if (isLandscape) 14.dp else 18.dp)
-                    Text(
-                        stringResource(R.string.wave_tune_note),
-                        color = palette.textTertiary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(top = 18.dp)
-                    )
                 }
             }
         }

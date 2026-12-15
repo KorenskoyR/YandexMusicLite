@@ -13,10 +13,15 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,7 +53,20 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.graphics.SolidColor
+import com.korenskoy.yandexmusic.presentation.catalog.Cover
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiErrorState
+import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
+import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
+import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
+import com.korenskoy.yandexmusic.presentation.hifi.hifiRecessed
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -339,15 +357,37 @@ internal fun RoadReserveRows(
     SegmentedRow(Icons.Rounded.Route, stringResource(R.string.settings_reserve_size)) {
         Text(stringResource(R.string.settings_reserve_hint), color = palette.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(12.dp))
-        HiFiSegmented(
-            options = labels,
-            selectedIndex = sizes.indexOf(sizeMb).coerceAtLeast(0),
-            onSelect = { onSizeChange(sizes[it]) },
-            fontSize = 13.sp
-        )
+        val selectedIdx = sizes.indexOf(sizeMb).coerceAtLeast(0)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth < 440.dp && sizes.size == 6) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HiFiSegmented(
+                        options = labels.take(3),
+                        selectedIndex = if (selectedIdx in 0..2) selectedIdx else -1,
+                        onSelect = { onSizeChange(sizes[it]) },
+                        fontSize = 13.sp
+                    )
+                    HiFiSegmented(
+                        options = labels.drop(3),
+                        selectedIndex = if (selectedIdx in 3..5) selectedIdx - 3 else -1,
+                        onSelect = { onSizeChange(sizes[it + 3]) },
+                        fontSize = 13.sp
+                    )
+                }
+            } else {
+                HiFiSegmented(
+                    options = labels,
+                    selectedIndex = selectedIdx,
+                    onSelect = { onSizeChange(sizes[it]) },
+                    fontSize = 13.sp
+                )
+            }
+        }
         Spacer(Modifier.height(12.dp))
         val estimateText = if (sizeMb <= 0) {
             stringResource(R.string.settings_reserve_estimate_off)
+        } else if (sizeMb <= 30 && !compatibleSound) {
+            stringResource(R.string.settings_reserve_estimate_flac_30mb)
         } else {
             val mbPerTrack = if (compatibleSound) 6 else 30
             val approxTracks = (sizeMb / mbPerTrack).coerceAtLeast(1)
@@ -465,4 +505,176 @@ internal fun UiScaleRow(auto: Boolean, onAutoChange: (Boolean) -> Unit, manualSc
         Spacer(Modifier.height(8.dp))
         Text(stringResource(R.string.settings_ui_scale_car_note), color = palette.textTertiary, fontSize = 13.sp, lineHeight = 18.sp)
     }
+}
+
+/** Musical preferences: favorite genres and artists synced with the account to tune My Wave (#14). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ColumnScope.TastesPage(
+    tastes: TastesUiState,
+    actions: SettingsActions,
+    onSaved: () -> Unit
+) {
+    val palette = HiFi.palette
+    when {
+        tastes.loading -> {
+            Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                HiFiActivityIndicator()
+            }
+            return
+        }
+        tastes.error && tastes.genres.isEmpty() && tastes.artists.isEmpty() -> {
+            HiFiErrorState(
+                onRetry = actions.onOpenTastes,
+                message = stringResource(R.string.catalog_load_failed)
+            )
+            return
+        }
+    }
+
+    Text(
+        text = stringResource(R.string.tastes_intro),
+        color = palette.textSecondary,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
+    )
+
+    if (tastes.genres.isNotEmpty()) {
+        Text(
+            text = stringResource(R.string.tastes_genres_title),
+            color = palette.textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(bottom = 10.dp)
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            tastes.genres.forEach { genre ->
+                val selected = genre.id in tastes.selectedGenres
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .then(
+                            if (selected) Modifier.hifiAnodized(CircleShape)
+                            else Modifier.hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
+                        )
+                        .clickable(role = Role.Checkbox) { actions.onToggleTasteGenre(genre.id) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = genre.title,
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+
+    Text(
+        text = stringResource(R.string.tastes_artists_title),
+        color = palette.textPrimary,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(bottom = 10.dp)
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .hifiRecessed(16.dp)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textTertiary, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (tastes.artistQuery.isEmpty()) {
+                Text(stringResource(R.string.tastes_artist_search_hint), color = palette.textTertiary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = tastes.artistQuery,
+                onValueChange = actions.onTasteArtistQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(color = palette.textPrimary, fontSize = 14.sp),
+                cursorBrush = SolidColor(palette.textPrimary),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (tastes.artistQuery.isNotEmpty()) {
+            Icon(
+                Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.cd_zakryt),
+                tint = palette.textSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .clickable(role = Role.Button) { actions.onTasteArtistQueryChange("") }
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+
+    val shownArtists = if (tastes.artistQuery.trim().length >= 2) tastes.artistSearchResults else tastes.artists
+    if (tastes.searchingArtists) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+            HiFiActivityIndicator()
+        }
+    } else if (shownArtists.isNotEmpty()) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            shownArtists.forEach { artist ->
+                val id = artist.idString ?: return@forEach
+                val selected = id in tastes.selectedArtistIds
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .then(
+                            if (selected) Modifier.hifiAnodized(CircleShape)
+                            else Modifier.hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
+                        )
+                        .clickable(role = Role.Checkbox) { actions.onToggleTasteArtist(artist) }
+                        .padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Cover(artist.coverUri, Icons.Rounded.Person, CircleShape, 28.dp)
+                    Text(
+                        text = artist.name.orEmpty(),
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 170.dp)
+                    )
+                    if (selected) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(18.dp))
+    MetalPillButton(
+        text = if (tastes.saving) "..." else stringResource(R.string.tastes_save_and_refresh),
+        onClick = { actions.onSaveTastes(onSaved) },
+        enabled = !tastes.saving,
+        modifier = Modifier.fillMaxWidth(),
+        height = 48.dp
+    )
+    Spacer(Modifier.height(8.dp))
 }

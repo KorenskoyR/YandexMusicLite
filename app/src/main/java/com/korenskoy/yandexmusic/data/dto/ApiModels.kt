@@ -1,10 +1,16 @@
 package com.korenskoy.yandexmusic.data.dto
 
+import android.os.Build
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.Locale
+import java.util.TimeZone
 
 @Serializable
 data class ResponseWrapper<T>(
@@ -30,14 +36,36 @@ data class AccountStatusResponseDto(
     @SerialName("account") val account: AccountDto? = null,
     @SerialName("uid") val directUid: JsonElement? = null,
     @SerialName("default_avatar_id") val defaultAvatarId: String? = null,
-    @SerialName("plus") val plus: PlusInfoDto? = null
+    @SerialName("plus") val plus: PlusInfoDto? = null,
+    @SerialName("subscription") val subscription: SubscriptionDto? = null
 ) {
-    val hasPlus: Boolean
-        get() = plus?.hasPlus == true
+    /** Result of evaluating Yandex Plus status and expiry from `/account/status`. */
+    fun resolvePlusStatus(nowMs: Long = System.currentTimeMillis()): PlusStatusResult {
+        val autoExpires = (subscription?.autoRenewable.orEmpty() + subscription?.familyAutoRenewable.orEmpty())
+            .filter { !it.finished }
+            .mapNotNull { entry ->
+                val raw = entry.expires
+                if (raw.isNullOrBlank()) null else parseIsoMillis(raw)
+            }
+        val activeAutoUnbounded = (subscription?.autoRenewable.orEmpty() + subscription?.familyAutoRenewable.orEmpty())
+            .any { !it.finished && it.expires.isNullOrBlank() }
+        val nonAutoEnd = subscription?.nonAutoRenewable?.end?.let(::parseIsoMillis)
+        val remainderDays = subscription?.nonAutoRenewableRemainder?.days ?: 0
 
-    /** The answer says something about Plus at all (without the "plus" part nothing is known). */
+        val validAutoExpires = autoExpires.filter { it > nowMs }
+        val hasActiveSub = activeAutoUnbounded || validAutoExpires.isNotEmpty() || (nonAutoEnd != null && nonAutoEnd > nowMs) || remainderDays > 0
+        val activePlus = (plus?.hasPlus == true) || hasActiveSub
+        val known = account != null || uidString.isNotEmpty() || plus != null || subscription != null
+        val expiresAt = (validAutoExpires + listOfNotNull(nonAutoEnd?.takeIf { it > nowMs })).maxOrNull()
+        return PlusStatusResult(known = known, hasPlus = activePlus, expiresAtMs = expiresAt)
+    }
+
+    val hasPlus: Boolean
+        get() = resolvePlusStatus().hasPlus
+
+    /** Valid account responses report Plus even when Yandex omits the legacy `plus` field. */
     val plusKnown: Boolean
-        get() = plus != null
+        get() = resolvePlusStatus().known
 
     val uidLong: Long?
         get() = account?.uidLong ?: when (directUid) {
@@ -386,7 +414,41 @@ data class SearchResponseDto(
     @SerialName("best") val best: SearchBestDto? = null,
     @SerialName("tracks") val tracks: SearchTracksResultDto? = null,
     @SerialName("artists") val artists: SearchArtistsResultDto? = null,
-    @SerialName("albums") val albums: SearchAlbumsResultDto? = null
+    @SerialName("albums") val albums: SearchAlbumsResultDto? = null,
+    @SerialName("misspellResult") val misspellResult: String? = null,
+    @SerialName("misspellOriginal") val misspellOriginal: String? = null,
+    @SerialName("misspellCorrected") val misspellCorrected: Boolean = false
+)
+
+@Serializable
+data class SearchSuggestResponseDto(
+    @SerialName("best") val best: SearchBestDto? = null,
+    @SerialName("suggestions") val suggestions: List<String> = emptyList()
+)
+
+@Serializable
+data class GenreDto(
+    @SerialName("id") val id: String = "",
+    @SerialName("title") val title: String? = null,
+    @SerialName("titles") val titles: Map<String, GenreTitleDto> = emptyMap(),
+    @SerialName("subGenres") val subGenres: List<GenreDto> = emptyList()
+) {
+    fun localizedTitle(): String =
+        titles["ru"]?.title?.takeIf { it.isNotBlank() }
+            ?: title?.takeIf { it.isNotBlank() }
+            ?: titles.values.firstOrNull()?.title.orEmpty()
+}
+
+@Serializable
+data class GenreTitleDto(
+    @SerialName("title") val title: String? = null,
+    @SerialName("fullTitle") val fullTitle: String? = null
+)
+
+@Serializable
+data class SimilarArtistsResponseDto(
+    @SerialName("artist") val artist: ArtistDto? = null,
+    @SerialName("similarArtists") val similarArtists: List<ArtistDto> = emptyList()
 )
 
 /** The best result of a search: [type] tells what [result] is ("track", "artist", "album", …). */
@@ -481,6 +543,59 @@ data class PlusInfoDto(
     @SerialName("hasPlus") val hasPlus: Boolean = false,
     @SerialName("isTutorialCompleted") val isTutorialCompleted: Boolean = false
 )
+
+data class PlusStatusResult(
+    val known: Boolean,
+    val hasPlus: Boolean,
+    val expiresAtMs: Long?
+)
+
+@Serializable
+data class SubscriptionDto(
+    @SerialName("autoRenewable") val autoRenewable: List<AutoRenewableDto> = emptyList(),
+    @SerialName("familyAutoRenewable") val familyAutoRenewable: List<AutoRenewableDto> = emptyList(),
+    @SerialName("nonAutoRenewable") val nonAutoRenewable: NonAutoRenewableDto? = null,
+    @SerialName("nonAutoRenewableRemainder") val nonAutoRenewableRemainder: NonAutoRenewableRemainderDto? = null,
+    @SerialName("hadAnySubscription") val hadAnySubscription: Boolean = false
+)
+
+@Serializable
+data class AutoRenewableDto(
+    @SerialName("expires") val expires: String? = null,
+    @SerialName("finished") val finished: Boolean = false
+)
+
+@Serializable
+data class NonAutoRenewableDto(
+    @SerialName("start") val start: String? = null,
+    @SerialName("end") val end: String? = null
+)
+
+@Serializable
+data class NonAutoRenewableRemainderDto(
+    @SerialName("days") val days: Int? = null
+)
+
+internal fun parseIsoMillis(raw: String?): Long? {
+    val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        runCatching { return OffsetDateTime.parse(value).toInstant().toEpochMilli() }
+        runCatching { return Instant.parse(value).toEpochMilli() }
+    }
+    val patterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss"
+    )
+    for (pattern in patterns) {
+        runCatching {
+            val fmt = SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+            return fmt.parse(value)?.time
+        }
+    }
+    return null
+}
 
 @Serializable
 data class FileInfoResponseDto(

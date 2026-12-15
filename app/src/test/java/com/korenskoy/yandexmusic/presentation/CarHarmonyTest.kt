@@ -154,15 +154,15 @@ class CarHarmonyTest {
         val nextCardBounds = compose.onNodeWithContentDescription(
             app.getString(R.string.car_next_play_cd, "Первый следующий")
         ).fetchSemanticsNode().rect()
-        val exitBounds = compose.onNodeWithContentDescription(app.getString(R.string.car_exit)).fetchSemanticsNode().rect()
+        val settingsBounds = compose.onNodeWithContentDescription(app.getString(R.string.library_settings)).fetchSemanticsNode().rect()
 
         // In NEXT mode at 1280x720 (604 dp column height), 88 dp NextRow leaves 353x353 for the square cover
         // (up from crushed 304x304 in v1.16.0) while keeping 4 full-size NextCard thumbnails readable
         assertTrue("Expected large cover >= 350 dp in NEXT mode, got ${coverBounds.width}x${coverBounds.height}", coverBounds.width >= 350f)
         // NextRow cards should be full ~88 dp wide, not crushed to 64 dp
         assertTrue("Expected NextCard width >= 82 dp, got ${nextCardBounds.width}", nextCardBounds.width >= 82f)
-        // Header exit button should not be bloated by 1.3x
-        assertTrue("Expected compact header button ~56 dp (<= 62 dp), got ${exitBounds.width}", exitBounds.width <= 62f)
+        // Header settings button should not be bloated by 1.3x
+        assertTrue("Expected compact header button ~56 dp (<= 62 dp), got ${settingsBounds.width}", settingsBounds.width <= 62f)
     }
 
     @Test
@@ -226,12 +226,13 @@ class CarHarmonyTest {
     }
 
     @Test
-    fun carStripShowsSearchButtonBesideMicAndTriggersCallback() {
+    fun carStripShowsDockSearchAndHeaderControlsAndTriggersCallback() {
         val app = RuntimeEnvironment.getApplication()
         var opened = false
         renderCar("w1600dp-h420dp-land-mdpi", landscape = true, underCover = CarUnderCover.QUEUE, onOpenSearch = { opened = true })
-        compose.onNodeWithContentDescription(app.getString(R.string.car_exit)).fetchSemanticsNode()
+        compose.onNodeWithContentDescription(app.getString(R.string.library_settings)).fetchSemanticsNode()
         compose.onNodeWithContentDescription(app.getString(R.string.voice_search)).fetchSemanticsNode()
+        compose.onNodeWithContentDescription(app.getString(R.string.car_exit)).fetchSemanticsNode()
         compose.onNodeWithContentDescription(app.getString(R.string.search_title)).performClick()
         assertTrue("Expected Car search button to invoke callback", opened)
     }

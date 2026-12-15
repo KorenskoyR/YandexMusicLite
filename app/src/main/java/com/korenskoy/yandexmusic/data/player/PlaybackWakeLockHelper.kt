@@ -1,8 +1,8 @@
 package com.korenskoy.yandexmusic.data.player
 
-import android.os.Build
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -10,8 +10,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manages WakeLock and WifiLock during track transitions to ensure uninterrupted background
- * playback when the screen is locked, in Doze mode, or under OS battery optimization.
+ * Manages WakeLock and WifiLock both during track transitions and continuous active playback
+ * so CPU and Wi-Fi do not enter deep sleep mid-track with the screen turned off (#10).
  */
 @Singleton
 class PlaybackWakeLockHelper @Inject constructor(
@@ -20,17 +20,11 @@ class PlaybackWakeLockHelper @Inject constructor(
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
-    private val wakeLock: PowerManager.WakeLock? = try {
-        powerManager?.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "YandexMusicLite:PlaybackWakeLock"
-        )?.apply {
-            setReferenceCounted(false)
-        }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to create WakeLock", e)
-        null
-    }
+    private val wakeLock: PowerManager.WakeLock? = createWakeLock("YandexMusicLite:PlaybackWakeLock")
+    private val playbackWakeLock: PowerManager.WakeLock? = createWakeLock("YandexMusicLite:Playback")
+
+    @Volatile
+    private var playingLockLogical = false
 
     private val wifiLock: WifiManager.WifiLock? = try {
         wifiManager?.createWifiLock(
@@ -49,6 +43,44 @@ class PlaybackWakeLockHelper @Inject constructor(
         Log.e(TAG, "Failed to create WifiLock", e)
         null
     }
+
+    private fun createWakeLock(tag: String): PowerManager.WakeLock? = try {
+        powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag)?.apply {
+            setReferenceCounted(false)
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to create WakeLock $tag", e)
+        null
+    }
+
+    /** Holds or immediately releases the continuous playback wake lock according to [playing]. */
+    @Synchronized
+    fun setPlaying(playing: Boolean) {
+        playingLockLogical = playing
+        try {
+            val lock = playbackWakeLock ?: return
+            if (playing) {
+                if (!lock.isHeld) lock.acquire(PLAYBACK_TIMEOUT_MS)
+            } else {
+                if (lock.isHeld) lock.release()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error toggling playback lock ($playing)", e)
+        }
+    }
+
+    /** Renews the safety timeout of the playback wake lock on track transitions while playing. */
+    @Synchronized
+    fun refreshPlaybackLock() {
+        if (!playingLockLogical) return
+        try {
+            playbackWakeLock?.acquire(PLAYBACK_TIMEOUT_MS)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error refreshing playback lock", e)
+        }
+    }
+
+    fun isPlaybackWakeLockHeld(): Boolean = playingLockLogical || (playbackWakeLock?.isHeld == true)
 
     /**
      * Acquire locks during track switching or buffering so CPU and Wi-Fi chip don't sleep.
@@ -91,7 +123,14 @@ class PlaybackWakeLockHelper @Inject constructor(
         }
     }
 
+    /** Releases all wake and wifi locks immediately. */
+    fun release() {
+        setPlaying(false)
+        releaseTransitionLock()
+    }
+
     companion object {
         private const val TAG = "PlaybackWakeLockHelper"
+        private const val PLAYBACK_TIMEOUT_MS = 30L * 60L * 1000L
     }
 }

@@ -471,6 +471,7 @@ internal object WidgetActions {
 class WidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val deps = EntryPointAccessors.fromApplication(context.applicationContext, WidgetDependencies::class.java)
+        if (deps.playbackController().isPlusBlocked()) return
         val track = deps.playbackController().currentTrack.value ?: return
         when (intent.action) {
             ACTION_LIKE -> deps.reactions().toggleLike(track)

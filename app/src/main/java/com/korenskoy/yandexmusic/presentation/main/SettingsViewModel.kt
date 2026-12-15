@@ -1,10 +1,15 @@
 package com.korenskoy.yandexmusic.presentation.main
 
 import android.provider.Settings
-import com.korenskoy.yandexmusic.data.start.DeviceStartReceiver
-import com.korenskoy.yandexmusic.data.repository.LibraryRepository
 import com.korenskoy.yandexmusic.data.download.AutoDownloadBaseline
+import com.korenskoy.yandexmusic.data.dto.ArtistDto
+import com.korenskoy.yandexmusic.data.repository.LibraryRepository
+import com.korenskoy.yandexmusic.data.repository.LikedArtistsRepository
+import com.korenskoy.yandexmusic.data.repository.SearchRepository
+import com.korenskoy.yandexmusic.data.start.DeviceStartReceiver
 import com.korenskoy.yandexmusic.presentation.main.components.EqualizerActions
+import com.korenskoy.yandexmusic.presentation.main.components.GenreItem
+import com.korenskoy.yandexmusic.presentation.main.components.TastesUiState
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
 import com.korenskoy.yandexmusic.data.player.PlaybackEnvironment
 import com.korenskoy.yandexmusic.domain.model.CarLayout
@@ -20,8 +25,19 @@ import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.withContext
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import android.net.Uri
 import androidx.core.net.toUri
 import com.korenskoy.yandexmusic.data.download.DownloadStorage
@@ -45,10 +61,6 @@ import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -71,6 +83,8 @@ class SettingsViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val autoDownloadBaseline: AutoDownloadBaseline,
     private val censorBypass: CensorBypassRepository,
+    private val likedArtistsRepository: LikedArtistsRepository,
+    private val searchRepository: SearchRepository,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -94,6 +108,8 @@ class SettingsViewModel @Inject constructor(
     /** Whether an equalizer is on the device; asked again each time the sound settings open. */
     private val equalizerFound = MutableStateFlow<SystemEqualizer.Target?>(null)
     private val censorRefreshing = MutableStateFlow(false)
+    private val tastesState = MutableStateFlow(TastesUiState())
+    private var tasteSearchJob: Job? = null
     private data class SafeInsets(val left: Int = 0, val right: Int = 0, val top: Int = 0, val bottom: Int = 0)
     private data class Look(
         val startPage: StartPage,
@@ -194,7 +210,7 @@ class SettingsViewModel @Inject constructor(
         journal.state
     ) { lib, (smooth, onDrive), journalState -> lib.copy(smooth = smooth, journal = journalState, reserveOnDrive = onDrive) }
 
-    val state: StateFlow<SettingsUiState> = combine(sound, look, scale, library, storage.state) { s, l, sc, lib, card ->
+    private val baseState = combine(sound, look, scale, library, storage.state) { s, l, sc, lib, card ->
         SettingsUiState(
             compatibleSound = s.compatible,
             crossfadeSeconds = s.crossfade,
@@ -241,6 +257,10 @@ class SettingsViewModel @Inject constructor(
             safeInsetTopDp = l.safeInsets.top,
             safeInsetBottomDp = l.safeInsets.bottom
         )
+    }
+
+    val state: StateFlow<SettingsUiState> = combine(baseState, tastesState) { ui, tastes ->
+        ui.copy(tastes = tastes)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     private fun save(block: suspend SettingsRepository.() -> Unit) {
@@ -429,5 +449,154 @@ class SettingsViewModel @Inject constructor(
         setSafeInsetRightDp(right)
         setSafeInsetTopDp(top)
         setSafeInsetBottomDp(bottom)
+    }
+
+    /** Loads genres, currently liked artists, and similar artists for «Уточнить музыкальные предпочтения» (#14). */
+    fun openTastes() {
+        tastesState.update { it.copy(loading = true, error = false, artistQuery = "", artistSearchResults = emptyList()) }
+        viewModelScope.launch {
+            try {
+                val savedGenres = settings.preferredGenres.first()
+                likedArtistsRepository.loadCached()
+                val rawGenres = coroutineScope {
+                    val genresJob = async { likedArtistsRepository.getGenres() }
+                    val likedJob = async { runCatching { likedArtistsRepository.refresh() }.getOrDefault(false) }
+                    likedJob.await()
+                    genresJob.await()
+                }
+                val genres = rawGenres
+                    .flatMap { top -> listOf(top) + top.subGenres.take(2) }
+                    .mapNotNull { dto ->
+                        val id = dto.id.trim()
+                        val title = dto.localizedTitle().trim()
+                        if (id.isNotEmpty() && title.isNotEmpty()) GenreItem(id, title) else null
+                    }
+                    .distinctBy { it.id }
+                    .take(28)
+
+                val likedArtists = likedArtistsRepository.artists.value
+                val likedIds = likedArtists.mapNotNullTo(mutableSetOf()) { it.idString }
+                val similar = mutableListOf<ArtistDto>()
+                for (seed in likedArtists.take(2)) {
+                    val sid = seed.idString ?: continue
+                    val list = likedArtistsRepository.getSimilarArtists(sid)
+                    similar += list
+                }
+                val mergedArtists = (likedArtists + similar)
+                    .filter { !it.idString.isNullOrBlank() && !it.name.isNullOrBlank() }
+                    .distinctBy { it.idString }
+                    .take(40)
+
+                tastesState.update {
+                    it.copy(
+                        loading = false,
+                        error = genres.isEmpty() && mergedArtists.isEmpty(),
+                        genres = genres,
+                        selectedGenres = savedGenres,
+                        artists = mergedArtists,
+                        selectedArtistIds = likedIds
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                Log.w("SettingsViewModel", "Failed to load tastes", e)
+                tastesState.update { it.copy(loading = false, error = true) }
+            } catch (e: retrofit2.HttpException) {
+                Log.w("SettingsViewModel", "Failed to load tastes", e)
+                tastesState.update { it.copy(loading = false, error = true) }
+            } catch (e: IllegalStateException) {
+                Log.w("SettingsViewModel", "Failed to load tastes", e)
+                tastesState.update { it.copy(loading = false, error = true) }
+            }
+        }
+    }
+
+    fun toggleTasteGenre(id: String) {
+        tastesState.update { state ->
+            val next = if (id in state.selectedGenres) state.selectedGenres - id else state.selectedGenres + id
+            state.copy(selectedGenres = next)
+        }
+    }
+
+    fun toggleTasteArtist(artist: ArtistDto) {
+        val id = artist.idString ?: return
+        var newlyAdded = false
+        tastesState.update { state ->
+            val nextIds = if (id in state.selectedArtistIds) {
+                state.selectedArtistIds - id
+            } else {
+                newlyAdded = true
+                state.selectedArtistIds + id
+            }
+            val nextPool = (listOf(artist) + state.artists).filter { it.idString != null }.distinctBy { it.idString }
+            state.copy(selectedArtistIds = nextIds, artists = nextPool)
+        }
+        if (newlyAdded) {
+            viewModelScope.launch {
+                val more = likedArtistsRepository.getSimilarArtists(id)
+                if (more.isEmpty()) return@launch
+                tastesState.update { state ->
+                    val expanded = (state.artists + more)
+                        .filter { !it.idString.isNullOrBlank() && !it.name.isNullOrBlank() }
+                        .distinctBy { it.idString }
+                        .take(50)
+                    state.copy(artists = expanded)
+                }
+            }
+        }
+    }
+
+    fun onTasteArtistQueryChange(query: String) {
+        tastesState.update { it.copy(artistQuery = query) }
+        tasteSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            tastesState.update { it.copy(artistSearchResults = emptyList(), searchingArtists = false) }
+            return
+        }
+        tasteSearchJob = viewModelScope.launch {
+            try {
+                delay(300L)
+                tastesState.update { it.copy(searchingArtists = true) }
+                val artists = searchRepository.search(trimmed).artists
+                tastesState.update { it.copy(artistSearchResults = artists, searchingArtists = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                tastesState.update { it.copy(searchingArtists = false) }
+            }
+        }
+    }
+
+    fun saveTastes(onDone: () -> Unit) {
+        val snapshot = tastesState.value
+        if (snapshot.saving) return
+        tastesState.update { it.copy(saving = true) }
+        viewModelScope.launch {
+            try {
+                val initialIds = likedArtistsRepository.artists.value.mapNotNullTo(mutableSetOf()) { it.idString }
+                val selectedIds = snapshot.selectedArtistIds
+                val pool = (snapshot.artists + snapshot.artistSearchResults + likedArtistsRepository.artists.value)
+                    .filter { it.idString != null }
+                    .associateBy { it.idString!! }
+                val toAdd = (selectedIds - initialIds).mapNotNull { pool[it] }
+                val toRemove = initialIds - selectedIds
+                settings.setPreferredGenres(snapshot.selectedGenres)
+                likedArtistsRepository.syncBatch(toAdd, toRemove)
+                playbackController.restartWaveAfterCurrent()
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                Log.w("SettingsViewModel", "Failed to save tastes", e)
+            } catch (e: retrofit2.HttpException) {
+                Log.w("SettingsViewModel", "Failed to save tastes", e)
+            } catch (e: IllegalStateException) {
+                Log.w("SettingsViewModel", "Failed to save tastes", e)
+            } finally {
+                tastesState.update { it.copy(saving = false) }
+            }
+        }
     }
 }

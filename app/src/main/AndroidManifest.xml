@@ -69,6 +69,7 @@
 
     <application
         android:name=".YandexMusicApp"
+        android:appCategory="audio"
         android:requestLegacyExternalStorage="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="true"
@@ -93,6 +94,11 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <!-- "Play <query> on Yandex Music Lite" from the assistant -->
             <intent-filter>

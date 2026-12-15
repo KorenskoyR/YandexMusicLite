@@ -4,6 +4,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +60,9 @@ import com.korenskoy.yandexmusic.presentation.hifi.AppDialog
 import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiKnob
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.utils.currentWindowSizeDp
 
@@ -83,6 +89,7 @@ private val Low = Sizes(72.dp, 88.dp, 22.sp, 15.sp, 20.sp, 48.dp, 8.dp, false)
  */
 @Composable
 fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: () -> Unit, onClose: () -> Unit) {
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AppDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -98,12 +105,15 @@ fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: 
         Box(
             Modifier
                 .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides))
                 .padding(if (wide) 24.dp else 0.dp),
             contentAlignment = if (wide) Alignment.Center else Alignment.BottomCenter
         ) {
             val palette = HiFi.palette
             val shape = if (wide) RoundedCornerShape(32.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
             Column(
                 Modifier
                     .then(if (wide) Modifier.widthIn(max = 700.dp) else Modifier)
@@ -111,12 +121,14 @@ fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: 
                     .clip(shape)
                     .background(palette.sheetFill)
                     .border(1.dp, palette.glassBorder, shape)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
                     .then(if (wide) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = sizes.gap + 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Content(state, sizes, onRetry, onOpenSettings, onClose)
+            }
             }
         }
     }

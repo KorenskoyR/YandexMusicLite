@@ -27,6 +27,9 @@ object AppPresence {
     @Volatile
     var playerServiceRunning: Boolean = false
 
+    @Volatile
+    var callActiveOrCooldownProvider: (() -> Boolean)? = null
+
     val canStartPlayback: Boolean
         get() = visibleActivities > 0 || playerServiceRunning
 }
@@ -97,8 +100,8 @@ class BluetoothAutoplay @Inject constructor(
             if (auth.getToken().isNullOrEmpty() || playback.isPlaying.value) return@launch
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val audioMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
-            // Never resume or autoplay over a phone call / HFP SCO session (#23)
-            if (AudioFocusBridge.isCallAudioMode(audioMode)) return@launch
+            // Never resume or autoplay over a phone call / HFP SCO session or within 2s cooldown (#23, #57)
+            if (AudioFocusBridge.isCallAudioMode(audioMode) || AppPresence.callActiveOrCooldownProvider?.invoke() == true) return@launch
             // Back within seconds of going away: the music it paused plays on
             if (BluetoothAutoplayRules.canResumeBlip(audioMode, AppPresence.canStartPlayback) && playback.resumeAfterOutputBlip()) {
                 Log.i(TAG, "The output came back at once: the music plays on")

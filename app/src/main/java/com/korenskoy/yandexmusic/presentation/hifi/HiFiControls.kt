@@ -129,10 +129,11 @@ fun Modifier.hifiSoftShadow(
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
             val body = Path().apply { addOutline(outline) }
-            val shadow = Path().apply { addPath(body, Offset(0f, elevation.toPx() / 3f)) }
+            val radius = elevation.toPx().coerceIn(1f, 24.dp.toPx())
+            val shadow = Path().apply { addPath(body, Offset(0f, radius / 3f)) }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color.toArgb()
-                maskFilter = BlurMaskFilter(elevation.toPx().coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+                maskFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
             }
             onDrawBehind {
                 clipPath(body, ClipOp.Difference) {
@@ -429,15 +430,17 @@ fun HiFiSegmented(options: List<String>, selectedIndex: Int, onSelect: (Int) -> 
     ) {
         val inset = 3.dp
         val segment = (maxWidth - inset * 2) / options.size
-        val offset by animateDpAsState(segment * selectedIndex, HiFiMotion.spring(), label = "segment")
-        Box(
-            modifier = Modifier
-                .padding(inset)
-                .offset { IntOffset(offset.roundToPx(), 0) }
-                .width(segment)
-                .fillMaxHeight()
-                .hifiAnodized(RoundedCornerShape(19.dp))
-        )
+        if (selectedIndex in options.indices) {
+            val offset by animateDpAsState(segment * selectedIndex, HiFiMotion.spring(), label = "segment")
+            Box(
+                modifier = Modifier
+                    .padding(inset)
+                    .offset { IntOffset(offset.roundToPx(), 0) }
+                    .width(segment)
+                    .fillMaxHeight()
+                    .hifiAnodized(RoundedCornerShape(19.dp))
+            )
+        }
         // Each option is touched over the whole height of the track, not only over the piece inside it
         Row(Modifier.fillMaxSize().padding(horizontal = inset)) {
             options.forEachIndexed { index, label ->

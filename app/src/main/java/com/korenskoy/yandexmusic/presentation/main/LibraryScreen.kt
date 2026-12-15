@@ -96,6 +96,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -190,7 +191,9 @@ fun LibraryScreen(
     /** A section open from the start (screenshots): LIKED, DOWNLOADED, PLAYLISTS, ALBUMS or LOCAL. */
     initialSection: String? = null,
     /** The view "Музыка с устройства" opens on (screenshots). */
-    initialLocalView: Int = 0
+    initialLocalView: Int = 0,
+    carModalMode: Boolean = false,
+    bottomPaddingOverride: Dp? = null
 ) {
     var showSettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showProgressModal by remember { mutableStateOf(false) }
@@ -204,7 +207,7 @@ fun LibraryScreen(
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val contentStart = 20.dp
     val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottom = if (isLandscape) DockClearance + navigationBar else (if (hasActiveTrack) 168.dp else 100.dp)
+    val contentBottom = bottomPaddingOverride ?: if (isLandscape) DockClearance + navigationBar else (if (hasActiveTrack) 168.dp else 100.dp)
     // One rule for phones, tablets and head units: as many columns as the width holds cards of a readable size
     val columns = com.korenskoy.yandexmusic.presentation.hifi.Adaptive.gridColumns(com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp - 2 * contentStart.value.toInt())
     val downloaded = downloadedTracks ?: remember(tracks, downloadedTrackIds) { tracks.filter { downloadedTrackIds.contains(it.idString) } }
@@ -219,7 +222,7 @@ fun LibraryScreen(
             likedTrackIds = likedTrackIds,
             downloadedTrackIds = downloadedTrackIds,
             // The page keeps above the navigation bar itself
-            contentBottom = if (isLandscape) DockClearance else contentBottom,
+            contentBottom = bottomPaddingOverride ?: if (isLandscape) DockClearance else contentBottom,
             onBack = onClosePlaylist,
             onPlay = onPlayPlaylist,
             onTrackClick = onPlaylistTrackClick,
@@ -246,7 +249,7 @@ fun LibraryScreen(
         val listPadding = PaddingValues(start = contentStart, end = 20.dp, bottom = contentBottom)
         when (shown) {
             null -> Box(Modifier.fillMaxSize()) {
-            val statusBar = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
+            val statusBar = if (carModalMode) 0.dp else WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
             val density = LocalDensity.current
             val list = rememberLazyListState()
             val collapse by rememberHeaderCollapse(list)
@@ -254,17 +257,27 @@ fun LibraryScreen(
                 state = list,
                 modifier = Modifier
                     .fillMaxSize()
-                    .fadeUnderHeader({ with(density) { (statusBar + LibraryFadeStart).toPx() } }, with(density) { LibraryFadeLength.toPx() }),
-                contentPadding = PaddingValues(start = contentStart, end = 20.dp, top = statusBar + LibraryFadeStart + LibraryFadeLength + 2.dp, bottom = contentBottom)
+                    .then(
+                        if (carModalMode) Modifier
+                        else Modifier.fadeUnderHeader({ with(density) { (statusBar + LibraryFadeStart).toPx() } }, with(density) { LibraryFadeLength.toPx() })
+                    ),
+                contentPadding = PaddingValues(
+                    start = contentStart,
+                    end = 20.dp,
+                    top = if (carModalMode) 8.dp else statusBar + LibraryFadeStart + LibraryFadeLength + 2.dp,
+                    bottom = contentBottom
+                )
             ) {
-                item(key = "buttons") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        MetalPillButton(stringResource(R.string.library_listen), onPlayAllClick, Modifier.weight(1f), icon = Icons.Rounded.PlayArrow)
-                        GlassPillButton(stringResource(R.string.library_shuffle), onShuffleClick, Modifier.weight(1f), icon = Icons.Rounded.Shuffle)
+                if (!carModalMode) {
+                    item(key = "buttons") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            MetalPillButton(stringResource(R.string.library_listen), onPlayAllClick, Modifier.weight(1f), icon = Icons.Rounded.PlayArrow)
+                            GlassPillButton(stringResource(R.string.library_shuffle), onShuffleClick, Modifier.weight(1f), icon = Icons.Rounded.Shuffle)
+                        }
                     }
                 }
                 item(key = "sections") {
-                    Column(Modifier.padding(top = 14.dp)) {
+                    Column(Modifier.padding(top = if (carModalMode) 0.dp else 14.dp)) {
                         SectionRow(Icons.Rounded.Favorite, stringResource(R.string.library_liked), tracks.size) { sectionName = LibrarySection.LIKED.name }
                         SectionRow(Icons.Rounded.DownloadDone, stringResource(R.string.library_downloaded), downloaded.size) { sectionName = LibrarySection.DOWNLOADED.name }
                         SectionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.library_playlists_row), playlists.size + savedPlaylists.size) { sectionName = LibrarySection.PLAYLISTS.name }
@@ -295,19 +308,21 @@ fun LibraryScreen(
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(start = contentStart, end = 20.dp, top = statusBar + 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HiFiCollapsingTitle(stringResource(R.string.library_title), collapse = { collapse }, modifier = Modifier.weight(1f))
-                if (downloadState == DownloadQueueState.RUNNING) {
-                    HiFiWellButton(onClick = { showProgressModal = true }, contentDescription = stringResource(R.string.download_progress_modal_zagruzka_kollektsii)) {
-                        HiFiActivityIndicator(size = 18.dp)
+            if (!carModalMode) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = contentStart, end = 20.dp, top = statusBar + 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HiFiCollapsingTitle(stringResource(R.string.library_title), collapse = { collapse }, modifier = Modifier.weight(1f))
+                    if (downloadState == DownloadQueueState.RUNNING) {
+                        HiFiWellButton(onClick = { showProgressModal = true }, contentDescription = stringResource(R.string.download_progress_modal_zagruzka_kollektsii)) {
+                            HiFiActivityIndicator(size = 18.dp)
+                        }
+                        Spacer(Modifier.width(10.dp))
                     }
-                    Spacer(Modifier.width(10.dp))
-                }
-                HiFiWellButton(onClick = { showSettings = true }, contentDescription = stringResource(R.string.library_settings)) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = HiFi.palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(20.dp))
+                    HiFiWellButton(onClick = { showSettings = true }, contentDescription = stringResource(R.string.library_settings)) {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, tint = HiFi.palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(20.dp))
+                    }
                 }
             }
             }

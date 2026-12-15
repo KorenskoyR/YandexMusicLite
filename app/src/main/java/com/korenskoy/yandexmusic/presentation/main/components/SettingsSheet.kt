@@ -17,8 +17,6 @@ import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsets
 import com.korenskoy.yandexmusic.data.player.BackgroundWork
@@ -46,39 +44,27 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -126,7 +112,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -135,13 +120,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.presentation.hifi.AppDialog
@@ -158,9 +142,6 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiSegmented
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiSwitch
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiType
 import com.korenskoy.yandexmusic.presentation.hifi.IconPlaque
-import com.korenskoy.yandexmusic.presentation.hifi.LocalHiFiLite
-import com.korenskoy.yandexmusic.presentation.hifi.hifiGrain
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val SOURCE_URL = "https://github.com/KorenskoyR/YandexMusicLite"
@@ -181,19 +162,15 @@ fun SettingsSheet(
     // Two panes (the sections beside the page) only where both have room: a lying window of a split screen
     // (480 dp) cut the page's choices and buttons; narrower ones go page by page, as standing
     val twoPanes = isLandscape && com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp >= SETTINGS_TWO_PANES_DP
-    val lite = LocalHiFiLite.current
     val palette = HiFi.palette
     val context = LocalContext.current
     LaunchedEffect(Unit) { AppIntegrity.probeUi(context) }
-    val scope = rememberCoroutineScope()
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     LaunchedEffect(visible.currentState, visible.targetState) {
         if (!visible.targetState && visible.isIdle) onDismiss()
     }
     val close = { visible.targetState = false }
 
-    val density = LocalDensity.current
-    val dragOffset = remember { Animatable(0f) }
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var pageName by rememberSaveable { mutableStateOf(initialPage?.name) }
@@ -208,7 +185,7 @@ fun SettingsSheet(
         // Lying, a sub-page steps back to its page in the pane
         BackHandler(enabled = twoPanes && page?.parent != null) { pageName = page?.parent?.name }
         Box(Modifier.fillMaxSize()) {
-            AnimatedVisibility(visibleState = visible, enter = fadeIn(HiFiMotion.standard()), exit = fadeOut(HiFiMotion.standard())) {
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -216,60 +193,41 @@ fun SettingsSheet(
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close)
                 )
             }
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     // Clear of every system bar on any side (a car's own panel on the left, a camera cutout, bottom nav bar);
                     // applied to the full-size container so Alignment.Center stays strictly inside the safe area
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(
-                            if (isLandscape) WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical
-                            else WindowInsetsSides.Horizontal + WindowInsetsSides.Top
-                        )
-                    ),
-                contentAlignment = if (isLandscape) Alignment.Center else Alignment.BottomCenter
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                contentAlignment = Alignment.Center
             ) {
+                val veryNarrow = maxWidth < 380.dp
+                val narrow = maxWidth < 440.dp
+                val maxSafeHeight = (maxHeight * if (veryNarrow) 0.96f else 0.92f).coerceAtLeast(240.dp)
                 AnimatedVisibility(
                     visibleState = visible,
-                    enter = slideInVertically(HiFiMotion.large()) { it },
-                    exit = slideOutVertically(HiFiMotion.standard()) { it }
+                    enter = HiFiMotion.windowEnter(),
+                    exit = HiFiMotion.windowExit(),
+                    modifier = Modifier.padding(horizontal = if (veryNarrow) 4.dp else if (narrow) 10.dp else 16.dp, vertical = if (veryNarrow) 8.dp else 14.dp)
                 ) {
-                    val sheetShape = if (isLandscape) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+                    val sheetShape = RoundedCornerShape(28.dp)
                     Column(
                         modifier = Modifier
-                            .then(if (isLandscape) Modifier.widthIn(max = 980.dp).fillMaxWidth(0.94f).fillMaxHeight(0.94f) else Modifier.fillMaxWidth().fillMaxHeight())
-                            .padding(top = if (isLandscape) 0.dp else 24.dp)
-                            .offset { IntOffset(0, dragOffset.value.roundToInt()) }
+                            .testTag("settings_window")
+                            .then(
+                                if (twoPanes) Modifier.widthIn(max = 980.dp).fillMaxWidth(0.94f)
+                                else if (veryNarrow) Modifier.fillMaxWidth()
+                                else Modifier.widthIn(max = 580.dp).fillMaxWidth(if (narrow) 0.96f else 0.92f)
+                            )
+                            .wrapContentHeight()
+                            .heightIn(max = maxSafeHeight)
                             .clip(sheetShape)
                             .background(palette.sheetFill)
-                            .hifiGrain(enabled = !lite, alpha = 0.35f)
+                            .border(1.dp, palette.glassBorder, sheetShape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
                     ) {
-                    // Header: drag it down to close
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .draggable(
-                                orientation = Orientation.Vertical,
-                                state = rememberDraggableState { delta ->
-                                    scope.launch { dragOffset.snapTo((dragOffset.value + delta).coerceAtLeast(0f)) }
-                                },
-                                onDragStopped = {
-                                    if (dragOffset.value > with(density) { 120.dp.toPx() }) close()
-                                    else scope.launch { dragOffset.animateTo(0f, HiFiMotion.spring()) }
-                                }
-                            )
-                    ) {
-                        Box(
-                            Modifier
-                                .padding(top = 10.dp)
-                                .size(width = 40.dp, height = 5.dp)
-                                .clip(CircleShape)
-                                .background(palette.textPrimary.copy(alpha = 0.28f))
-                                .align(Alignment.CenterHorizontally)
-                        )
                         Row(
-                            Modifier.fillMaxWidth().padding(start = if (!twoPanes && page != null) 12.dp else 20.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                            Modifier.fillMaxWidth().padding(start = if (!twoPanes && page != null) 12.dp else 20.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val sub = page.takeIf { !twoPanes }
@@ -292,68 +250,62 @@ fun SettingsSheet(
                                 Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                             }
                         }
-                    }
 
-                    if (twoPanes) {
-                        val open = page ?: SettingsPage.PLAYBACK
-                        Row(Modifier.fillMaxWidth().weight(1f).padding(start = 12.dp, end = 16.dp)) {
-                            Column(
-                                Modifier
-                                    .width(300.dp)
-                                    .fillMaxHeight()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(top = 8.dp, bottom = 16.dp)
-                                    .selectableGroup()
-                            ) {
-                                SectionNavItem(SettingsPage.ACCOUNT, state.accountName.ifEmpty { stringResource(R.string.settings_group_account) }, accountSummary(state), open == SettingsPage.ACCOUNT) { pageName = it.name }
-                                SectionNavItem(SettingsPage.PLAYBACK, stringResource(R.string.settings_section_playback), playbackSummary(state), open == SettingsPage.PLAYBACK || open.parent == SettingsPage.PLAYBACK) { pageName = it.name }
-                                SectionNavItem(SettingsPage.INTERFACE, stringResource(R.string.settings_section_interface), interfaceSummary(state), open == SettingsPage.INTERFACE) { pageName = it.name }
-                                SectionNavItem(SettingsPage.ABOUT, stringResource(R.string.settings_group_about), aboutSummary(), open == SettingsPage.ABOUT || open.parent == SettingsPage.ABOUT) { pageName = it.name }
+                        if (twoPanes) {
+                            val open = page ?: SettingsPage.PLAYBACK
+                            Row(Modifier.fillMaxWidth().weight(1f, fill = false).padding(start = 12.dp, end = 16.dp)) {
+                                Column(
+                                    Modifier
+                                        .width(300.dp)
+                                        .wrapContentHeight()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(top = 8.dp, bottom = 16.dp)
+                                        .selectableGroup()
+                                ) {
+                                    SectionNavItem(SettingsPage.ACCOUNT, state.accountName.ifEmpty { stringResource(R.string.settings_group_account) }, accountSummary(state), open == SettingsPage.ACCOUNT) { pageName = it.name }
+                                    SectionNavItem(SettingsPage.PLAYBACK, stringResource(R.string.settings_section_playback), playbackSummary(state), open == SettingsPage.PLAYBACK || open.parent == SettingsPage.PLAYBACK) { pageName = it.name }
+                                    SectionNavItem(SettingsPage.INTERFACE, stringResource(R.string.settings_section_interface), interfaceSummary(state), open == SettingsPage.INTERFACE) { pageName = it.name }
+                                    SectionNavItem(SettingsPage.ABOUT, stringResource(R.string.settings_group_about), aboutSummary(), open == SettingsPage.ABOUT || open.parent == SettingsPage.ABOUT) { pageName = it.name }
+                                }
+                                Spacer(Modifier.width(16.dp))
+                                AnimatedContent(
+                                    targetState = open,
+                                    transitionSpec = { HiFiMotion.windowContentTransition() },
+                                    label = "settings_section",
+                                    modifier = Modifier.weight(1f).wrapContentHeight()
+                                ) { shown ->
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .verticalScroll(rememberScrollState())
+                                            .animateContentSize(HiFiMotion.windowSize())
+                                            .padding(bottom = 18.dp)
+                                    ) {
+                                        // A sub-page in the pane has its own way back
+                                        shown.parent?.let { parent -> SubPageHeader(shown) { pageName = parent.name } }
+                                        SettingsPageContent(shown, state, pageActions) { pageName = it.name }
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(16.dp))
+                        } else {
                             AnimatedContent(
-                                targetState = open,
-                                transitionSpec = { fadeIn(HiFiMotion.standard()) togetherWith fadeOut(HiFiMotion.quick()) },
-                                label = "settings_section",
-                                modifier = Modifier.weight(1f).fillMaxHeight()
+                                targetState = page,
+                                transitionSpec = { HiFiMotion.windowContentTransition() },
+                                label = "settings_page",
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
                             ) { shown ->
                                 Column(
                                     Modifier
-                                        .fillMaxSize()
+                                        .fillMaxWidth()
                                         .verticalScroll(rememberScrollState())
-                                        .navigationBarsPadding()
-                                        .padding(bottom = 20.dp)
+                                        .animateContentSize(HiFiMotion.windowSize())
+                                        .padding(start = 16.dp, end = 16.dp, bottom = 18.dp)
                                 ) {
-                                    // A sub-page in the pane has its own way back
-                                    shown.parent?.let { parent -> SubPageHeader(shown) { pageName = parent.name } }
-                                    SettingsPageContent(shown, state, pageActions) { pageName = it.name }
+                                    if (shown == null) RootPage(state) { pageName = it.name }
+                                    else SettingsPageContent(shown, state, pageActions) { pageName = it.name }
                                 }
                             }
                         }
-                    } else {
-                        AnimatedContent(
-                            targetState = page,
-                            transitionSpec = {
-                                val forward = targetState != null
-                                if (lite) fadeIn(HiFiMotion.quick()) togetherWith fadeOut(HiFiMotion.quick())
-                                else (slideInHorizontally(HiFiMotion.standard()) { w -> if (forward) w / 4 else -w / 4 } + fadeIn(HiFiMotion.standard())) togetherWith
-                                    (slideOutHorizontally(HiFiMotion.standard()) { w -> if (forward) -w / 4 else w / 4 } + fadeOut(HiFiMotion.quick()))
-                            },
-                            label = "settings_page",
-                            modifier = Modifier.fillMaxWidth().weight(1f)
-                        ) { shown ->
-                            Column(
-                                Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .navigationBarsPadding()
-                                    .padding(start = 16.dp, end = 16.dp, bottom = 28.dp)
-                            ) {
-                                if (shown == null) RootPage(state) { pageName = it.name }
-                                else SettingsPageContent(shown, state, pageActions) { pageName = it.name }
-                            }
-                        }
-                    }
                     }
                 }
             }
@@ -395,6 +347,7 @@ private val SettingsPage.titleRes: Int
         SettingsPage.ABOUT -> R.string.settings_group_about
         SettingsPage.SUPPORT -> R.string.support_title
         SettingsPage.EQUALIZER -> R.string.settings_equalizer
+        SettingsPage.TASTES -> R.string.settings_tastes_title
     }
 
 private val SettingsPage.icon: ImageVector
@@ -405,6 +358,7 @@ private val SettingsPage.icon: ImageVector
         SettingsPage.ABOUT -> Icons.Rounded.Info
         SettingsPage.SUPPORT -> Icons.Rounded.FavoriteBorder
         SettingsPage.EQUALIZER -> Icons.Rounded.Equalizer
+        SettingsPage.TASTES -> Icons.Rounded.AutoAwesome
     }
 
 /** The actions a page uses, with the ones that need the sheet (confirmations, closing) wired to it. */
@@ -526,7 +480,15 @@ private fun SectionNavItem(page: SettingsPage, title: String, summary: String, s
 private fun ColumnScope.SettingsPageContent(page: SettingsPage, state: SettingsUiState, actions: SettingsActions, onOpen: (SettingsPage) -> Unit) {
     when (page) {
         SettingsPage.ACCOUNT -> AccountPage(state, actions)
-        SettingsPage.PLAYBACK -> PlaybackPage(state, actions, onEqualizer = { onOpen(SettingsPage.EQUALIZER) })
+        SettingsPage.PLAYBACK -> PlaybackPage(
+            state = state,
+            actions = actions,
+            onEqualizer = { onOpen(SettingsPage.EQUALIZER) },
+            onTastes = {
+                actions.onOpenTastes()
+                onOpen(SettingsPage.TASTES)
+            }
+        )
         SettingsPage.INTERFACE -> InterfacePage(state, actions)
         SettingsPage.ABOUT -> AboutPage(state, actions, onSupport = { onOpen(SettingsPage.SUPPORT) })
         SettingsPage.SUPPORT -> SupportPage()
@@ -534,6 +496,7 @@ private fun ColumnScope.SettingsPageContent(page: SettingsPage, state: SettingsU
             state.appEqualizer.copy(systemAvailable = state.equalizerAvailable, systemName = state.equalizerApp),
             actions.equalizer
         )
+        SettingsPage.TASTES -> TastesPage(state.tastes, actions, onSaved = { onOpen(SettingsPage.PLAYBACK) })
     }
 }
 
@@ -569,7 +532,12 @@ private fun ColumnScope.AccountPage(state: SettingsUiState, actions: SettingsAct
 }
 
 @Composable
-private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsActions, onEqualizer: () -> Unit = {}) {
+private fun ColumnScope.PlaybackPage(
+    state: SettingsUiState,
+    actions: SettingsActions,
+    onEqualizer: () -> Unit = {},
+    onTastes: () -> Unit = {}
+) {
     SettingsGroup(stringResource(R.string.settings_g_sound)) {
         SoundQualityRow(state.compatibleSound, actions.onCompatibleSoundChange)
         CrossfadeRow(state.crossfadeSeconds, actions.onCrossfadeChange)
@@ -610,6 +578,12 @@ private fun ColumnScope.PlaybackPage(state: SettingsUiState, actions: SettingsAc
     }
     if (state.autoStart) SettingsNote(stringResource(R.string.settings_autostart_note))
     SettingsGroup(stringResource(R.string.settings_g_content)) {
+        SettingsRow(
+            icon = Icons.Rounded.AutoAwesome,
+            title = stringResource(R.string.settings_tastes_title),
+            subtitle = stringResource(R.string.settings_tastes_subtitle),
+            onClick = onTastes
+        )
         SwitchRow(Icons.Rounded.Explicit, stringResource(R.string.settings_explicit), stringResource(R.string.settings_explicit_hint), state.skipExplicit, actions.onSkipExplicitChange)
         SwitchRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_skip_ai), stringResource(R.string.settings_skip_ai_hint), state.skipAi, actions.onSkipAiChange)
         SwitchRow(Icons.Rounded.CheckCircle, stringResource(R.string.settings_original_versions), stringResource(R.string.settings_original_versions_desc), state.censorBypassEnabled, actions.onCensorBypassChange)
@@ -944,7 +918,7 @@ private fun ThemeAppearanceRow(state: SettingsUiState, actions: SettingsActions)
                                 current / 60,
                                 current % 60,
                                 true
-                            ).show()
+                            ).apply { setCanceledOnTouchOutside(true) }.show()
                         }
                     )
                     Spacer(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
@@ -959,7 +933,7 @@ private fun ThemeAppearanceRow(state: SettingsUiState, actions: SettingsActions)
                                 current / 60,
                                 current % 60,
                                 true
-                            ).show()
+                            ).apply { setCanceledOnTouchOutside(true) }.show()
                         }
                     )
                 }

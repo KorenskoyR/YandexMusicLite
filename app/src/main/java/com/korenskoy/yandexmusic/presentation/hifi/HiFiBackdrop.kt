@@ -41,11 +41,14 @@ private object GrainTexture {
         }
         Bitmap.createBitmap(pixels, SIZE, SIZE, Bitmap.Config.ARGB_8888).asImageBitmap()
     }
+    val brush: ShaderBrush by lazy {
+        ShaderBrush(ImageShader(bitmap, TileMode.Repeated, TileMode.Repeated))
+    }
 }
 
 /** Grain on top of whatever was drawn before; skipped in light mode. */
 fun Modifier.hifiGrain(enabled: Boolean, alpha: Float = 0.5f): Modifier = if (!enabled) this else drawWithCache {
-    val brush = ShaderBrush(ImageShader(GrainTexture.bitmap, TileMode.Repeated, TileMode.Repeated))
+    val brush = GrainTexture.brush
     onDrawWithContent {
         drawContent()
         drawRect(brush, alpha = alpha)
@@ -86,7 +89,7 @@ fun HiFiBackdrop(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = (if (palette.isDark) 0.55f else 0.20f) * intensity }
-                    .blur(90.dp, BlurredEdgeTreatment.Rectangle)
+                    .blur(48.dp, BlurredEdgeTreatment.Rectangle)
             )
         }
         Box(

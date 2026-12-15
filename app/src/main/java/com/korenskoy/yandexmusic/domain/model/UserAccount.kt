@@ -2,6 +2,9 @@ package com.korenskoy.yandexmusic.domain.model
 
 import kotlinx.serialization.Serializable
 
+/** Maximum offline window (24h) during which cached downloads stay playable after the last online Plus verification. */
+const val PLUS_OFFLINE_GRACE_MS = 24L * 60L * 60L * 1000L
+
 @Serializable
 data class UserAccount(
     val uid: String,
@@ -12,7 +15,9 @@ data class UserAccount(
     val lastActiveTimestamp: Long = System.currentTimeMillis(),
     val hasPlus: Boolean = false,
     /** When the server last said whether the account has Plus; 0 — never (an old account, no answer yet). */
-    val plusCheckedAt: Long = 0L
+    val plusCheckedAt: Long = 0L,
+    /** Subscription expiration timestamp in epoch millis when reported by the server, or null if omitted. */
+    val plusExpiresAt: Long? = null
 ) {
     /**
      * The server has said there is no Plus: the app does not play. Never true without a clear answer — no network
@@ -20,6 +25,22 @@ data class UserAccount(
      */
     val plusMissing: Boolean
         get() = plusCheckedAt > 0L && !hasPlus
+
+    /** True until the server has confirmed subscription status at least once. */
+    val isPlusUnverified: Boolean
+        get() = plusCheckedAt <= 0L
+
+    /** True when the 24h offline verification grace period has elapsed. */
+    fun isPlusGraceExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        plusCheckedAt <= 0L || (nowMs - plusCheckedAt) > PLUS_OFFLINE_GRACE_MS
+
+    /** True when the server reported an expiration timestamp that has already passed. */
+    fun isPlusSubscriptionExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        plusExpiresAt != null && plusExpiresAt <= nowMs
+
+    /** Strict Plus check: active subscription, verified online within the last 24 hours, and not expired. */
+    fun hasVerifiedActivePlus(nowMs: Long = System.currentTimeMillis()): Boolean =
+        hasPlus && !isPlusGraceExpired(nowMs) && !isPlusSubscriptionExpired(nowMs)
 
     /**
      * False until the server has told who this is: right after sign-in the account carries a provisional

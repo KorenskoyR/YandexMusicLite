@@ -21,5 +21,7 @@
         <domain includeSubdomains="true">cdnvideo.ru</domain>
         <domain includeSubdomains="true">streamr.ru</domain>
         <domain includeSubdomains="false">23.105.238.4</domain>
+        <!-- datacenter.by redirects Радиус FM HTTPS stream to http://media2.datacenter.by:8002 -->
+        <domain includeSubdomains="true">datacenter.by</domain>
     </domain-config>
 </network-security-config>

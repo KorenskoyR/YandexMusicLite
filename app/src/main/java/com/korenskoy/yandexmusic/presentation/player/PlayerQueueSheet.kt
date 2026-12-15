@@ -3,36 +3,30 @@ package com.korenskoy.yandexmusic.presentation.player
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackTitleLine
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.korenskoy.yandexmusic.utils.cover
 import com.korenskoy.yandexmusic.utils.CoverSize
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
 import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
-import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.fillMaxSize
 import com.korenskoy.yandexmusic.presentation.hifi.hifiPress
 import com.korenskoy.yandexmusic.presentation.hifi.reorderHandle
@@ -48,21 +42,16 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,7 +73,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -94,7 +82,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -102,7 +89,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.korenskoy.yandexmusic.R
@@ -131,7 +117,7 @@ internal fun QueueSheet(
 ) {
     // Back closes the sheet first; the predictive gesture lowers it under the finger
     val back = rememberPredictiveBack(enabled = visible, onBack = onDismiss)
-    AnimatedVisibility(visible = visible, enter = fadeIn(HiFiMotion.standard()), exit = fadeOut(HiFiMotion.quick())) {
+    AnimatedVisibility(visible = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -141,15 +127,20 @@ internal fun QueueSheet(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(HiFiMotion.large()) { it },
-        exit = slideOutVertically(HiFiMotion.standard()) { it },
+        enter = HiFiMotion.windowEnter(),
+        exit = HiFiMotion.windowExit(),
         modifier = Modifier.fillMaxSize()
     ) {
-        val insetSides = if (fullHeight) WindowInsetsSides.Horizontal + WindowInsetsSides.Top else WindowInsetsSides.Horizontal
-        Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides)),
-            contentAlignment = Alignment.BottomCenter
+        val maxHeightFraction = if (fullHeight) 0.92f else 0.86f
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.Center
         ) {
+            val veryNarrow = maxWidth < 380.dp
+            val narrow = maxWidth < 440.dp
+            val maxSafeHeight = (maxHeight * maxHeightFraction).coerceAtLeast(220.dp)
             QueueSheetContent(
                 split = split,
                 isPlaying = isPlaying,
@@ -161,10 +152,16 @@ internal fun QueueSheet(
                 onMove = onMove,
                 onLoadMore = onLoadMore,
                 modifier = Modifier
+                    .padding(horizontal = if (veryNarrow) 4.dp else if (narrow) 10.dp else 16.dp, vertical = if (veryNarrow) 8.dp else 14.dp)
+                    .testTag("queue_window")
                     .graphicsLayer { translationY = back.value * 160.dp.toPx() }
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .fillMaxHeight(if (fullHeight) 0.94f else 0.78f)
+                    .then(
+                        if (veryNarrow) Modifier.fillMaxWidth()
+                        else Modifier.widthIn(max = 560.dp).fillMaxWidth(if (narrow) 0.96f else 0.92f)
+                    )
+                    .wrapContentHeight()
+                    .heightIn(max = maxSafeHeight)
+                    .animateContentSize(HiFiMotion.windowSize())
             )
         }
     }
@@ -198,12 +195,6 @@ private fun QueueSheetContent(
         }
     }
 
-    // Pull the sheet down by its header to close it
-    val density = LocalDensity.current
-    val drag = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    val closeAt = with(density) { 120.dp.toPx() }
-    val dismiss by rememberUpdatedState(onDismiss)
     val total = split.next.size + if (split.current != null) 1 else 0
     val subtitle = listOfNotNull(
         sourceLabel.takeIf { it.isNotEmpty() },
@@ -211,59 +202,37 @@ private fun QueueSheetContent(
     ).joinToString(" · ")
 
     val palette = HiFi.palette
-    val topRim = palette.glassBorder
+    val shape = RoundedCornerShape(28.dp)
     Column(
         modifier
-            .offset { IntOffset(0, drag.value.roundToInt()) }
-            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+            .clip(shape)
             .background(palette.sheetFill)
-            .drawBehind { drawLine(topRim, Offset(28.dp.toPx(), 0.5f), Offset(size.width - 28.dp.toPx(), 0.5f), 1f) }
+            .border(1.dp, palette.glassBorder, shape)
             // Swallow taps so they do not reach the scrim behind the sheet
             .pointerInput(Unit) { detectTapGestures { } }
     ) {
-        Column(
-            Modifier.draggable(
-                orientation = Orientation.Vertical,
-                state = rememberDraggableState { delta -> scope.launch { drag.snapTo((drag.value + delta).coerceAtLeast(0f)) } },
-                onDragStopped = {
-                    if (drag.value > closeAt) dismiss()
-                    else drag.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
-                }
-            )
-        ) {
-            Box(
-                Modifier
-                    .padding(top = 10.dp)
-                    .size(width = 40.dp, height = 5.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .clip(CircleShape)
-                    .background(palette.textPrimary.copy(alpha = 0.28f))
-            )
-            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val compact = com.korenskoy.yandexmusic.utils.currentWindowSizeDp().heightDp < 440
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.player_queue_title),
-                        color = palette.textPrimary,
-                        fontSize = if (compact) 20.sp else 26.sp,
-                        lineHeight = if (compact) 26.sp else 32.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.02).em
-                    )
-                    Text(subtitle, color = palette.textSecondary, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                GlassCircleButton(onClick = onDismiss, contentDescription = stringResource(R.string.cd_zakryt), size = 44.dp) {
-                    Icon(Icons.Default.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                }
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val compact = com.korenskoy.yandexmusic.utils.currentWindowSizeDp().heightDp < 440
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.player_queue_title),
+                    color = palette.textPrimary,
+                    fontSize = if (compact) 20.sp else 26.sp,
+                    lineHeight = if (compact) 26.sp else 32.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.02).em
+                )
+                Text(subtitle, color = palette.textSecondary, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            GlassCircleButton(onClick = onDismiss, contentDescription = stringResource(R.string.cd_zakryt), size = 44.dp) {
+                Icon(Icons.Default.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
             }
         }
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(
-                bottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding() + 16.dp
-            )
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            contentPadding = PaddingValues(bottom = 12.dp)
         ) {
             split.current?.let { now ->
                 item(key = "now_caption") { QueueCaption(stringResource(R.string.full_player_seychas_igraet), top = 12.dp) }

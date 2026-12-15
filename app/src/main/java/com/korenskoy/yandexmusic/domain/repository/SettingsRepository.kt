@@ -168,6 +168,13 @@ interface SettingsRepository {
     val safeInsetBottomDp: Flow<Int> get() = flowOf(0)
     suspend fun setSafeInsetBottomDp(dp: Int) {}
 
+    /** Preferred genre ids selected in taste refinement settings. */
+    val preferredGenres: Flow<Set<String>> get() = flowOf(emptySet())
+    suspend fun setPreferredGenres(genres: Set<String>) {}
+
+    /** Removes all per-profile settings belonging to [uid] without touching device-wide storage paths. */
+    suspend fun clearProfileSettings(uid: String) {}
+
     companion object {
         const val MAX_SAFE_INSET_DP = 1200
         const val DEFAULT_CROSSFADE_SECONDS = 3
@@ -181,6 +188,6 @@ interface SettingsRepository {
         const val MAX_UI_SCALE = 2.0f
         const val DEFAULT_AUTO_CHECK_UPDATES = true
         const val DEFAULT_ROAD_RESERVE_MB = 100
-        val ROAD_RESERVE_SIZES_MB = listOf(0, 100, 300, 500, 1024)
+        val ROAD_RESERVE_SIZES_MB = listOf(0, 30, 100, 300, 500, 1024)
     }
 }

@@ -200,6 +200,36 @@ object SpectrumMath {
     fun isPlayed(i: Int, n: Int, progress: Float): Boolean = i.toFloat() / n < progress
 }
 
+private class SpectrumRingCache(val bars: Int) {
+    val dx = FloatArray(bars)
+    val dy = FloatArray(bars)
+    val outline = FloatArray(bars)
+    val halfPeriod = FloatArray(bars)
+    val low = FloatArray(bars)
+    val phase = FloatArray(bars)
+    val loadWeight = FloatArray(bars)
+
+    init {
+        val twoPi = 2.0 * PI
+        for (i in 0 until bars) {
+            val angle = (i.toDouble() / bars) * twoPi - PI / 2.0
+            dx[i] = cos(angle).toFloat()
+            dy[i] = sin(angle).toFloat()
+            val theta = twoPi * i / bars
+            outline[i] = (0.55 + 0.25 * (0.5 + 0.5 * cos(3 * theta + 0.7)) + 0.2 * barHash(i, 1)).toFloat()
+            halfPeriod[i] = (0.62 + 0.7 * barHash(i, 2)).toFloat()
+            low[i] = (0.18 + 0.2 * barHash(i, 3)).toFloat()
+            phase[i] = (twoPi * barHash(i, 4)).toFloat()
+            loadWeight[i] = (0.79 + 0.21 * barHash(i, 5)).toFloat()
+        }
+    }
+
+    private fun barHash(i: Int, salt: Int): Double {
+        val x = sin(i * 12.9898 + salt * 78.233) * 43758.5453
+        return x - floor(x)
+    }
+}
+
 /**
  * A ring of [bars] strokes around a knob: an equalizer and the track progress in one. One Canvas draw
  * per frame; the clock only runs while playing or loading (and never in light mode).
@@ -218,6 +248,7 @@ fun SpectrumRing(
 ) {
     val lite = LocalHiFiLite.current
     val animate = !lite && mode != RingMode.Paused
+    val cache = remember(bars) { SpectrumRingCache(bars) }
     val clock: State<Float> = if (animate) {
         val transition = rememberInfiniteTransition(label = "spectrum")
         transition.animateFloat(
@@ -231,23 +262,39 @@ fun SpectrumRing(
     }
     Canvas(modifier = modifier) {
         val t = clock.value
-        val c = Offset(size.width / 2f, size.height / 2f)
+        val cx = size.width / 2f
+        val cy = size.height / 2f
         val stroke = barWidth.toPx()
         val maxRadius = (size.minDimension / 2f - stroke / 2f).coerceAtLeast(0f)
         val inner = innerRadius.toPx().coerceAtMost(maxRadius)
         val maxLen = maxLength.toPx().coerceAtMost((maxRadius - inner).coerceAtLeast(0f))
-        val played = progress().coerceIn(0f, 1f)
+        val playedCount = (progress().coerceIn(0f, 1f) * bars)
+        val twoPi = (2.0 * PI).toFloat()
+        val piF = PI.toFloat()
+        val playingBreath = if (mode == RingMode.Playing) {
+            (0.86f + 0.18f * (0.5f - 0.5f * cos(twoPi * t / 3.2f))) * 0.96f
+        } else 0f
+        val loadingBreath = if (mode == RingMode.Loading) {
+            0.22f + 0.78f * (0.5f - 0.5f * cos(twoPi * t / 1.4f))
+        } else 0f
+
         for (i in 0 until bars) {
-            val angle = (i.toFloat() / bars) * 2f * PI.toFloat() - PI.toFloat() / 2f
-            val dx = cos(angle)
-            val dy = sin(angle)
-            val len = SpectrumMath.level(i, bars, t, mode) * maxLen
-            val start = Offset(c.x + dx * inner, c.y + dy * inner)
-            val end = Offset(c.x + dx * (inner + len), c.y + dy * (inner + len))
+            val level = when (mode) {
+                RingMode.Paused -> 0f
+                RingMode.Playing -> {
+                    val swing = 0.5f - 0.5f * cos(piF * t / cache.halfPeriod[i] + cache.phase[i])
+                    val own = cache.low[i] + (1f - cache.low[i]) * swing
+                    (cache.outline[i] * own * playingBreath).coerceIn(0.08f, 1f)
+                }
+                RingMode.Loading -> (cache.loadWeight[i] * loadingBreath).coerceIn(0f, 1f)
+            }
+            val rEnd = inner + level * maxLen
+            val dx = cache.dx[i]
+            val dy = cache.dy[i]
             drawLine(
-                color = if (SpectrumMath.isPlayed(i, bars, played)) playedColor else restColor,
-                start = start,
-                end = end,
+                color = if (i < playedCount) playedColor else restColor,
+                start = Offset(cx + dx * inner, cy + dy * inner),
+                end = Offset(cx + dx * rEnd, cy + dy * rEnd),
                 strokeWidth = stroke,
                 cap = StrokeCap.Round
             )

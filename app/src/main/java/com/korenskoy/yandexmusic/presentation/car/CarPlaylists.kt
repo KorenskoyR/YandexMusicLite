@@ -152,7 +152,7 @@ internal fun CarPlaylistsPanel(u: Scale, playlists: CarPlaylists, track: TrackDe
                 Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_zakryt), tint = palette.textPrimary, modifier = Modifier.size(u(24f)))
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(u(4f))) {
+        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(u(4f))) {
             item(key = "new") { NewPlaylistRow(u) { naming = true } }
             if (playlists.playlists.isEmpty()) {
                 item(key = "none") {

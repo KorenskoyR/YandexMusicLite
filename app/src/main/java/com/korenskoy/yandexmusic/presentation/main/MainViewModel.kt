@@ -106,6 +106,8 @@ class MainViewModel @Inject constructor(
 
     val isAuthorized = authRepository.isAuthorized()
         .stateIn(viewModelScope, SharingStarted.Eagerly, authRepository.getToken() != null)
+    val activeAccount = authRepository.activeAccount
+    val isOnline: StateFlow<Boolean> = networkMonitor.isConnectedFlow
 
     // region Library
 
@@ -404,6 +406,7 @@ class MainViewModel @Inject constructor(
             while (true) {
                 delay(LibrarySyncPolicy.WHILE_SHOWN_MS)
                 session.syncLibraryIfStale(LibrarySyncPolicy.WHILE_SHOWN_MS)
+                session.ensurePlusVerifiedPeriodic()
             }
         }
     }
@@ -411,8 +414,13 @@ class MainViewModel @Inject constructor(
     /** No Plus (the server said so): the app shows how to get it instead of the music. */
     val plusMissing: StateFlow<Boolean> = playbackController.plusMissing
 
+    /** Strict Plus gate (#23): requires active subscription verified <= 24h ago and not expired. */
+    val plusBlocked: StateFlow<Boolean> = playbackController.plusBlocked
+
     private val _plusChecking = MutableStateFlow(false)
-    val plusChecking: StateFlow<Boolean> = _plusChecking.asStateFlow()
+    val plusChecking: StateFlow<Boolean> = combine(_plusChecking, session.plusCheckInProgress) { local, sessionBusy ->
+        local || sessionBusy
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** «Проверить снова»: asks the server now. */
     fun recheckPlus() {

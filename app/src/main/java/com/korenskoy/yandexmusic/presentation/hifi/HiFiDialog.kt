@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,6 +27,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -35,6 +38,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -104,7 +108,22 @@ fun AppDialog(
             if (extraInsets.isZero) {
                 content()
             } else {
-                Box(Modifier.fillMaxSize().extraSafeInsetsPadding(), contentAlignment = Alignment.Center) {
+                val backdropModifier = if (properties.dismissOnClickOutside) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissRequest
+                    )
+                } else {
+                    Modifier
+                }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .extraSafeInsetsPadding()
+                        .then(backdropModifier),
+                    contentAlignment = Alignment.Center
+                ) {
                     content()
                 }
             }
@@ -131,14 +150,23 @@ fun HiFiAlertDialog(
     content: (@Composable () -> Unit)? = null
 ) {
     val palette = HiFi.palette
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AppDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest
+                ),
             contentAlignment = Alignment.Center
         ) {
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
             Column(
                 Modifier
                     .padding(horizontal = 16.dp, vertical = 16.dp)
@@ -146,7 +174,8 @@ fun HiFiAlertDialog(
                     .clip(HiFiDialogDefaults.Shape)
                     .background(palette.dialogContainer)
                     .border(1.dp, palette.hairline, HiFiDialogDefaults.Shape)
-                    .padding(22.dp)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .padding(20.dp)
             ) {
                 Text(title, color = palette.textPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
                 if (content != null) {
@@ -176,7 +205,7 @@ fun HiFiAlertDialog(
                         }
                     }
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(18.dp))
                 FlowRow(
                     Modifier.align(Alignment.End),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -186,6 +215,7 @@ fun HiFiAlertDialog(
                     dismiss?.invoke()
                     confirm()
                 }
+            }
             }
         }
     }

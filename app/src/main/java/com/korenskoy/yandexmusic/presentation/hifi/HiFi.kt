@@ -5,12 +5,20 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -18,6 +26,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 
 @Immutable
@@ -222,19 +231,30 @@ object HiFi {
 
 /** Four speeds and one curve for the whole app (board "Переходы и плавность"). */
 object HiFiMotion {
-    const val QUICK = 120
-    const val STANDARD = 220
-    const val LARGE = 350
+    const val QUICK = 100
+    const val STANDARD = 180
+    const val LARGE = 240
     /** Background tint follows a new cover slowly so the change is barely noticed. */
-    const val TINT = 700
+    const val TINT = 550
 
     val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
     fun <T> quick(): TweenSpec<T> = tween(QUICK, easing = Easing)
     fun <T> standard(): TweenSpec<T> = tween(STANDARD, easing = Easing)
     fun <T> large(): TweenSpec<T> = tween(LARGE, easing = Easing)
+    fun <T> windowSize(): TweenSpec<T> = tween(220, easing = Easing)
     fun <T> tint(): TweenSpec<T> = tween(TINT, easing = Easing)
-    fun <T> spring(): SpringSpec<T> = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+    fun <T> spring(): SpringSpec<T> = spring(dampingRatio = 0.88f, stiffness = 620f)
+
+    fun scrimEnter(): EnterTransition = fadeIn(standard())
+    fun scrimExit(): ExitTransition = fadeOut(quick())
+    fun windowEnter(): EnterTransition = fadeIn(standard()) + scaleIn(standard(), initialScale = 0.96f, transformOrigin = TransformOrigin.Center)
+    fun windowExit(): ExitTransition = fadeOut(quick()) + scaleOut(quick(), targetScale = 0.97f, transformOrigin = TransformOrigin.Center)
+    fun windowContentTransition(): ContentTransform = ContentTransform(
+        targetContentEnter = fadeIn(standard()),
+        initialContentExit = fadeOut(quick()),
+        sizeTransform = SizeTransform(clip = true) { _, _ -> windowSize() }
+    )
 }
 
 /**

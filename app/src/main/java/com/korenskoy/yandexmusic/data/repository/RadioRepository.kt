@@ -1,53 +1,120 @@
 package com.korenskoy.yandexmusic.data.repository
 
-import androidx.datastore.preferences.core.stringPreferencesKey
-import dagger.hilt.android.qualifiers.ApplicationContext
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.RadioStation
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.catch
-import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.radioDataStore: DataStore<Preferences> by preferencesDataStore(name = "radio_settings")
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
-class RadioRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+class RadioRepository private constructor(
+    private val context: Context,
+    private val authRepository: AuthRepository?,
+    @Suppress("UNUSED_PARAMETER") internalTag: Byte
 ) {
-    private val FAVORITES_KEY = stringSetPreferencesKey("favorite_station_ids")
-    private val LAST_KEY = stringPreferencesKey("last_station_id")
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        authRepository: AuthRepository
+    ) : this(context, authRepository, 0)
 
-    /** The station that played last: «Радио» in the car starts it again. */
-    val lastStationId: Flow<String?> = context.radioDataStore.data
-        .catch { exception -> if (exception is IOException) emit(emptyPreferences()) else throw exception }
-        .map { prefs -> prefs[LAST_KEY] }
+    constructor(context: Context) : this(context, null, 0)
 
-    suspend fun setLastStation(stationId: String) {
-        context.radioDataStore.edit { prefs -> prefs[LAST_KEY] = stationId }
-    }
+    private val migrationMutex = Mutex()
 
-    val favoriteStationIds: Flow<Set<String>> = context.radioDataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
+    private fun currentUid(): String =
+        authRepository?.getActiveAccount()?.uid?.takeIf { it.isNotBlank() } ?: DEFAULT_UID
+
+    private val activeUidFlow: Flow<String> = (authRepository?.activeAccount?.map {
+        it?.uid?.takeIf { uid -> uid.isNotBlank() } ?: DEFAULT_UID
+    } ?: flowOf(DEFAULT_UID)).distinctUntilChanged()
+
+    private fun favoritesKey(uid: String) = stringSetPreferencesKey("u_${uid}__favorite_station_ids")
+    private fun lastKey(uid: String) = stringPreferencesKey("u_${uid}__last_station_id")
+
+    private suspend fun ensureMigrated(uid: String) {
+        if (uid == DEFAULT_UID) return
+        val snapshot = context.radioDataStore.data
+            .catch { exception -> if (exception is IOException) emit(emptyPreferences()) else throw exception }
+            .first()
+        if (snapshot[MIGRATED_KEY] == true) return
+        migrationMutex.withLock {
+            val latest = context.radioDataStore.data
+                .catch { exception -> if (exception is IOException) emit(emptyPreferences()) else throw exception }
+                .first()
+            if (latest[MIGRATED_KEY] == true) return@withLock
+            context.radioDataStore.edit { prefs ->
+                if (prefs[MIGRATED_KEY] == true) return@edit
+                prefs[LEGACY_FAVORITES_KEY]?.let { favs ->
+                    val target = favoritesKey(uid)
+                    if (prefs[target] == null) prefs[target] = favs
+                    prefs.remove(LEGACY_FAVORITES_KEY)
+                }
+                prefs[LEGACY_LAST_KEY]?.let { last ->
+                    val target = lastKey(uid)
+                    if (prefs[target] == null) prefs[target] = last
+                    prefs.remove(LEGACY_LAST_KEY)
+                }
+                prefs[MIGRATED_KEY] = true
             }
         }
-        .map { prefs ->
-            prefs[FAVORITES_KEY] ?: emptySet()
+    }
+
+    /** The station that played last: «Радио» in the car starts it again. */
+    val lastStationId: Flow<String?> = activeUidFlow.flatMapLatest { uid ->
+        ensureMigrated(uid)
+        context.radioDataStore.data
+            .catch { exception -> if (exception is IOException) emit(emptyPreferences()) else throw exception }
+            .map { prefs -> prefs[lastKey(uid)] }
+    }
+
+    suspend fun setLastStation(stationId: String) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        context.radioDataStore.edit { prefs -> prefs[lastKey(uid)] = stationId }
+    }
+
+    val favoriteStationIds: Flow<Set<String>> = activeUidFlow.flatMapLatest { uid ->
+        ensureMigrated(uid)
+        context.radioDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { prefs -> prefs[favoritesKey(uid)] ?: emptySet() }
+    }
+
+    suspend fun clearProfile(uid: String) {
+        if (uid.isBlank()) return
+        context.radioDataStore.edit { prefs ->
+            prefs.remove(favoritesKey(uid))
+            prefs.remove(lastKey(uid))
         }
+    }
 
     // Bundled logos come from verified sources: the stations' official sites, the Radio Record stations API
     // and the logo files of the stations' own Wikipedia articles. A station without a logo
@@ -65,6 +132,8 @@ class RadioRepository @Inject constructor(
             RadioStation("rus_wave", "Русская Волна", "Internet", "https://ru1.volna.top/RuWave128", "", RadioCategory.POPULAR, iconRes = R.drawable.radio_rus_wave, brandColorStart = 0xFF103A88, brandColorEnd = 0xFF0E94B8, loudness = -8.3, format = "MP3 128"),
             RadioStation("marusya_fm", "Маруся ФМ", "91.4 FM", "https://radio-holding.ru:9433/marusya_default", "", RadioCategory.POPULAR, iconRes = R.drawable.radio_marusya_fm, brandColorStart = 0xFFBA1C60, brandColorEnd = 0xFFF26634, loudness = -7.8, format = "MP3 128"),
             RadioStation("pilot_fm", "Радио Пилот", "100.4 FM", "https://online.pilotfm.ru/pilot", "", RadioCategory.POPULAR, iconRes = R.drawable.radio_pilot_fm, brandColorStart = 0xFF123256, brandColorEnd = 0xFFF07A24, loudness = -12.8, format = "MP3 128"),
+            RadioStation("pravda_radio", "Правда Радио", "99.0 FM", "https://stream2.datacenter.by/gomelskayapravda", "", RadioCategory.POPULAR, iconRes = R.drawable.radio_pravda_radio, brandColorStart = 0xFF7F1012, brandColorEnd = 0xFFD32F2F, loudness = -11.0, format = "MP3 192"),
+            RadioStation("radius_fm", "Радиус FM", "103.7 FM", "https://stream2.datacenter.by/radiusfm_main", "", RadioCategory.POPULAR, iconRes = R.drawable.radio_radius_fm, brandColorStart = 0xFF0D3B8E, brandColorEnd = 0xFFE65100, loudness = -10.8, format = "AAC 192"),
 
             // DANCE
             RadioStation("record", "Radio Record", "98.4 FM", "https://radiorecord.hostingradio.ru/rr_main96.aacp", "", RadioCategory.DANCE, iconRes = R.drawable.radio_record, brandColorStart = 0xFF431407, brandColorEnd = 0xFFF97316, loudness = -7.8, format = "AAC 96"),
@@ -75,6 +144,7 @@ class RadioRepository @Inject constructor(
             RadioStation("record_russian_mix", "Record Russian Mix", "Internet", "https://radiorecord.hostingradio.ru/rus96.aacp", "", RadioCategory.DANCE, iconRes = R.drawable.radio_record_russian_mix, brandColorStart = 0xFF7F1D1D, brandColorEnd = 0xFFF97316, loudness = -7.6, format = "AAC 96"),
             RadioStation("dfm_disco_90", "DFM Диско 90-х", "Internet", "https://dfm-disc90.hostingradio.ru/disc9096.aacp", "", RadioCategory.DANCE, iconRes = R.drawable.radio_dfm_disco_90, brandColorStart = 0xFF1E3A8A, brandColorEnd = 0xFFDB2777, loudness = -8.7, format = "AAC 96"),
             RadioStation("studio_21", "Studio 21", "89.9 FM", "https://stream.studio21.ru/studio2196.aacp", "", RadioCategory.DANCE, iconRes = R.drawable.radio_studio_21, brandColorStart = 0xFF450A0A, brandColorEnd = 0xFFDC2626, loudness = -11.6, format = "AAC 96"),
+            RadioStation("frisky", "Frisky Radio", "Internet", "https://stream.frisky.friskyradio.com/", "", RadioCategory.DANCE, iconRes = R.drawable.radio_frisky, brandColorStart = 0xFF160B36, brandColorEnd = 0xFF6D105B, loudness = -10.5, format = "MP3 96"),
 
             // ROCK
             RadioStation("maximum", "Радио MAXIMUM", "103.7 FM", "https://maximum.hostingradio.ru/maximum96.aacp", "https://upload.wikimedia.org/wikipedia/ru/8/89/Radio_Maximum_logo.png", RadioCategory.ROCK, iconRes = R.drawable.radio_maximum, brandColorStart = 0xFF450A0A, brandColorEnd = 0xFFB91C1C, loudness = -9.4, format = "AAC 96"),
@@ -118,33 +188,49 @@ class RadioRepository @Inject constructor(
     }
 
     suspend fun addFavorite(stationId: String) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val key = favoritesKey(uid)
         context.radioDataStore.edit { prefs ->
-            val currentFavorites = prefs[FAVORITES_KEY] ?: emptySet()
+            val currentFavorites = prefs[key] ?: emptySet()
             val newFavorites = currentFavorites.toMutableSet()
             newFavorites.add(stationId)
-            prefs[FAVORITES_KEY] = newFavorites
+            prefs[key] = newFavorites
         }
     }
 
     suspend fun removeFavorite(stationId: String) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val key = favoritesKey(uid)
         context.radioDataStore.edit { prefs ->
-            val currentFavorites = prefs[FAVORITES_KEY] ?: emptySet()
+            val currentFavorites = prefs[key] ?: emptySet()
             val newFavorites = currentFavorites.toMutableSet()
             newFavorites.remove(stationId)
-            prefs[FAVORITES_KEY] = newFavorites
+            prefs[key] = newFavorites
         }
     }
 
     suspend fun toggleFavorite(stationId: String) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val key = favoritesKey(uid)
         context.radioDataStore.edit { prefs ->
-            val currentFavorites = prefs[FAVORITES_KEY] ?: emptySet()
+            val currentFavorites = prefs[key] ?: emptySet()
             val newFavorites = currentFavorites.toMutableSet()
             if (newFavorites.contains(stationId)) {
                 newFavorites.remove(stationId)
             } else {
                 newFavorites.add(stationId)
             }
-            prefs[FAVORITES_KEY] = newFavorites
+            prefs[key] = newFavorites
         }
+    }
+
+    private companion object {
+        const val DEFAULT_UID = "default"
+        val LEGACY_FAVORITES_KEY = stringSetPreferencesKey("favorite_station_ids")
+        val LEGACY_LAST_KEY = stringPreferencesKey("last_station_id")
+        val MIGRATED_KEY = booleanPreferencesKey("radio_profile_migrated_v1173")
     }
 }

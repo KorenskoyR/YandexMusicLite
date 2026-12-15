@@ -317,7 +317,6 @@
     <string name="car_label">В АВТО</string>
     <string name="car_next">Далее</string>
     <string name="car_source_wave">Моя волна</string>
-    <string name="car_source_liked">Любимое</string>
     <string name="car_source_radio">Радио</string>
     <string name="car_source_hits">Хиты</string>
     <string name="car_source_downloaded">Скачанные</string>
@@ -1004,4 +1003,20 @@
     <string name="settings_storage_path_no_space">На этом накопителе нет свободного места</string>
     <string name="settings_storage_grant_all_files">Разрешить доступ к файлам</string>
     <string name="settings_storage_candidates">Найденные тома:</string>
+    <string name="plus_checking_startup">Проверяем подписку Яндекс Плюс…</string>
+    <string name="plus_offline_title">Нужна проверка подписки</string>
+    <string name="plus_offline_why">Для профиля %1$s прошло больше 24 часов без онлайн-подтверждения Яндекс Плюса. Подключите интернет для продолжения.</string>
+    <string name="search_corrected_banner">Показаны результаты для «%1$s»</string>
+    <string name="artist_like">Добавить исполнителя в «Мне нравится»</string>
+    <string name="artist_unlike">Убрать исполнителя из «Мне нравится»</string>
+    <string name="artist_like_failed">Не удалось обновить лайк исполнителя</string>
+    <string name="settings_reserve_estimate_flac_30mb">~1 трек в максимальном качестве или ~5 треков в совместимом</string>
+    <string name="settings_tastes_title">Уточнить музыкальные предпочтения</string>
+    <string name="settings_tastes_subtitle">Любимые жанры и исполнители для Моей волны</string>
+    <string name="tastes_intro">Выберите любимые жанры и исполнителей — волна перестроится с учётом вашего выбора.</string>
+    <string name="tastes_genres_title">Жанры</string>
+    <string name="tastes_artists_title">Исполнители</string>
+    <string name="tastes_artist_search_hint">Найти исполнителя…</string>
+    <string name="tastes_save_and_refresh">Сохранить и обновить волну</string>
+    <string name="car_source_music">Музыка</string>
 </resources>
