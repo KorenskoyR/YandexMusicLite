@@ -308,6 +308,8 @@ class CallAndAssistantWatch(
         private const val LEGACY_MODE_POLL_MS = 500L
         private const val CALL_COOLDOWN_MS = 2_000L
         internal const val FRESH_MIC_WINDOW_MS = 3_000L
+        /** AudioAttributes.USAGE_ASSISTANT (API 26+): kept as a constant for minSdk 25 lint safety. */
+        private const val USAGE_ASSISTANT = 16
 
         internal fun isScoCallConnected(scoState: Int): Boolean =
             scoState == AudioManager.SCO_AUDIO_STATE_CONNECTED
@@ -315,7 +317,7 @@ class CallAndAssistantWatch(
         internal fun shouldTreatPlaybackAsAssistant(usages: Collection<Int>, ownSessionId: Int): Boolean =
             ownSessionId >= 0 &&
                 AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE !in usages &&
-                AudioAttributes.USAGE_ASSISTANT in usages
+                USAGE_ASSISTANT in usages
 
         internal fun evaluateStrictAssistant(
             hasNavigationPlayback: Boolean,
@@ -342,7 +344,7 @@ class CallAndAssistantWatch(
             AudioAttributes.USAGE_NOTIFICATION -> "NOTIF"
             AudioAttributes.USAGE_NOTIFICATION_RINGTONE -> "RINGTONE"
             AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE -> "NAV"
-            AudioAttributes.USAGE_ASSISTANT -> "ASSISTANT"
+            USAGE_ASSISTANT -> "ASSISTANT"
             else -> "U$usage"
         }
 
