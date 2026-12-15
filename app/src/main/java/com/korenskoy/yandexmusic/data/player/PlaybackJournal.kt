@@ -30,6 +30,10 @@ class PlaybackJournal(
     ) {
         // A crash report tells what the player did just before
         com.korenskoy.yandexmusic.data.crash.CrashLog.recentPlayback = ::recentForCrash
+        com.korenskoy.yandexmusic.data.crash.CrashLog.nonFatalSink = { tag, summary ->
+            record(Kind.NON_FATAL, detail = "$tag: $summary")
+        }
+        com.korenskoy.yandexmusic.data.crash.CrashLog.lastStopSummary = { lastPause()?.cause?.name }
     }
 
     enum class Kind {
@@ -88,7 +92,15 @@ class PlaybackJournal(
         /** The trial stayed silent: back to the device; [Event.valueMs] until the next try. */
         RETURN_FAILED,
         /** «Запуск с устройством»: [Event.detail] the signal and what came of it. */
-        AUTOSTART
+        AUTOSTART,
+        /** AudioFocus transition or call/assistant snapshot: [Event.detail]. */
+        FOCUS,
+        /** MusicService foreground promise / lifecycle event: [Event.detail]. */
+        SERVICE,
+        /** ExoPlayer playback suppression reason: [Event.detail]. */
+        SUPPRESSED,
+        /** Caught critical non-fatal error: [Event.detail]. */
+        NON_FATAL
     }
 
     data class Event(
@@ -206,6 +218,14 @@ class PlaybackJournal(
         record(Kind.PAUSED, title, count = cause.ordinal, detail = if (outputGone) null else said?.second)
     }
 
+    /** Records an explicit stop() / stopAndClear() while playing so stops by NO_PLUS or car transport are visible. */
+    @Synchronized
+    fun recordExplicitStop(cause: StopCause, title: String?, detail: String? = null) {
+        expected = null
+        lastPause = Pause(cause, now())
+        record(Kind.PAUSED, title, count = cause.ordinal, detail = detail)
+    }
+
     /** The playing track sounds (again): a pause the listener did not ask for is over, and how long it was is told. */
     @Synchronized
     fun onPlaying(title: String?) {
@@ -305,8 +325,14 @@ class PlaybackJournal(
     internal fun recentForCrash(): String {
         val format = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
         return events.takeLast(CRASH_EVENTS).joinToString("\n") { e ->
-            listOfNotNull(format.format(java.util.Date(e.atMs)), e.kind.name, e.title?.let { "«$it»" }, e.detail, e.valueMs.takeIf { it != 0L }?.let { "$it мс" })
-                .joinToString(" ")
+            listOfNotNull(
+                format.format(java.util.Date(e.atMs)),
+                e.kind.name,
+                e.cause?.name,
+                e.title?.let { "«$it»" },
+                e.detail,
+                e.valueMs.takeIf { it != 0L }?.let { "$it мс" }
+            ).joinToString(" ")
         }
     }
 
@@ -364,7 +390,7 @@ class PlaybackJournal(
         const val WINDOW_MS = 60 * 60_000L
         private const val MAX_SHOWN = 100
         /** Events a crash report carries. */
-        private const val CRASH_EVENTS = 15
+        private const val CRASH_EVENTS = 30
         private const val MAX_KEPT = 1_000
         private const val PLAYED_STEP_MS = 10_000L
         /** A pause said this long before the player paused is still the one meant. */

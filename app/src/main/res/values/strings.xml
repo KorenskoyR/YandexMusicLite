@@ -1019,4 +1019,15 @@
     <string name="tastes_artist_search_hint">Найти исполнителя…</string>
     <string name="tastes_save_and_refresh">Сохранить и обновить волну</string>
     <string name="car_source_music">Музыка</string>
+    <string name="download_all_no_plus">Скачивание недоступно: проверьте подписку Яндекс Плюс</string>
+    <string name="download_all_already_running">Загрузка коллекции уже выполняется</string>
+    <string name="download_all_already_running_progress">Загрузка коллекции уже идёт (%1$d из %2$d)</string>
+    <string name="download_all_empty">В разделе «Мне нравится» пока нет треков</string>
+    <string name="download_all_empty_offline">Нет сохранённого списка «Мне нравится» — подключите интернет</string>
+    <string name="download_all_started">Загрузка коллекции запущена (%1$d трек.)</string>
+    <string name="download_all_waiting_network">Загрузка в очереди (%1$d трек.) — начнётся при появлении сети</string>
+    <string name="journal_event_focus">Аудиофокус: %1$s</string>
+    <string name="journal_event_service">Сервис: %1$s</string>
+    <string name="journal_event_suppressed">%1$s — подавление звука плеера (%2$s)</string>
+    <string name="journal_event_non_fatal">Предупреждение: %1$s</string>
 </resources>

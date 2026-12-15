@@ -56,11 +56,7 @@ class AssistantMicDetector {
         nowMs: Long = SystemClock.elapsedRealtime()
     ): Event? {
         if (ownVoiceSessionActive) return null
-        val assistantSources = setOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
-        )
+        val assistantSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         val currentIds = recordings.asSequence()
             .filter { it.audioSource in assistantSources && it.sessionId !in baselineSessionIds }
             .map { it.sessionId }
@@ -83,6 +79,19 @@ class AssistantMicDetector {
     }
 
     @Synchronized
+    fun isFreshAssistantMic(
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        maxAgeMs: Long = CallAndAssistantWatch.FRESH_MIC_WINDOW_MS
+    ): Boolean {
+        val started = activeStartedAtMs ?: return false
+        return activeExternalSessionIds.isNotEmpty() && (nowMs - started) in 0L..maxAgeMs
+    }
+
+    @Synchronized
+    fun activeSourcesSummary(): String =
+        if (activeExternalSessionIds.isEmpty()) "none" else activeExternalSessionIds.joinToString(",")
+
+    @Synchronized
     fun reset() {
         baselineSessionIds.clear()
         activeExternalSessionIds = emptySet()
@@ -91,8 +100,8 @@ class AssistantMicDetector {
 }
 
 /**
- * Watches phone calls, HFP SCO audio channels, external assistant playback, and new external mic sessions
- * to handle head units (Voyah/Twix, Teyes/FYT) that omit or delay standard Android AudioFocus callbacks (#4, #8, #57).
+ * Watches phone calls, HFP SCO audio channels, external assistant playback, and new external voice-recognition
+ * sessions to handle head units (Voyah/Twix, Teyes/FYT) without ever pausing on navigation guidance or DVR mics.
  */
 class CallAndAssistantWatch(
     private val context: Context,
@@ -114,14 +123,21 @@ class CallAndAssistantWatch(
     private var modeInCall = false
 
     @Volatile
+    private var hasNavigationPlayback = false
+
+    @Volatile
     private var playbackAssistantActive = false
+
+    @Volatile
+    private var activeUsagesSnapshot: List<Int> = emptyList()
+
+    @Volatile
+    private var activeMicSourcesSnapshot: List<Int> = emptyList()
 
     @Volatile
     private var lastCallEndedAtMs = 0L
 
     private var interruptActive = false
-    private var interruptStartedAtMs = 0L
-    private var interruptWasAssistantOnly = false
     private var endDebounceJob: Job? = null
     private var legacyModePollJob: Job? = null
 
@@ -134,18 +150,42 @@ class CallAndAssistantWatch(
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
             val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_DISCONNECTED)
-            scoConnected = state == AudioManager.SCO_AUDIO_STATE_CONNECTED ||
-                state == AudioManager.SCO_AUDIO_STATE_CONNECTING
-            evaluateState(fromAssistantMic = false)
+            val nextSco = isScoCallConnected(state)
+            if (nextSco != scoConnected) {
+                scoConnected = nextSco
+                evaluateCallState()
+            }
         }
     }
 
-    fun isAssistantActive(): Boolean = playbackAssistantActive || micDetector.isAssistantMicActive
+    private fun safeElapsedMs(): Long = try {
+        SystemClock.elapsedRealtime()
+    } catch (_: RuntimeException) {
+        0L
+    }
 
-    fun isCallOrAssistantActive(): Boolean = modeInCall || scoConnected || isAssistantActive()
+    fun isCallActive(): Boolean = modeInCall || scoConnected
 
-    fun isCallActiveOrCooldown(nowMs: Long = SystemClock.elapsedRealtime()): Boolean =
+    fun isStrictAssistantInterrupt(nowMs: Long = safeElapsedMs()): Boolean = evaluateStrictAssistant(
+        hasNavigationPlayback = hasNavigationPlayback,
+        hasAssistantPlayback = playbackAssistantActive,
+        isFreshAssistantMic = micDetector.isFreshAssistantMic(nowMs, FRESH_MIC_WINDOW_MS)
+    )
+
+    fun isAssistantActive(): Boolean = isStrictAssistantInterrupt()
+
+    fun isCallOrAssistantActive(): Boolean = isCallActive() || isStrictAssistantInterrupt()
+
+    fun isCallActiveOrCooldown(nowMs: Long = safeElapsedMs()): Boolean =
         modeInCall || scoConnected || (lastCallEndedAtMs > 0L && (nowMs - lastCallEndedAtMs) <= CALL_COOLDOWN_MS)
+
+    fun diagnosticSnapshot(): String {
+        val mode = runCatching { audioManager?.mode ?: AudioManager.MODE_NORMAL }.getOrDefault(AudioManager.MODE_NORMAL)
+        val usages = activeUsagesSnapshot.joinToString(",", prefix = "[", postfix = "]") { usageName(it) }
+        val mics = activeMicSourcesSnapshot.joinToString(",", prefix = "[", postfix = "]") { micSourceName(it) }
+        return "mode=${audioModeName(mode)} sco=$scoConnected nav=$hasNavigationPlayback " +
+            "asst=$playbackAssistantActive extMic=${micDetector.activeSourcesSummary()} usages=$usages mics=$mics"
+    }
 
     fun captureMicBaseline() {
         val activeIds = runCatching {
@@ -187,21 +227,10 @@ class CallAndAssistantWatch(
             val cb = object : AudioManager.AudioPlaybackCallback() {
                 override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
                     val ownSession = ownSessionIdProvider()
-                    val list = configs.orEmpty()
-                    val callUsage = list.any {
-                        val u = it.audioAttributes.usage
-                        u == AudioAttributes.USAGE_VOICE_COMMUNICATION || u == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
-                    }
-                    val assistantUsage = list.any {
-                        val u = it.audioAttributes.usage
-                        (u == AudioAttributes.USAGE_ASSISTANT || u == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) &&
-                            it.audioAttributes.usage != AudioAttributes.USAGE_MEDIA &&
-                            ownSession >= 0
-                    }
-                    playbackAssistantActive = assistantUsage
-                    if (callUsage) modeInCall = true
-                    else updateAudioMode(audioManager?.mode ?: AudioManager.MODE_NORMAL)
-                    evaluateState(fromAssistantMic = false)
+                    val usages = configs.orEmpty().map { it.audioAttributes.usage }.distinct()
+                    activeUsagesSnapshot = usages
+                    hasNavigationPlayback = AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE in usages
+                    playbackAssistantActive = shouldTreatPlaybackAsAssistant(usages, ownSession)
                 }
             }
             playbackCallback = cb
@@ -214,12 +243,8 @@ class CallAndAssistantWatch(
                     @Suppress("DEPRECATION")
                     RecordingSnapshot(it.clientAudioSessionId, it.clientAudioSource)
                 }
-                val event = micDetector.onRecordingsChanged(snapshots, isOwnVoiceListening())
-                if (event is AssistantMicDetector.Event.AssistantStarted) {
-                    evaluateState(fromAssistantMic = true)
-                } else if (event is AssistantMicDetector.Event.AssistantEnded) {
-                    evaluateState(fromAssistantMic = false, explicitDurationMs = event.durationMs)
-                }
+                activeMicSourcesSnapshot = snapshots.map { it.audioSource }.distinct()
+                micDetector.onRecordingsChanged(snapshots, isOwnVoiceListening())
             }
         }
         recordingCallback = recCb
@@ -249,41 +274,30 @@ class CallAndAssistantWatch(
     }
 
     private fun updateAudioMode(mode: Int) {
-        val nextCall = mode == AudioManager.MODE_IN_CALL ||
-            mode == AudioManager.MODE_RINGTONE ||
-            mode == AudioManager.MODE_IN_COMMUNICATION
+        val nextCall = AudioFocusBridge.isCallAudioMode(mode)
         if (nextCall != modeInCall) {
             modeInCall = nextCall
-            evaluateState(fromAssistantMic = false)
+            evaluateCallState()
         }
     }
 
-    private fun evaluateState(fromAssistantMic: Boolean, explicitDurationMs: Long? = null) {
-        val activeNow = isCallOrAssistantActive()
-        val callNow = modeInCall || scoConnected
-        val assistantOnlyNow = !callNow && isAssistantActive()
-        if (activeNow) {
+    /** Autonomous pause/resume without AudioFocus fires ONLY for confirmed calls (modeInCall or SCO_CONNECTED). */
+    private fun evaluateCallState() {
+        if (isCallActive()) {
             endDebounceJob?.cancel()
             if (!interruptActive) {
                 interruptActive = true
-                interruptStartedAtMs = SystemClock.elapsedRealtime()
-                interruptWasAssistantOnly = assistantOnlyNow || fromAssistantMic
-                onInterruptStarted(interruptWasAssistantOnly)
-            } else if (callNow) {
-                interruptWasAssistantOnly = false
+                onInterruptStarted(false)
             }
         } else if (interruptActive) {
-            lastCallEndedAtMs = SystemClock.elapsedRealtime()
+            lastCallEndedAtMs = safeElapsedMs()
             endDebounceJob?.cancel()
             endDebounceJob = scope.launch {
                 delay(END_DEBOUNCE_MS)
-                if (!isCallOrAssistantActive() && interruptActive) {
-                    val wasAssistant = interruptWasAssistantOnly
-                    val duration = explicitDurationMs ?: (SystemClock.elapsedRealtime() - interruptStartedAtMs)
+                if (!isCallActive() && interruptActive) {
                     interruptActive = false
-                    interruptWasAssistantOnly = false
-                    lastCallEndedAtMs = SystemClock.elapsedRealtime()
-                    onInterruptEnded(wasAssistant, duration)
+                    lastCallEndedAtMs = safeElapsedMs()
+                    onInterruptEnded(false, 0L)
                 }
             }
         }
@@ -293,5 +307,50 @@ class CallAndAssistantWatch(
         private const val END_DEBOUNCE_MS = 700L
         private const val LEGACY_MODE_POLL_MS = 500L
         private const val CALL_COOLDOWN_MS = 2_000L
+        internal const val FRESH_MIC_WINDOW_MS = 3_000L
+
+        internal fun isScoCallConnected(scoState: Int): Boolean =
+            scoState == AudioManager.SCO_AUDIO_STATE_CONNECTED
+
+        internal fun shouldTreatPlaybackAsAssistant(usages: Collection<Int>, ownSessionId: Int): Boolean =
+            ownSessionId >= 0 &&
+                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE !in usages &&
+                AudioAttributes.USAGE_ASSISTANT in usages
+
+        internal fun evaluateStrictAssistant(
+            hasNavigationPlayback: Boolean,
+            @Suppress("UNUSED_PARAMETER") hasAssistantPlayback: Boolean = false,
+            isFreshAssistantMic: Boolean
+        ): Boolean = !hasNavigationPlayback && isFreshAssistantMic
+
+        internal fun audioModeName(mode: Int): String = when (mode) {
+            AudioManager.MODE_NORMAL -> "NORMAL"
+            AudioManager.MODE_RINGTONE -> "RINGTONE"
+            AudioManager.MODE_IN_CALL -> "IN_CALL"
+            AudioManager.MODE_IN_COMMUNICATION -> "IN_COMM"
+            4 -> "CALL_SCREENING"
+            5 -> "CALL_REDIRECT"
+            6 -> "COMM_REDIRECT"
+            else -> "MODE_$mode"
+        }
+
+        private fun usageName(usage: Int): String = when (usage) {
+            AudioAttributes.USAGE_MEDIA -> "MEDIA"
+            AudioAttributes.USAGE_VOICE_COMMUNICATION -> "VOICE_COMM"
+            AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING -> "VOICE_SIG"
+            AudioAttributes.USAGE_ALARM -> "ALARM"
+            AudioAttributes.USAGE_NOTIFICATION -> "NOTIF"
+            AudioAttributes.USAGE_NOTIFICATION_RINGTONE -> "RINGTONE"
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE -> "NAV"
+            AudioAttributes.USAGE_ASSISTANT -> "ASSISTANT"
+            else -> "U$usage"
+        }
+
+        private fun micSourceName(source: Int): String = when (source) {
+            MediaRecorder.AudioSource.MIC -> "MIC"
+            MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_REC"
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMM"
+            else -> "SRC_$source"
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.account
 
+import com.korenskoy.yandexmusic.data.crash.CrashLog
 import com.korenskoy.yandexmusic.data.download.AutoDownloadBaseline
 import com.korenskoy.yandexmusic.data.download.OfflineDownloads
 import com.korenskoy.yandexmusic.data.download.OfflineSync
@@ -70,7 +71,10 @@ class AccountSessionManager @Inject constructor(
 ) {
     /** Syncs outlive any screen. */
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Session job failed", e) }
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Session job failed", e)
+            CrashLog.recordNonFatal("AccountSession", e)
+        }
     )
 
     private val _plusCheckInProgress = MutableStateFlow(false)
@@ -89,6 +93,18 @@ class AccountSessionManager @Inject constructor(
                     scope.launch { refreshAccountStatus() }
                 }
             }
+            .launchIn(scope)
+
+        // Preemptively refresh subscription in background (every 15m) even when UI is hidden under a navigator (#23).
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(BACKGROUND_PLUS_CHECK_MS)
+                ensurePlusVerifiedPeriodic()
+            }
+        }
+        playbackController.isPlaying
+            .filter { it }
+            .onEach { ensurePlusVerifiedPeriodic() }
             .launchIn(scope)
     }
 
@@ -212,10 +228,11 @@ class AccountSessionManager @Inject constructor(
         scope.launch { refreshAccountStatus() }
     }
 
-    /** Periodic 24h subscription re-check while the app runs continuously on a head unit (#23). */
+    /** Periodic subscription re-check while the app runs continuously in background/foreground on a head unit (#23). */
     fun ensurePlusVerifiedPeriodic() {
         val active = authRepository.getActiveAccount() ?: return
-        if (System.currentTimeMillis() - active.plusCheckedAt >= PLUS_OFFLINE_GRACE_MS || !active.hasVerifiedActivePlus()) {
+        if (!networkMonitor.isCurrentlyConnected()) return
+        if (!_startupPlusChecked.value || active.needsPreemptivePlusRefresh() || !active.hasVerifiedActivePlus()) {
             scope.launch { refreshAccountStatus() }
         }
     }
@@ -327,6 +344,7 @@ class AccountSessionManager @Inject constructor(
 
     private companion object {
         const val TAG = "AccountSession"
+        const val BACKGROUND_PLUS_CHECK_MS = 15 * 60_000L
     }
 }
 

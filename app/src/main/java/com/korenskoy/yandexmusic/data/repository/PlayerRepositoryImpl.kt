@@ -331,7 +331,8 @@ class PlayerRepositoryImpl(
                         pendingSeekPosition = -1L
                         _progress.value = posMs
                     }
-                }
+                },
+                onSuppressionChanged = { reason -> recordSuppression(journal, player.mediaMetadata.title?.toString(), reason) }
             )
         )
     }
@@ -1047,7 +1048,8 @@ private fun buildPlayerEventListener(
     onOutgoingError: () -> Unit,
     onActiveError: (PlaybackException) -> Unit,
     onStandbyError: () -> Unit,
-    onActiveDiscontinuity: (isSeek: Boolean, posMs: Long) -> Unit
+    onActiveDiscontinuity: (isSeek: Boolean, posMs: Long) -> Unit,
+    onSuppressionChanged: (Int) -> Unit = {}
 ): Player.Listener = object : Player.Listener {
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = onMediaTransition()
 
@@ -1087,6 +1089,23 @@ private fun buildPlayerEventListener(
             onActiveDiscontinuity(reason == Player.DISCONTINUITY_REASON_SEEK, newPosition.positionMs)
         }
     }
+
+    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+        if (isActive() && playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            onSuppressionChanged(playbackSuppressionReason)
+        }
+    }
+}
+
+private fun recordSuppression(journal: PlaybackJournal, title: String?, reason: Int) {
+    journal.record(PlaybackJournal.Kind.SUPPRESSED, title, count = reason, detail = suppressionReasonName(reason))
+}
+
+private fun suppressionReasonName(reason: Int): String = when (reason) {
+    Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS -> "TRANSIENT_AUDIO_FOCUS_LOSS"
+    Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_ROUTE -> "UNSUITABLE_AUDIO_ROUTE"
+    Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT -> "UNSUITABLE_AUDIO_OUTPUT"
+    else -> "REASON_$reason"
 }
 
 private class TrackMediaItemFactory(

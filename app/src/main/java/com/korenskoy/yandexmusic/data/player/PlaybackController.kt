@@ -111,6 +111,7 @@ class PlaybackController @Inject constructor(
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
             Log.e(TAG, "Unhandled playback coroutine error", e)
+            com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("PlaybackController", e)
         }
     )
 
@@ -262,9 +263,16 @@ class PlaybackController @Inject constructor(
 
     fun stopForMissingPlus() {
         plusCheckTick.value = System.currentTimeMillis()
+        recordExplicitPlusStop("missing_plus")
         stopAndClear()
         journal.expectPause(StopCause.NO_PLUS)
         playerRepository.pause()
+    }
+
+    private fun recordExplicitPlusStop(reason: String) {
+        if (playerRepository.isPlaying.value || _isStarting.value) {
+            journal.recordExplicitStop(StopCause.NO_PLUS, _currentTrack.value?.title, detail = reason)
+        }
     }
 
     /** Every way in to the music asks this first. */
@@ -288,7 +296,12 @@ class PlaybackController @Inject constructor(
             }
         }
         // Strict gate: missing or expired Plus stops playback immediately
-        plusBlocked.onEach { if (it) stopAndClear() }.launchIn(scope)
+        plusBlocked.onEach {
+            if (it) {
+                recordExplicitPlusStop("plus_blocked")
+                stopAndClear()
+            }
+        }.launchIn(scope)
         combine(plusBlocked, playerRepository.isPlaying) { blockedNow, playing -> blockedNow && playing }
             .onEach {
                 if (it) {

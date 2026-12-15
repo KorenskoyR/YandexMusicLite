@@ -80,8 +80,12 @@ class AppMediaButtonReceiver : BroadcastReceiver() {
 
         // Process is not alive: only wake the service on DOWN press of Play / Play-Pause.
         if (keyEvent.action == KeyEvent.ACTION_DOWN && MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) {
+            serviceIntent.putExtra(MusicService.EXTRA_STARTED_FOREGROUND, true)
             runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
-                .onFailure { Log.w(TAG, "Foreground service start blocked on media button", it) }
+                .onFailure {
+                    Log.w(TAG, "Foreground service start blocked on media button", it)
+                    com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("AppMediaButtonReceiver", it)
+                }
         }
     }
 

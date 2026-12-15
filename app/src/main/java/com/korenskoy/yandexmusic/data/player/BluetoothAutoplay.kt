@@ -28,6 +28,9 @@ object AppPresence {
     var playerServiceRunning: Boolean = false
 
     @Volatile
+    var foregroundPromiseActive: Boolean = false
+
+    @Volatile
     var callActiveOrCooldownProvider: (() -> Boolean)? = null
 
     val canStartPlayback: Boolean

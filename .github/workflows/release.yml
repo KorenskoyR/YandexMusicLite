@@ -83,7 +83,7 @@ jobs:
           generate_release_notes: false
           name: Yandex Music Lite ${{ github.ref_name }}
           body: |
-            Фикс багов
+            Устранение ошибок версии 1.17.3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
