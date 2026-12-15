@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.util.Log
+import com.korenskoy.yandexmusic.data.player.VoiceListeningState
 
 /** What the app's own listening window shows. */
 sealed interface Listening {
@@ -55,6 +56,7 @@ internal class RecognizerSession(private val context: Context) {
 
     fun start(onState: (Listening) -> Unit) {
         stop()
+        VoiceListeningState.active = true
         val r = runCatching {
             val chosen = VoiceInput.chosen(VoiceInput.recognizers(context), VoiceInput.savedRecognizer(context))?.component()
             if (chosen != null) SpeechRecognizer.createSpeechRecognizer(context, chosen) else SpeechRecognizer.createSpeechRecognizer(context)
@@ -110,6 +112,7 @@ internal class RecognizerSession(private val context: Context) {
     }
 
     private fun release() {
+        VoiceListeningState.active = false
         recognizer?.let { runCatching { it.destroy() } }
         recognizer = null
     }

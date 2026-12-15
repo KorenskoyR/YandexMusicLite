@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.di
 
 import android.content.Context
 import com.korenskoy.yandexmusic.data.repository.SettingsRepositoryImpl
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.Module
 import dagger.Provides
@@ -17,8 +18,9 @@ object SettingsModule {
     @Provides
     @Singleton
     fun provideSettingsRepository(
-        @ApplicationContext context: Context
+        @ApplicationContext context: Context,
+        authRepository: AuthRepository
     ): SettingsRepository {
-        return SettingsRepositoryImpl(context)
+        return SettingsRepositoryImpl(context, authRepository)
     }
 }

@@ -34,13 +34,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -67,7 +69,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -85,6 +86,7 @@ import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.repository.SearchRepository
 import com.korenskoy.yandexmusic.presentation.catalog.Cover
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
@@ -92,6 +94,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiLargeTitle
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiTextAction
 import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
+import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
 import com.korenskoy.yandexmusic.presentation.hifi.hifiRecessed
 
 internal enum class SearchFilter { ALL, TRACKS, ARTISTS, ALBUMS }
@@ -130,7 +133,12 @@ fun SearchScreen(
     initiallyShowHistory: Boolean = false,
     topChart: List<TrackDetailsDto> = emptyList(),
     onBack: (() -> Unit)? = null,
-    bottomPaddingOverride: Dp? = null
+    bottomPaddingOverride: Dp? = null,
+    showTitle: Boolean = true,
+    best: SearchRepository.Best? = null,
+    suggestions: List<String> = emptyList(),
+    correctedQuery: String? = null,
+    onSuggestionClick: (String) -> Unit = onQueryChange
 ) {
     val palette = HiFi.palette
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
@@ -152,21 +160,28 @@ fun SearchScreen(
     var focused by remember { mutableStateOf(false) }
     var filterName by rememberSaveable { mutableStateOf(SearchFilter.ALL.name) }
     val filters = if (query.isEmpty() || isSearching) emptyList() else availableFilters(results, artists, albums)
+    val shownSuggestions = if (query.trim().length >= 2) {
+        suggestions.filterNot { it.equals(query.trim(), ignoreCase = true) }.take(6)
+    } else {
+        emptyList()
+    }
     val discoverList = rememberLazyListState()
     val scrolled by rememberHeaderCollapse(discoverList)
     val inUse by animateFloatAsState(if (focused || query.isNotEmpty()) 1f else 0f, HiFiMotion.standard(), label = "search_in_use")
-    val collapse = { if (isLandscape) 0f else maxOf(scrolled, inUse) }
-    val fieldTopRest = if (isLandscape) SearchHeaderTop else SearchHeaderTop + TitleHeight + TitleToField
+    val collapse = { if (isLandscape || !showTitle) 0f else maxOf(scrolled, inUse) }
+    val fieldTopRest = if (isLandscape || !showTitle) SearchHeaderTop else SearchHeaderTop + TitleHeight + TitleToField
+    val suggestSpace = if (shownSuggestions.isEmpty()) 0.dp else SuggestGap + SuggestHeight
     val filterSpace = if (filters.isEmpty()) 0.dp else FieldToFilters + FilterHeight
     // Where the list starts to show: under the field and, with results, under the filters
     val fadeStartPx = {
         with(density) {
-            (statusBar + fieldTopRest + SearchFieldHeight + filterSpace + FadeGap).toPx() - collapse() * CollapseShift.toPx()
+            (statusBar + fieldTopRest + SearchFieldHeight + suggestSpace + filterSpace + FadeGap).toPx() - collapse() * CollapseShift.toPx()
         }
     }
-    val fieldShiftPx = { with(density) { -(collapse() * if (isLandscape) 0f else CollapseShift.toPx()).roundToInt() } }
-    val listTop = statusBar + fieldTopRest + SearchFieldHeight + filterSpace + FadeGap + FadeLength -
-        if (query.isEmpty()) 0.dp else CollapseShift + ResultsLift
+    val fieldShiftPx = { with(density) { -(collapse() * if (isLandscape || !showTitle) 0f else CollapseShift.toPx()).roundToInt() } }
+    val topAnchor = if (query.isEmpty()) fieldTopRest else SearchHeaderTop
+    val listTop = statusBar + topAnchor + SearchFieldHeight + suggestSpace + filterSpace + FadeGap + FadeLength -
+        if (query.isEmpty()) 0.dp else ResultsLift
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().fadeUnderHeader(fadeStartPx, with(density) { FadeLength.toPx() })) {
@@ -200,12 +215,14 @@ fun SearchScreen(
                     onTrackClick = onTrackClick,
                     onToggleLike = onToggleLike,
                     onArtistClick = onArtistClick,
-                    onAlbumClick = onAlbumClick
+                    onAlbumClick = onAlbumClick,
+                    best = best,
+                    correctedQuery = correctedQuery
                 )
             }
         }
 
-        if (!isLandscape) {
+        if (showTitle && !isLandscape) {
             HiFiCollapsingTitle(
                 stringResource(R.string.search_title),
                 collapse = collapse,
@@ -238,7 +255,7 @@ fun SearchScreen(
                 }
                 Spacer(Modifier.width(12.dp))
             }
-            if (isLandscape) {
+            if (showTitle && isLandscape) {
                 HiFiLargeTitle(stringResource(R.string.search_title))
                 Spacer(Modifier.width(20.dp))
             }
@@ -265,6 +282,38 @@ fun SearchScreen(
                 }, color = palette.textPrimary)
             }
         }
+        if (shownSuggestions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(0, fieldShiftPx()) }
+                    .padding(top = statusBar + fieldTopRest + SearchFieldHeight + SuggestGap),
+                contentPadding = PaddingValues(horizontal = contentStart),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(shownSuggestions, key = { it }) { item ->
+                    Box(
+                        modifier = Modifier
+                            .height(SuggestHeight)
+                            .hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
+                            .clickable(role = Role.Button) {
+                                onSuggestionClick(item)
+                                focusManager.clearFocus()
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = item,
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
         if (filters.isNotEmpty()) {
             SearchFilterRow(
                 filters = filters,
@@ -273,15 +322,15 @@ fun SearchScreen(
                 contentStart = contentStart,
                 modifier = Modifier
                     .offset { IntOffset(0, fieldShiftPx()) }
-                    .padding(top = statusBar + fieldTopRest + SearchFieldHeight + FieldToFilters)
+                    .padding(top = statusBar + fieldTopRest + SearchFieldHeight + suggestSpace + FieldToFilters)
             )
         }
 
         // Recent queries: a glass panel that grows out of the history button over a dimmed page
         AnimatedVisibility(
             visibleState = historyPanel,
-            enter = fadeIn(HiFiMotion.standard()),
-            exit = fadeOut(HiFiMotion.quick()),
+            enter = HiFiMotion.scrimEnter(),
+            exit = HiFiMotion.scrimExit(),
             modifier = Modifier.liftAboveCards()
         ) {
             Box(
@@ -293,8 +342,8 @@ fun SearchScreen(
         }
         AnimatedVisibility(
             visibleState = historyPanel,
-            enter = scaleIn(HiFiMotion.standard(), initialScale = 0.95f, transformOrigin = TransformOrigin(1f, 0f)) + fadeIn(HiFiMotion.standard()),
-            exit = scaleOut(HiFiMotion.quick(), targetScale = 0.95f, transformOrigin = TransformOrigin(1f, 0f)) + fadeOut(HiFiMotion.quick()),
+            enter = HiFiMotion.windowEnter(),
+            exit = HiFiMotion.windowExit(),
             modifier = Modifier
                 .liftAboveCards()
                 .offset { IntOffset(0, fieldShiftPx()) }
@@ -325,6 +374,8 @@ private val TitleToField = 16.dp
 private val SearchFieldHeight = 54.dp
 /** How far the field rises when the title gives way. */
 private val CollapseShift = TitleHeight + TitleToField
+private val SuggestGap = 8.dp
+private val SuggestHeight = 34.dp
 private val FieldToFilters = 10.dp
 private val FilterHeight = 36.dp
 private val FadeGap = 2.dp

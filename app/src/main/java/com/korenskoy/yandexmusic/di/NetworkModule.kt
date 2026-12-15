@@ -70,7 +70,7 @@ object NetworkModule {
             }
             .addInterceptor(authInterceptor)
             .addInterceptor(loggingInterceptor)
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(5, 3, TimeUnit.MINUTES))
             .cache(cache)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -95,6 +95,8 @@ object NetworkModule {
             .apply {
                 interceptors().removeAll { it is AuthInterceptor || it is HttpLoggingInterceptor }
             }
+            .followRedirects(true)
+            .followSslRedirects(true)
             .cache(null)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)

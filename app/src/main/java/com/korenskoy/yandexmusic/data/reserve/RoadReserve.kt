@@ -76,6 +76,7 @@ object ReservePolicy {
         softKeep: Set<String>,
         allowEvictSoft: Boolean = false
     ): List<String>? {
+        if (limitBytes <= 0L || incomingBytes > limitBytes) return null
         var excess = entries.sumOf { it.sizeBytes } + incomingBytes - limitBytes
         if (excess <= 0) return emptyList()
         val evicted = mutableListOf<String>()

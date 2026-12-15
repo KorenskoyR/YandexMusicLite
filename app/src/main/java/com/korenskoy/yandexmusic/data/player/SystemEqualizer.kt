@@ -36,6 +36,12 @@ class SystemEqualizer(
     var audioSessionId: Int = audioSessionId
         private set
 
+    @Volatile
+    var lastAnnouncedSessionId: Int = 0
+        private set
+
+    private var isSessionOpen = false
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         context,
@@ -48,6 +54,7 @@ class SystemEqualizer(
         if (id > 0 && id != audioSessionId) {
             audioSessionId = id
             lastAnnounced = null
+            isSessionOpen = false
         }
     }
 
@@ -102,10 +109,12 @@ class SystemEqualizer(
     fun announce(force: Boolean = false) {
         if (audioSessionId <= 0) return
         val at = now()
-        if (!force) {
+        if (!force && isSessionOpen && lastAnnouncedSessionId == audioSessionId) {
             lastAnnounced?.let { if (at - it < REPEAT_WINDOW_MS) return }
         }
         lastAnnounced = at
+        lastAnnouncedSessionId = audioSessionId
+        isSessionOpen = true
         runCatching {
             context.sendBroadcast(
                 Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
@@ -120,6 +129,7 @@ class SystemEqualizer(
     @Synchronized
     fun close() {
         lastAnnounced = null
+        isSessionOpen = false
         if (audioSessionId <= 0) return
         runCatching {
             context.sendBroadcast(
@@ -194,6 +204,7 @@ class SystemEqualizer(
         )
         private val WORD = Regex("(^|[^a-zа-я])(eq|dsp)([^a-zа-я]|$)")
         private val PACKAGE = Regex("(^|\\.)(eq|equalizer|equaliser|dsp|audiofx|soundfx|musicfx)(\\.|$)")
+        private val OEM_HEAD_UNIT_AUDIO = Regex("^(com\\.(dudu|teyes|ts|fyt|syu|autochips|xyauto|zeekr|voyah|hicar)\\.(sound|audio|eq|dsp))(\\.|$)")
 
         fun looksLikeOne(label: String, packageName: String): Boolean = strength(label, packageName) > 0
 
@@ -203,7 +214,7 @@ class SystemEqualizer(
             return when {
                 STRONG.any { it in l } -> 3
                 WORD.containsMatchIn(l) -> 2
-                PACKAGE.containsMatchIn(p) || STRONG.any { it.replace(" ", "") in p } -> 1
+                PACKAGE.containsMatchIn(p) || OEM_HEAD_UNIT_AUDIO.containsMatchIn(p) || STRONG.any { it.replace(" ", "") in p } -> 1
                 else -> 0
             }
         }

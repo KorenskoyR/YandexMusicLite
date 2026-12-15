@@ -125,7 +125,7 @@ internal fun CarDownloadsPanel(
         val onDevice = stringResource(R.string.local_title)
         val foldersTitle = stringResource(if (music.folders.isNotEmpty() && music.folders.all { it.source == LocalSource.FLASH }) R.string.car_downloads_folders_flash else R.string.car_downloads_folders).uppercase()
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.weight(1f, fill = false).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(u(10f)),
             contentPadding = PaddingValues(bottom = u(8f))
         ) {

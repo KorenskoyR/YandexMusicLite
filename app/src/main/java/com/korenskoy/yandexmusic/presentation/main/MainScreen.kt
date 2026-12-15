@@ -141,6 +141,7 @@ fun MainScreen(
     val linkState by viewModel.linkState.collectAsStateWithLifecycle()
     val catalogStack by catalogVm.stack.collectAsStateWithLifecycle()
     val likedAlbumIds by catalogVm.likedAlbumIds.collectAsStateWithLifecycle()
+    val likedArtistIds by catalogVm.likedArtistIds.collectAsStateWithLifecycle()
     val radioStations by radioVm.stations.collectAsStateWithLifecycle()
     // Progress ticks 10× a second: the State is handed out as `{ progressState.value }` and read only where
     // it is drawn, so nothing here recomposes on a tick
@@ -157,10 +158,12 @@ fun MainScreen(
 
     // The tab chosen in this session; before any choice, the one the settings open on
     var chosenTab by rememberSaveable { mutableStateOf<MainTab?>(null) }
+    var previousTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     val startTab by viewModel.startTab.collectAsStateWithLifecycle()
     val currentTab = chosenTab ?: startTab ?: MainTab.HOME
     val tabKnown = chosenTab != null || startTab != null
     val currentTabState = androidx.compose.runtime.rememberUpdatedState(currentTab)
+    LaunchedEffect(currentTab) { if (currentTab != MainTab.CAR) previousTab = currentTab }
     LaunchedEffect(currentTab, tabKnown) { if (tabKnown) viewModel.rememberTab(currentTab) }
     LaunchedEffect(launch) { viewModel.applyStartMusic(launch) }
     // From a widget: the wave starts (as its knob does: the player may open), a page opens
@@ -241,7 +244,8 @@ fun MainScreen(
             onToggleLike = { viewModel.toggleLike(it) },
             onDownloadAlbum = { catalogVm.downloadAlbum(it) },
             onRemoveAlbum = { catalogVm.removeAlbumFromDevice(it) },
-            onToggleAlbumLike = { catalogVm.toggleAlbumLike(it) }
+            onToggleAlbumLike = { catalogVm.toggleAlbumLike(it) },
+            onToggleArtistLike = { catalogVm.toggleArtistLike(it) }
         )
     }
     // Another tab: the catalog pages belong to where they were opened
@@ -381,7 +385,8 @@ fun MainScreen(
                                 actions = catalogActions,
                                 downloadedTrackIds = downloadedIds,
                                 offline = albumOffline,
-                                albumLiked = catalogTop.album?.idString?.let { it in likedAlbumIds } == true
+                                albumLiked = catalogTop.album?.idString?.let { it in likedAlbumIds } == true,
+                                artistLiked = catalogTop.artist?.artist?.idString?.let { it in likedArtistIds } == true
                             )
                         } else when (tab) {
                             MainTab.HOME -> HomeTab(
@@ -399,13 +404,14 @@ fun MainScreen(
                             )
                             MainTab.RADIO -> RadioTab(viewModel, radioVm, now)
                             MainTab.CAR -> CarTab(
-                                viewModel, radioVm, searchVm, catalogVm, now, progress, isLandscape, onExit = { chosenTab = MainTab.HOME },
+                                viewModel, radioVm, searchVm, catalogVm, now, progress, isLandscape, onExit = { chosenTab = previousTab },
                                 accountVm = accountVm, updateVm = updateVm, crashVm = crashVm,
                                 onOpenAccounts = { showAccountDialog = true },
                                 onOpenCrashLog = { showCrashLog = true },
                                 onAddAccount = onNavigateToAuth,
                                 playlistsVm = playlistsVm,
-                                onShare = { shareTrack = it }
+                                onShare = { shareTrack = it },
+                                onQualityClick = { qualityDetails = viewModel.qualityDetails() }
                             )
                         }
                         }

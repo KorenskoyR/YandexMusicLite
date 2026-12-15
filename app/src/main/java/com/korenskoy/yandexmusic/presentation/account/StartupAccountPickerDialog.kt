@@ -2,12 +2,16 @@ package com.korenskoy.yandexmusic.presentation.account
 
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogDefaults
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import com.korenskoy.yandexmusic.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,12 +53,17 @@ fun StartupAccountPickerDialog(
     var rememberAsDefault by remember { mutableStateOf(false) }
 
     val window = com.korenskoy.yandexmusic.utils.currentWindowSizeDp()
+    val dismissWithCurrent = {
+        val uid = selectedUid.ifBlank { accounts.firstOrNull()?.uid.orEmpty() }
+        if (uid.isNotBlank()) onSelectAccount(uid, false)
+    }
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
 
     AppDialog(
-        onDismissRequest = {}, // Modal startup dialog cannot be dismissed without selecting
+        onDismissRequest = dismissWithCurrent,
         properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
@@ -64,9 +73,15 @@ fun StartupAccountPickerDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.82f))
                 .windowInsetsPadding(WindowInsets.safeDrawing)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = dismissWithCurrent
+                )
                 .padding(12.dp),
             contentAlignment = Alignment.Center
         ) {
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -81,7 +96,8 @@ fun StartupAccountPickerDialog(
                             )
                         ),
                         RoundedCornerShape(28.dp)
-                    ),
+                    )
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
                 color = HiFiDialogDefaults.containerColor(),
                 tonalElevation = 0.dp
             ) {
@@ -343,6 +359,7 @@ fun StartupAccountPickerDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

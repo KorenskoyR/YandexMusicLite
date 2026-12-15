@@ -153,11 +153,19 @@ fun HomeScreen(
     tuning: WaveTuning = WaveTuning(),
     trackWaveSeed: TrackDetailsDto? = null,
     onTune: () -> Unit = {},
-    onBackToMyWave: () -> Unit = {}
+    onBackToMyWave: () -> Unit = {},
+    onResetTuning: (() -> Unit)? = null
 ) {
     val title = trackWaveSeed?.let { stringResource(R.string.wave_by_track_title, it.title.orEmpty()) } ?: stringResource(R.string.wave_title)
     val chips: @Composable (Modifier) -> Unit = { modifier ->
-        WaveTuneChips(tuning, trackWave = trackWaveSeed != null, onTune = onTune, onBackToMyWave = onBackToMyWave, modifier = modifier)
+        WaveTuneChips(
+            tuning = tuning,
+            trackWave = trackWaveSeed != null,
+            onTune = onTune,
+            onBackToMyWave = onBackToMyWave,
+            modifier = modifier,
+            onReset = onResetTuning
+        )
     }
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val windowSize = com.korenskoy.yandexmusic.utils.currentWindowSizeDp()

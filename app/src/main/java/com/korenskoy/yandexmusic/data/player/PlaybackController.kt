@@ -105,7 +105,8 @@ class PlaybackController @Inject constructor(
     private val waveTuningStore: WaveTuningStore,
     private val waveHistoryStore: WaveHistoryStore,
     private val protectedWindow: ProtectedCacheWindow,
-    private val soundMode: SoundMode
+    private val soundMode: SoundMode,
+    private val screenInteractive: ScreenInteractiveState
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
@@ -156,6 +157,9 @@ class PlaybackController @Inject constructor(
         onFinished = { persistSession() }
     )
     val sleepTimer: StateFlow<SleepTimerState?> get() = sleep.state
+
+    private val _seekEvents = MutableSharedFlow<Long>(extraBufferCapacity = 4)
+    val seekEvents: SharedFlow<Long> = _seekEvents
 
     /** Real stream quality of the current track ("MP3 · 320 кбит/с"), null for radio or while unknown. */
     private val _streamQuality = MutableStateFlow<String?>(null)
@@ -210,6 +214,8 @@ class PlaybackController @Inject constructor(
     @Volatile
     private var earlyStandbyOff = false
     private var stallLastedJob: Job? = null
+    private var stallConfirmJob: Job? = null
+    private var stallCountedForCurrentBuffering = false
 
     /** A track of the network waiting to start sounding: since when, and its title. */
     private var startWait: Pair<Long, String?>? = null
@@ -244,14 +250,46 @@ class PlaybackController @Inject constructor(
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, authRepository.getActiveAccount()?.plusMissing == true)
 
+    private val plusCheckTick = MutableStateFlow(0L)
+
+    /** Strict Plus gate (#23): requires active subscription verified online <= 24h ago and not expired. */
+    val plusBlocked: StateFlow<Boolean> = combine(authRepository.activeAccount, plusCheckTick) { acc, _ ->
+        acc != null && !acc.hasVerifiedActivePlus()
+    }.distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, authRepository.getActiveAccount()?.let { !it.hasVerifiedActivePlus() } ?: false)
+
+    fun isPlusBlocked(): Boolean = blocked()
+
+    fun stopForMissingPlus() {
+        plusCheckTick.value = System.currentTimeMillis()
+        stopAndClear()
+        journal.expectPause(StopCause.NO_PLUS)
+        playerRepository.pause()
+    }
+
     /** Every way in to the music asks this first. */
-    private fun blocked(): Boolean = plusMissing.value.also { if (it) Log.i(TAG, "No Plus: nothing plays") }
+    private fun blocked(): Boolean {
+        val acc = authRepository.getActiveAccount()
+        val isBlocked = acc == null || !acc.hasVerifiedActivePlus()
+        if (isBlocked) {
+            plusCheckTick.value = System.currentTimeMillis()
+            Log.i(TAG, "Plus verification required or missing: nothing plays")
+        }
+        return isBlocked
+    }
 
     init {
         AppIntegrity.probePlayback(context)
-        // No Plus: what plays stops and the queue goes; a Play from a headset, the car or a widget finds nothing
-        plusMissing.onEach { if (it) stopAndClear() }.launchIn(scope)
-        combine(plusMissing, playerRepository.isPlaying) { missing, playing -> missing && playing }
+        // Re-evaluate 24h offline grace period while running continuously without restarts
+        scope.launch {
+            while (true) {
+                delay(PLUS_CLOCK_TICK_MS)
+                plusCheckTick.value = System.currentTimeMillis()
+            }
+        }
+        // Strict gate: missing or expired Plus stops playback immediately
+        plusBlocked.onEach { if (it) stopAndClear() }.launchIn(scope)
+        combine(plusBlocked, playerRepository.isPlaying) { blockedNow, playing -> blockedNow && playing }
             .onEach {
                 if (it) {
                     journal.expectPause(StopCause.NO_PLUS)
@@ -376,7 +414,9 @@ class PlaybackController @Inject constructor(
         onStored = { prefetchCovers(context, listOf(it), listOf(CoverSize.Small, CoverSize.Medium, CoverSize.Large)) },
         resolveTrack = { track -> preloadManager.resolveForCache(track.idString, track) },
         protectedWindow = { protectedWindow.hardKeepIds to protectedWindow.softKeepIds },
-        isCompatibleSound = { soundMode.compatible.value }
+        isCompatibleSound = { soundMode.compatible.value },
+        isScreenInteractive = { screenInteractive.isScreenOn() },
+        hasHealthyPlaybackBuffer = { playerRepository.bufferedAheadMs >= RESERVE_HEADROOM_MS }
     )
 
     private var currentPlayJob: Job? = null
@@ -508,9 +548,11 @@ class PlaybackController @Inject constructor(
         reserveKeeper.start()
 
         // Persist the position while playing so a killed process resumes close to where it stopped.
+        // While the screen is off, reduce disk wakeups to every 90s (#10).
         scope.launch {
             while (true) {
-                delay(SNAPSHOT_INTERVAL_MS)
+                val interval = if (screenInteractive.isScreenOn()) SNAPSHOT_INTERVAL_MS else SNAPSHOT_INTERVAL_SCREEN_OFF_MS
+                delay(interval)
                 if (playerRepository.isPlaying.value) persistSession()
             }
         }
@@ -806,16 +848,16 @@ class PlaybackController @Inject constructor(
     }
 
     /** Pauses for [cause]: the listener in the app, unless said otherwise; the journal keeps it with [detail]. */
-    fun pause(cause: StopCause = StopCause.USER_APP, detail: String? = null) {
-        pauseInternal(cause, detail, emitListenerPause = cause.byListener)
+    fun pause(cause: StopCause = StopCause.USER_APP, detail: String? = null, silent: Boolean = false) {
+        pauseInternal(cause, detail, emitListenerPause = cause.byListener, silent = silent)
     }
 
     /** Pauses due to transient/denied audio focus without marking a listener pause (so music resumes after call). */
-    fun pauseForFocus(cause: StopCause, detail: String? = null) {
-        pauseInternal(cause, detail, emitListenerPause = false)
+    fun pauseForFocus(cause: StopCause, detail: String? = null, silent: Boolean = false) {
+        pauseInternal(cause, detail, emitListenerPause = false, silent = silent)
     }
 
-    private fun pauseInternal(cause: StopCause, detail: String?, emitListenerPause: Boolean) {
+    private fun pauseInternal(cause: StopCause, detail: String?, emitListenerPause: Boolean, silent: Boolean) {
         journal.expectPause(cause, detail)
         if (emitListenerPause) _listenerPauses.tryEmit(Unit)
         waitingForConnection = false
@@ -825,7 +867,7 @@ class PlaybackController @Inject constructor(
             currentPlayJob?.cancel()
             _isStarting.value = false
         }
-        playerRepository.pause()
+        if (silent) playerRepository.pauseImmediatelySilent() else playerRepository.pause()
         scope.launch { persistSession() }
     }
 
@@ -853,9 +895,11 @@ class PlaybackController @Inject constructor(
         } else {
             playerRepository.seekTo(positionMs)
         }
+        _seekEvents.tryEmit(positionMs)
     }
 
     fun playNext(isAuto: Boolean = false, sendFeedback: Boolean = true) {
+        if (blocked()) return
         val current = _currentTrack.value
         if (current == null) {
             val playlist = _currentPlaylist.value
@@ -912,6 +956,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun playPrev() {
+        if (blocked()) return
         val current = _currentTrack.value ?: return
         if (current.isRadio) {
             stepRadioStation(current, -1)
@@ -1096,7 +1141,7 @@ class PlaybackController @Inject constructor(
     }
 
     /** The wave starts over after the current track: same station, fresh tracks. */
-    private fun restartWaveAfterCurrent() {
+    fun restartWaveAfterCurrent() {
         wave.switchTo(wave.station)
         if (_currentSource.value == PlaylistSource.VIBE) {
             _currentPlaylist.value = listOfNotNull(_currentTrack.value?.takeIf { !it.isRadio })
@@ -1562,10 +1607,12 @@ class PlaybackController @Inject constructor(
      */
     private fun watchTheSteadiness() {
         playerRepository.isBuffering.onEach { buffering ->
+            stallConfirmJob?.cancel()
             stallLastedJob?.cancel()
             val trackId = playerRepository.currentTrackId.value
             val track = _currentTrack.value
             if (buffering) {
+                stallCountedForCurrentBuffering = false
                 // Going to another second: the listener asked for this wait
                 if (playerRepository.waitsAfterSeek) {
                     startWait = null
@@ -1578,14 +1625,23 @@ class PlaybackController @Inject constructor(
                     return@onEach
                 }
                 startWait = null
-                steadiness.onStall()
-                stallLastedJob = scope.launch {
-                    delay(LinkSteadiness.LONG_STALL_MS)
-                    if (playerRepository.isBuffering.value && steadiness.onStallLasted()) onLinkUneven()
+                // Filter < 150 ms buffering flickers on track/screen-off transitions (#10)
+                stallConfirmJob = scope.launch {
+                    delay(STALL_FLICKER_MS)
+                    if (!playerRepository.isBuffering.value) return@launch
+                    stallCountedForCurrentBuffering = true
+                    steadiness.onStall()
+                    stallLastedJob = scope.launch {
+                        delay(LinkSteadiness.LONG_STALL_MS - STALL_FLICKER_MS)
+                        if (playerRepository.isBuffering.value && steadiness.onStallLasted()) onLinkUneven()
+                    }
                 }
             } else {
-                steadiness.onStallOver()?.let { journal.record(PlaybackJournal.Kind.STALL, track?.title, it) }
-                if (steadiness.unevenByLastStop) onLinkUneven()
+                if (stallCountedForCurrentBuffering) {
+                    stallCountedForCurrentBuffering = false
+                    steadiness.onStallOver()?.let { journal.record(PlaybackJournal.Kind.STALL, track?.title, it) }
+                    if (steadiness.unevenByLastStop) onLinkUneven()
+                }
                 startWait?.let { (since, title) ->
                     val waited = SystemClock.elapsedRealtime() - since
                     if (waited >= SLOW_START_MS) journal.record(PlaybackJournal.Kind.SLOW_START, title, waited)
@@ -2443,6 +2499,9 @@ class PlaybackController @Inject constructor(
         private const val RECENT_LIMIT = 300
         private const val URL_RETRY_DELAY_MS = 700L
         private const val SNAPSHOT_INTERVAL_MS = 15_000L
+        private const val SNAPSHOT_INTERVAL_SCREEN_OFF_MS = 90_000L
+        private const val STALL_FLICKER_MS = 150L
+        private const val PLUS_CLOCK_TICK_MS = 15 * 60_000L
         private const val KILL_NOTICE_DELAY_MS = 1_500L
         private const val RESUMPTION_START_TIMEOUT_MS = 4_000L
         /** Longest a stream may keep buffering before we treat the stall as a failure and recover. */

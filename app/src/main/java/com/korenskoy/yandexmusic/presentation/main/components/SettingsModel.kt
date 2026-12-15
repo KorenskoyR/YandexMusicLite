@@ -1,16 +1,17 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
-import com.korenskoy.yandexmusic.data.player.AppEqualizer
-import com.korenskoy.yandexmusic.domain.model.CarLayout
-import com.korenskoy.yandexmusic.domain.model.MiniOnWave
-import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import android.net.Uri
-import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
-import com.korenskoy.yandexmusic.domain.model.CarUnderCover
-import com.korenskoy.yandexmusic.data.download.StorageStatus
 import androidx.compose.runtime.Immutable
+import com.korenskoy.yandexmusic.data.download.StorageStatus
+import com.korenskoy.yandexmusic.data.dto.ArtistDto
+import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
+import com.korenskoy.yandexmusic.data.player.AppEqualizer
+import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarUnderCover
+import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.StartPage
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
@@ -24,16 +25,39 @@ enum class SettingsPage {
     SUPPORT,
 
     /** The app's own equalizer, opened from [PLAYBACK]: Back leads there. */
-    EQUALIZER;
+    EQUALIZER,
+
+    /** Musical preferences (genres & liked artists), opened from [PLAYBACK]: Back leads there (#14). */
+    TASTES;
 
     /** The page a sub-page returns to; null — the root list. */
     val parent: SettingsPage?
         get() = when (this) {
             SUPPORT -> ABOUT
-            EQUALIZER -> PLAYBACK
+            EQUALIZER, TASTES -> PLAYBACK
             else -> null
         }
 }
+
+@Immutable
+data class GenreItem(
+    val id: String,
+    val title: String
+)
+
+@Immutable
+data class TastesUiState(
+    val loading: Boolean = false,
+    val saving: Boolean = false,
+    val error: Boolean = false,
+    val genres: List<GenreItem> = emptyList(),
+    val selectedGenres: Set<String> = emptySet(),
+    val artists: List<ArtistDto> = emptyList(),
+    val selectedArtistIds: Set<String> = emptySet(),
+    val artistQuery: String = "",
+    val artistSearchResults: List<ArtistDto> = emptyList(),
+    val searchingArtists: Boolean = false
+)
 
 /** Everything the settings show, in one value: the sheet draws it and calls [SettingsActions]. */
 @Immutable
@@ -93,7 +117,8 @@ data class SettingsUiState(
     val safeInsetLeftDp: Int = 0,
     val safeInsetRightDp: Int = 0,
     val safeInsetTopDp: Int = 0,
-    val safeInsetBottomDp: Int = 0
+    val safeInsetBottomDp: Int = 0,
+    val tastes: TastesUiState = TastesUiState()
 )
 
 /** What the settings can do. Every action has a harmless default, so previews and tests pass only what they need. */
@@ -153,5 +178,10 @@ data class SettingsActions(
     val onCensorBypassChange: (Boolean) -> Unit = {},
     val onRefreshCensorBypass: () -> Unit = {},
     val onSafeInsetsChange: (left: Int, right: Int, top: Int, bottom: Int) -> Unit = { _, _, _, _ -> },
-    val onClearStorageError: () -> Unit = {}
+    val onClearStorageError: () -> Unit = {},
+    val onOpenTastes: () -> Unit = {},
+    val onToggleTasteGenre: (String) -> Unit = {},
+    val onToggleTasteArtist: (ArtistDto) -> Unit = {},
+    val onTasteArtistQueryChange: (String) -> Unit = {},
+    val onSaveTastes: (onDone: () -> Unit) -> Unit = { it() }
 )

@@ -161,11 +161,14 @@ fun LyricsPanel(
             ) { if (answer == LyricsAnswer.Failed) lyrics.retry() else onClose() },
         contentAlignment = Alignment.Center
     ) {
-        val fit = with(LocalDensity.current) { (maxWidth / FIT_LETTERS).toSp() }
+        val uiScale = com.korenskoy.yandexmusic.utils.LocalInterfaceScale.current.coerceIn(0.8f, 1.5f)
+        val desiredFont = fontSize * uiScale
+        val desiredLine = lineHeight * uiScale
+        val fit = with(LocalDensity.current) { ((maxWidth * uiScale) / FIT_LETTERS).toSp() }
         // A type already under the least (a small car screen) is not grown, and the range never turns empty
-        val shrink = (fit.value / fontSize.value).coerceIn(minOf(MIN_TYPE / fontSize.value, 1f), 1f)
-        val scaledFontSize = fontSize * shrink
-        val scaledLineHeight = lineHeight * shrink
+        val shrink = (fit.value / desiredFont.value).coerceIn(minOf(MIN_TYPE / desiredFont.value, 1f), 1f)
+        val scaledFontSize = desiredFont * shrink
+        val scaledLineHeight = desiredLine * shrink
 
         when (answer) {
             null -> CircularProgressIndicator(

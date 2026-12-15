@@ -305,6 +305,9 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
                     )
                 }
             }
+            "settings_root" -> show {
+                SettingsSheet(state = SettingsUiState(accountName = "Пользователь"), actions = SettingsActions(), onDismiss = {}, initialPage = null)
+            }
             "settings_interface" -> show {
                 SettingsSheet(state = SettingsUiState(), actions = SettingsActions(), onDismiss = {}, initialPage = SettingsPage.INTERFACE)
             }
@@ -711,7 +714,7 @@ internal object LayoutAuditMatrix {
 
     private val SCREENS = listOf(
         "wave_paused", "wave_playing", "wave_mini", "wave_tune", "player", "player_lyrics", "track_menu", "mini_player",
-        "settings_interface", "settings_playback", "library", "search", "radio",
+        "settings_root", "settings_interface", "settings_playback", "library", "search", "radio",
         "car", "car_tune", "car_queue", "car_lyrics", "car_liked", "car_radio", "car_stations",
         "car_playlists", "car_three", "car_right", "car_tune_right", "car_queue_right", "car_lyrics_right",
         "car_liked_right", "car_radio_right", "car_stations_right", "car_playlists_right", "car_three_right",
@@ -820,7 +823,9 @@ internal object LayoutAuditMatrix {
             "w340dp-h520dp-port-xxhdpi" to 1f,
             "w768dp-h640dp-land-mdpi" to 1f,
             "w900dp-h460dp-land-mdpi" to 1.35f,
-            "w1906dp-h1620dp-land-mdpi" to 1f
+            "w1906dp-h1620dp-land-mdpi" to 1f,
+            "w480dp-h720dp-port-mdpi" to 1f,
+            "w320dp-h480dp-port-hdpi" to 1f
         )
 
     private val ALL_SIZES: List<Pair<String, Float>> by lazy {

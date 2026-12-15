@@ -21,6 +21,7 @@ import com.korenskoy.yandexmusic.R
 class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        runCatching { AppUpdateCacheCleaner.clearCacheIfUpdated(context) }
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             try {

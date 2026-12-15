@@ -187,8 +187,42 @@ interface YandexMusicApi {
     suspend fun search(
         @retrofit2.http.Query("text") text: String,
         @retrofit2.http.Query("type") type: String = "all",
-        @retrofit2.http.Query("page") page: Int = 0
+        @retrofit2.http.Query("page") page: Int = 0,
+        @retrofit2.http.Query("nocorrect") nocorrect: Boolean = false
     ): ResponseWrapper<SearchResponseDto>
+
+    @GET("search/suggest")
+    suspend fun searchSuggest(
+        @retrofit2.http.Query("part") part: String
+    ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.SearchSuggestResponseDto>
+
+    @GET("users/{userId}/likes/artists")
+    suspend fun getLikedArtistsRaw(
+        @Path("userId") userId: String,
+        @retrofit2.http.Query("with-timestamps") withTimestamps: Boolean = true
+    ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
+
+    @retrofit2.http.POST("users/{userId}/likes/artists/add-multiple")
+    @retrofit2.http.FormUrlEncoded
+    suspend fun likeArtists(
+        @Path("userId") userId: String,
+        @retrofit2.http.Field("artist-ids") artistIds: String
+    ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
+
+    @retrofit2.http.POST("users/{userId}/likes/artists/remove")
+    @retrofit2.http.FormUrlEncoded
+    suspend fun unlikeArtists(
+        @Path("userId") userId: String,
+        @retrofit2.http.Field("artist-ids") artistIds: String
+    ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
+
+    @GET("genres")
+    suspend fun getGenres(): ResponseWrapper<List<com.korenskoy.yandexmusic.data.dto.GenreDto>>
+
+    @GET("artists/{artistId}/similar")
+    suspend fun getSimilarArtists(
+        @Path("artistId") artistId: String
+    ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.SimilarArtistsResponseDto>
 
     @retrofit2.http.POST("users/{userId}/likes/tracks/add-multiple")
     @retrofit2.http.FormUrlEncoded

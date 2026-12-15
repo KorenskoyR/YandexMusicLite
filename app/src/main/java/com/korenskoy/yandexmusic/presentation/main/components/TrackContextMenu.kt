@@ -2,18 +2,21 @@ package com.korenskoy.yandexmusic.presentation.main.components
 
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackTitleLine
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsets
-import com.korenskoy.yandexmusic.utils.currentWindowSizeDp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.fillMaxHeight
 import com.korenskoy.yandexmusic.presentation.hifi.AppDialog
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Brush
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.rounded.Share
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import com.korenskoy.yandexmusic.presentation.hifi.AppScale
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogDefaults
 import androidx.compose.material.icons.rounded.Waves
@@ -37,9 +41,6 @@ import com.korenskoy.yandexmusic.utils.CoverSize
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.CircleShape
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.activity.compose.BackHandler
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.R
@@ -69,12 +70,10 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,7 +107,6 @@ val LocalTrackMenuPlaylist = staticCompositionLocalOf<UserPlaylistDto?> { null }
  * Track actions, and the "add to playlist" picker ([startWithPlaylists] opens it directly, as the
  * player's button does). "New playlist" asks for a name and adds the track to the new playlist.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackContextMenu(
     track: TrackDetailsDto,
@@ -150,22 +148,16 @@ fun TrackContextMenu(
         return
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    // A tap outside or a swipe down closes the menu; Back goes one step back (handled below, because the
-    // sheet's own Back would hide it first)
-    val appDensity = LocalDensity.current
-    // A low screen on its side (a flat head unit): a panel at the side, the whole height of it, so every item
-    // can be reached; anywhere else the sheet from the bottom. Both scroll when the items do not fit
-    val window = currentWindowSizeDp()
-    val asSidePanel = com.korenskoy.yandexmusic.utils.isLandscapeWindow() && window.heightDp < SIDE_PANEL_BELOW_DP
-    val menuScroll = rememberScrollState()
-    val close: () -> Unit = {
-        if (asSidePanel) onDismiss() else scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+    LaunchedEffect(visible.currentState, visible.targetState) {
+        if (!visible.targetState && visible.isIdle) onDismiss()
     }
+    val close: () -> Unit = { visible.targetState = false }
+    val appDensity = LocalDensity.current
+    val menuScroll = rememberScrollState()
     val palette = HiFi.palette
     val containerColor = HiFiDialogDefaults.containerColor()
-    val menuBody: @Composable () -> Unit = {
+    val menuBody: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { pickerMaxHeight ->
         BackHandler {
             if (pickerStepsBack) picking = false else close()
         }
@@ -174,9 +166,9 @@ fun TrackContextMenu(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(menuScroll)
-                .padding(bottom = if (asSidePanel) 12.dp else 32.dp)
+                .padding(bottom = 10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = if (pickerStepsBack) 12.dp else 24.dp, end = if (asSidePanel) 12.dp else 24.dp, top = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = if (pickerStepsBack) 12.dp else 20.dp, end = 14.dp, top = 4.dp)) {
                 if (pickerStepsBack) {
                     // Back to the track's actions
                     val backLabel = stringResource(R.string.cd_nazad)
@@ -198,19 +190,16 @@ fun TrackContextMenu(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                if (asSidePanel) {
-                    // No swipe to close a side panel: a button does it
-                    val closeLabel = stringResource(R.string.cd_zakryt)
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(palette.pillFill)
-                            .clickable(role = Role.Button, onClickLabel = closeLabel, onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = closeLabel, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
-                    }
+                val closeLabel = stringResource(R.string.cd_zakryt)
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(palette.pillFill)
+                        .clickable(role = Role.Button, onClickLabel = closeLabel, onClick = close),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = closeLabel, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                 }
             }
             Text(
@@ -220,7 +209,7 @@ fun TrackContextMenu(
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
             )
             // What Yandex says about AI in this track, word for word
             val aiMark = rememberAiMark(track)
@@ -243,79 +232,87 @@ fun TrackContextMenu(
                 }
             }
 
-            if (picking) {
-                LazyColumn(modifier = Modifier.heightIn(max = (window.heightDp * 0.55f).dp.coerceIn(140.dp, 420.dp))) {
-                    item(key = "new") {
-                        ContextMenuItem(icon = Icons.Default.Add, text = stringResource(R.string.playlist_new)) { naming = true }
-                    }
-                    items(playlists.filter { it.kindString != inPlaylist?.kindString }, key = { it.kindString }) { playlist ->
-                        PlaylistPickerRow(playlist) {
-                            onAddTo(playlist)
-                            onDismiss()
+            AnimatedContent(
+                targetState = picking,
+                transitionSpec = { HiFiMotion.windowContentTransition() },
+                label = "track_menu_content"
+            ) { isPicking ->
+                if (isPicking) {
+                    LazyColumn(modifier = Modifier.heightIn(max = pickerMaxHeight)) {
+                        item(key = "new") {
+                            ContextMenuItem(icon = Icons.Default.Add, text = stringResource(R.string.playlist_new)) { naming = true }
+                        }
+                        items(playlists.filter { it.kindString != inPlaylist?.kindString }, key = { it.kindString }) { playlist ->
+                            PlaylistPickerRow(playlist) {
+                                onAddTo(playlist)
+                                onDismiss()
+                            }
                         }
                     }
-                }
-            } else {
-                if (onTrackWave != null && !track.isRadio && !track.isLocal) {
-                    ContextMenuItem(Icons.Rounded.Waves, stringResource(R.string.wave_by_track)) {
-                        onTrackWave()
-                        onDismiss()
-                    }
-                }
-                ContextMenuItem(Icons.Default.SkipNext, stringResource(R.string.track_context_menu_igrat_sleduyuschim)) {
-                    onPlayNext()
-                    onDismiss()
-                }
-                // The user's own file is not in the service: it cannot go into a playlist there
-                if (!track.isLocal) {
-                    ContextMenuItem(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.track_context_menu_dobavit_v_pleylist)) {
-                        picking = true
-                    }
-                }
-                // One track on the device, out of a long liked list: a download, or taking it off again
-                if (offline != null && !track.isRadio && !track.isLocal) {
-                    if (offline == TrackOfflineState.NONE) {
-                        ContextMenuItem(Icons.Rounded.Download, stringResource(R.string.track_download)) {
-                            onDownload()
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (onTrackWave != null && !track.isRadio && !track.isLocal) {
+                            ContextMenuItem(Icons.Rounded.Waves, stringResource(R.string.wave_by_track)) {
+                                onTrackWave()
+                                onDismiss()
+                            }
+                        }
+                        ContextMenuItem(Icons.Default.SkipNext, stringResource(R.string.track_context_menu_igrat_sleduyuschim)) {
+                            onPlayNext()
                             onDismiss()
                         }
-                    } else {
-                        ContextMenuItem(Icons.Rounded.DownloadDone, stringResource(R.string.track_remove_from_device)) {
-                            onRemoveDownload()
+                        // The user's own file is not in the service: it cannot go into a playlist there
+                        if (!track.isLocal) {
+                            ContextMenuItem(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.track_context_menu_dobavit_v_pleylist)) {
+                                picking = true
+                            }
+                        }
+                        // One track on the device, out of a long liked list: a download, or taking it off again
+                        if (offline != null && !track.isRadio && !track.isLocal) {
+                            if (offline == TrackOfflineState.NONE) {
+                                ContextMenuItem(Icons.Rounded.Download, stringResource(R.string.track_download)) {
+                                    onDownload()
+                                    onDismiss()
+                                }
+                            } else {
+                                ContextMenuItem(Icons.Rounded.DownloadDone, stringResource(R.string.track_remove_from_device)) {
+                                    onRemoveDownload()
+                                    onDismiss()
+                                }
+                            }
+                        }
+                        if (inPlaylist != null) {
+                            ContextMenuItem(Icons.Default.PlaylistRemove, stringResource(R.string.track_menu_remove_from_playlist)) {
+                                onRemoveFromPlaylist()
+                                onDismiss()
+                            }
+                        }
+                        if (onOpenArtist != null) {
+                            ContextMenuItem(Icons.Default.Person, stringResource(R.string.track_menu_artist, (track.artists.firstOrNull { it.idString != null } ?: track.artists.firstOrNull())?.name.orEmpty())) {
+                                onOpenArtist()
+                                onDismiss()
+                            }
+                        }
+                        if (onOpenAlbum != null) {
+                            ContextMenuItem(Icons.Default.Album, stringResource(R.string.track_menu_album, track.albums.firstOrNull()?.title.orEmpty()).removeSuffix(": ")) {
+                                onOpenAlbum()
+                                onDismiss()
+                            }
+                        }
+                        ContextMenuItem(
+                            if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            stringResource(if (isLiked) R.string.track_menu_unlike else R.string.track_menu_like),
+                            iconTint = if (isLiked) palette.love else palette.textPrimary.copy(alpha = 0.75f)
+                        ) {
+                            onToggleLike()
                             onDismiss()
                         }
-                    }
-                }
-                if (inPlaylist != null) {
-                    ContextMenuItem(Icons.Default.PlaylistRemove, stringResource(R.string.track_menu_remove_from_playlist)) {
-                        onRemoveFromPlaylist()
-                        onDismiss()
-                    }
-                }
-                if (onOpenArtist != null) {
-                    ContextMenuItem(Icons.Default.Person, stringResource(R.string.track_menu_artist, (track.artists.firstOrNull { it.idString != null } ?: track.artists.firstOrNull())?.name.orEmpty())) {
-                        onOpenArtist()
-                        onDismiss()
-                    }
-                }
-                if (onOpenAlbum != null) {
-                    ContextMenuItem(Icons.Default.Album, stringResource(R.string.track_menu_album, track.albums.firstOrNull()?.title.orEmpty()).removeSuffix(": ")) {
-                        onOpenAlbum()
-                        onDismiss()
-                    }
-                }
-                ContextMenuItem(
-                    if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    stringResource(if (isLiked) R.string.track_menu_unlike else R.string.track_menu_like),
-                    iconTint = if (isLiked) palette.love else palette.textPrimary.copy(alpha = 0.75f)
-                ) {
-                    onToggleLike()
-                    onDismiss()
-                }
-                if (onShare != null && !track.isRadio && !track.isLocal) {
-                    ContextMenuItem(Icons.Rounded.Share, stringResource(R.string.share_track_title)) {
-                        onShare()
-                        onDismiss()
+                        if (onShare != null && !track.isRadio && !track.isLocal) {
+                            ContextMenuItem(Icons.Rounded.Share, stringResource(R.string.share_track_title)) {
+                                onShare()
+                                onDismiss()
+                            }
+                        }
                     }
                 }
             }
@@ -332,54 +329,60 @@ fun TrackContextMenu(
         }
         }
     }
-    if (asSidePanel) {
-        AppDialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = false)
-        ) {
+    AppDialog(
+        onDismissRequest = close,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = false)
+    ) {
+        com.korenskoy.yandexmusic.presentation.hifi.SyncDialogWindowSystemBars()
+        AppScale(appDensity) {
             Box(Modifier.fillMaxSize()) {
-                Box(
+                AnimatedVisibility(visibleState = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close)
+                    )
+                }
+                BoxWithConstraints(
                     Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
-                )
-                val panelMax = if (window.widthDp < 480) (window.widthDp * 0.72f).dp else SIDE_PANEL_MAX
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(sidePanelWidth(window.widthDp.dp).coerceAtMost(panelMax))
-                        .fillMaxHeight()
-                        // Clear of every system bar on any side and of a camera cutout
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(12.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(containerColor)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                        .padding(top = 14.dp)
-                ) { menuBody() }
-            }
-        }
-    } else {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            containerColor = containerColor,
-            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
-        ) {
-            com.korenskoy.yandexmusic.presentation.hifi.SyncDialogWindowSystemBars()
-            AppScale(appDensity) {
-                Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                    menuBody()
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val veryNarrow = maxWidth < 380.dp
+                    val narrow = maxWidth < 440.dp
+                    val maxSafeHeight = (maxHeight * if (veryNarrow) 0.95f else 0.90f).coerceAtLeast(220.dp)
+                    val pickerMaxHeight = (maxSafeHeight * 0.65f).coerceIn(140.dp, 420.dp)
+                    AnimatedVisibility(
+                        visibleState = visible,
+                        enter = HiFiMotion.windowEnter(),
+                        exit = HiFiMotion.windowExit(),
+                        modifier = Modifier.padding(horizontal = if (veryNarrow) 4.dp else if (narrow) 10.dp else 16.dp, vertical = if (veryNarrow) 8.dp else 14.dp)
+                    ) {
+                        val shape = RoundedCornerShape(28.dp)
+                        Box(
+                            Modifier
+                                .testTag("track_menu_window")
+                                .then(
+                                    if (veryNarrow) Modifier.fillMaxWidth()
+                                    else Modifier.widthIn(max = 460.dp).fillMaxWidth(if (narrow) 0.96f else 0.92f)
+                                )
+                                .wrapContentHeight()
+                                .heightIn(max = maxSafeHeight)
+                                .animateContentSize(HiFiMotion.windowSize())
+                                .clip(shape)
+                                .background(containerColor)
+                                .border(1.dp, palette.glassBorder, shape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+                                .padding(top = 14.dp, bottom = 6.dp)
+                        ) { menuBody(pickerMaxHeight) }
+                    }
                 }
             }
         }
     }
 }
-
-/** Lower than this on its side, the track menu is a panel at the side instead of a sheet. */
-private const val SIDE_PANEL_BELOW_DP = 600
-private val SIDE_PANEL_MAX = 420.dp
 
 @Composable
 private fun PlaylistPickerRow(playlist: UserPlaylistDto, onClick: () -> Unit) {

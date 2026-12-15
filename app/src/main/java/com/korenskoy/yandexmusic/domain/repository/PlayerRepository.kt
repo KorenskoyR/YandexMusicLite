@@ -86,6 +86,8 @@ interface PlayerRepository {
     /** Forgets the warmed-up next track: what it was prepared with no longer holds. */
     fun dropStandby()
     fun pause()
+    /** Mutes audio output immediately (< 10ms) and pauses without crossfade restore (voice assistant / call focus). */
+    fun pauseImmediatelySilent() = pause()
     /** Lowers the volume to silence over [durationMs], then pauses (sleep timer). */
     fun fadeOutAndPause(durationMs: Long)
     /** Resumes the loaded item. Returns false when nothing is loaded and the caller must start the track itself. */

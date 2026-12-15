@@ -1,8 +1,12 @@
 package com.korenskoy.yandexmusic
 
+import android.app.ActivityManager
+import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.StrictMode
 import com.korenskoy.yandexmusic.data.crash.CrashLog
 import com.korenskoy.yandexmusic.data.player.BluetoothAutoplay
+import com.korenskoy.yandexmusic.data.updater.AppUpdateCacheCleaner
 import coil3.request.allowHardware
 import okio.Path.Companion.toOkioPath
 import coil3.request.crossfade
@@ -11,7 +15,6 @@ import coil3.disk.DiskCache
 import coil3.SingletonImageLoader
 import coil3.PlatformContext
 import coil3.ImageLoader
-import android.app.Application
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import androidx.work.Configuration
 import com.korenskoy.yandexmusic.widget.NowPlayingWidgetUpdater
@@ -42,13 +45,19 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
      * back without the network. The loader keeps its own HTTP client: the app's one adds the account token
      * to every request, and image hosts (radio logos come from third-party sites) must never get it.
      */
-    override fun newImageLoader(context: PlatformContext): ImageLoader =
-        ImageLoader.Builder(context)
-            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.25).build() }
+    override fun newImageLoader(context: PlatformContext): ImageLoader {
+        val am = context.getSystemService(ACTIVITY_SERVICE) as? ActivityManager
+        val lowMemoryBudget = am == null || am.isLowRamDevice || am.memoryClass <= 256
+        return ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, if (lowMemoryBudget) 0.12 else 0.16)
+                    .build()
+            }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("covers").toOkioPath())
-                    .maxSizeBytes(300L * 1024 * 1024)
+                    .maxSizeBytes(150L * 1024 * 1024)
                     .build()
             }
             .crossfade(COVER_CROSSFADE_MS)
@@ -57,8 +66,11 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
             // hardware bitmaps"). On Android 8+ the pixels sit in native memory either way.
             .allowHardware(false)
             .build()
+    }
 
     override fun onCreate() {
+        // Clear transient caches once after an app update before any disk cache or StrictMode is opened
+        AppUpdateCacheCleaner.clearCacheIfUpdated(this)
         // Before anything else, so a crash during start-up is recorded too
         CrashLog.install(this)
         // The debug build tells of disk and network work on the main thread and of leaks in its log ("StrictMode"):
@@ -72,6 +84,22 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
         widgetUpdater.start()
         bluetoothAutoplay.start()
         deviceWake.start()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
     }
 }
 

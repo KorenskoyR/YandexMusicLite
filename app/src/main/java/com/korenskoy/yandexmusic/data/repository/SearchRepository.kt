@@ -1,11 +1,12 @@
 package com.korenskoy.yandexmusic.data.repository
 
-import kotlinx.serialization.json.Json
-import com.korenskoy.yandexmusic.data.dto.SearchBestDto
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
+import com.korenskoy.yandexmusic.data.dto.SearchBestDto
+import com.korenskoy.yandexmusic.data.dto.SearchResponseDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,14 +19,59 @@ class SearchRepository @Inject constructor(
     /** Throws on a network error. Lazy lists key items by id, so duplicates from the API are dropped. */
     suspend fun searchTracks(text: String): List<TrackDetailsDto> = search(text).tracks
 
-    /** Tracks, artists and albums for a query. Throws on a network error. */
+    /** Tracks, artists and albums for a query with Yandex typo correction + single suggest fallback. Throws on a network error. */
     suspend fun search(text: String): SearchResults {
-        val result = api.search(text).result
+        val trimmed = text.trim()
+        val primary = toResults(api.search(text = text, nocorrect = false).result, trimmed)
+        if (!primary.isEmpty || trimmed.length < 2) return primary
+
+        val suggestion = suggest(trimmed).suggestions.firstOrNull { !it.equals(trimmed, ignoreCase = true) }
+            ?: return primary
+        val fallback = runCatching {
+            toResults(api.search(text = suggestion, nocorrect = false).result, suggestion)
+        }.getOrNull() ?: return primary
+
+        return if (!fallback.isEmpty) {
+            fallback.copy(
+                correctedQuery = fallback.correctedQuery ?: suggestion,
+                originalQuery = trimmed
+            )
+        } else {
+            primary
+        }
+    }
+
+    /** Prefix autocomplete suggestions for the live search strip. Returns empty on network failure. */
+    suspend fun suggest(part: String): SuggestResult {
+        val trimmed = part.trim()
+        if (trimmed.length < 2) return SuggestResult()
+        val dto = runCatching { api.searchSuggest(trimmed).result }.getOrNull() ?: return SuggestResult()
+        val suggestions = dto.suggestions
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+        return SuggestResult(
+            best = dto.best?.let(::bestOf),
+            suggestions = suggestions
+        )
+    }
+
+    private fun toResults(result: SearchResponseDto?, query: String): SearchResults {
+        val tracks = result?.tracks?.results.orEmpty().distinctBy { it.idString }
+        val artists = result?.artists?.results.orEmpty().filter { it.idString != null }.distinctBy { it.idString }.take(MAX_ROW)
+        val albums = result?.albums?.results.orEmpty().filter { it.idString != null }.distinctBy { it.idString }.take(MAX_ROW)
+        val best = result?.best?.let(::bestOf)
+        val corrected = result?.misspellResult?.trim()?.takeIf {
+            it.isNotEmpty() && (result.misspellCorrected || !it.equals(query, ignoreCase = true))
+        }
+        val original = result?.misspellOriginal?.trim()?.takeIf { it.isNotEmpty() }
         return SearchResults(
-            best = result?.best?.let(::bestOf),
-            tracks = result?.tracks?.results.orEmpty().distinctBy { it.idString },
-            artists = result?.artists?.results.orEmpty().filter { it.idString != null }.distinctBy { it.idString }.take(MAX_ROW),
-            albums = result?.albums?.results.orEmpty().filter { it.idString != null }.distinctBy { it.idString }.take(MAX_ROW)
+            best = best,
+            tracks = tracks,
+            artists = artists,
+            albums = albums,
+            correctedQuery = corrected,
+            originalQuery = if (corrected != null) (original ?: query) else original
         )
     }
 
@@ -48,12 +94,22 @@ class SearchRepository @Inject constructor(
         data class Album(val album: AlbumDto) : Best
     }
 
+    data class SuggestResult(
+        val best: Best? = null,
+        val suggestions: List<String> = emptyList()
+    )
+
     data class SearchResults(
         val best: Best? = null,
         val tracks: List<TrackDetailsDto> = emptyList(),
         val artists: List<ArtistDto> = emptyList(),
-        val albums: List<AlbumDto> = emptyList()
-    )
+        val albums: List<AlbumDto> = emptyList(),
+        val correctedQuery: String? = null,
+        val originalQuery: String? = null
+    ) {
+        val isEmpty: Boolean
+            get() = best == null && tracks.isEmpty() && artists.isEmpty() && albums.isEmpty()
+    }
 
     private companion object {
         const val MAX_ROW = 10

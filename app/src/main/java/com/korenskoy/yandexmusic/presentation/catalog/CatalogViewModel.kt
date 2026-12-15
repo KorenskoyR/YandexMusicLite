@@ -17,10 +17,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.ArtistBriefDto
+import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.repository.CatalogRepository
+import com.korenskoy.yandexmusic.data.repository.LikedArtistsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,13 +59,26 @@ class CatalogViewModel @Inject constructor(
     private val playbackController: PlaybackController,
     private val playRequests: PlayRequests,
     private val offline: OfflineDownloads,
-    private val likedAlbums: LikedAlbumsRepository
+    private val likedAlbums: LikedAlbumsRepository,
+    private val likedArtists: LikedArtistsRepository
 ) : ViewModel() {
 
     /** Albums in the collection, for the heart on an album page. */
     val likedAlbumIds: StateFlow<Set<String>> = likedAlbums.albums
         .map { list -> list.mapNotNullTo(mutableSetOf()) { it.idString } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    /** Artists in the collection, for the heart on an artist page (#12). */
+    val likedArtistIds: StateFlow<Set<String>> = likedArtists.likedIds
+
+    init {
+        viewModelScope.launch {
+            likedArtists.loadCached()
+            if (likedArtists.likedIds.value.isEmpty()) {
+                likedArtists.refresh()
+            }
+        }
+    }
 
     private val _messages = MutableSharedFlow<Int>(extraBufferCapacity = 2)
 
@@ -85,6 +100,21 @@ class CatalogViewModel @Inject constructor(
             } catch (e: Exception) {
                 Log.w("CatalogViewModel", "Album $id not ${if (liked) "added" else "removed"}", e)
                 _messages.tryEmit(R.string.album_like_failed)
+            }
+        }
+    }
+
+    /** The heart on an artist page: adds or removes the artist from likes (#12). */
+    fun toggleArtistLike(artist: ArtistDto) {
+        val id = artist.idString ?: return
+        viewModelScope.launch {
+            try {
+                if (!likedArtists.toggle(artist)) _messages.tryEmit(R.string.artist_like_failed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("CatalogViewModel", "Artist $id like toggle failed", e)
+                _messages.tryEmit(R.string.artist_like_failed)
             }
         }
     }

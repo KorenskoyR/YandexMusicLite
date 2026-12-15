@@ -85,6 +85,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.presentation.main.components.TrackItem
 import com.korenskoy.yandexmusic.utils.russianQuantityString
@@ -100,7 +101,9 @@ class CatalogActions(
     val onDownloadAlbum: (AlbumDto) -> Unit = {},
     val onRemoveAlbum: (albumId: String) -> Unit = {},
     /** The heart: the album into the collection or out of it (the same as in the official app). */
-    val onToggleAlbumLike: (AlbumDto) -> Unit = {}
+    val onToggleAlbumLike: (AlbumDto) -> Unit = {},
+    /** The heart on an artist page (#12). */
+    val onToggleArtistLike: (ArtistDto) -> Unit = {}
 )
 
 /** The page on top of the catalog stack: an artist or an album. Back returns to the previous page. */
@@ -114,13 +117,15 @@ fun CatalogPageScreen(
     actions: CatalogActions,
     downloadedTrackIds: Set<String> = emptySet(),
     offline: OfflineState = OfflineState.None,
-    albumLiked: Boolean = false
+    albumLiked: Boolean = false,
+    artistLiked: Boolean = false
 ) {
     val back = rememberPredictiveBack(enabled = true, onBack = actions.onBack)
     val isArtist = state.page is CatalogPage.Artist
     val tracks = state.artist?.popularTracks ?: state.album?.tracks.orEmpty()
     val appearance = rememberAppearance(state.page)
     val album = state.album
+    val artist = state.artist?.artist
     var askRemoveDownload by remember { mutableStateOf(false) }
     if (askRemoveDownload && album != null) {
         RemoveOfflineDialog(
@@ -129,9 +134,11 @@ fun CatalogPageScreen(
             onDismiss = { askRemoveDownload = false }
         )
     }
-    // An album is kept on the device like a playlist; an artist's page has nothing to keep
+    // An album is kept on the device like a playlist; an artist's page offers a like heart
     val offlineButton: @Composable () -> Unit = {
-        if (album != null && tracks.isNotEmpty()) {
+        if (isArtist && artist != null) {
+            ArtistHeart(artistLiked) { actions.onToggleArtistLike(artist) }
+        } else if (album != null && tracks.isNotEmpty()) {
             AlbumHeart(albumLiked) { actions.onToggleAlbumLike(album) }
             OfflineButton(
                 offline,
@@ -185,7 +192,9 @@ fun CatalogPageScreen(
                         }
                     },
                     trailing = {
-                        if (album != null && tracks.isNotEmpty()) {
+                        val canOfflineArtist = isArtist && artist != null
+                        val canOfflineAlbum = album != null && tracks.isNotEmpty()
+                        if (canOfflineArtist || canOfflineAlbum) {
                             Spacer(Modifier.width(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 offlineButton()
@@ -307,6 +316,24 @@ private fun AlbumHeart(liked: Boolean, onClick: () -> Unit) {
     GlassCircleButton(
         onClick = onClick,
         contentDescription = stringResource(if (liked) R.string.album_unlike else R.string.album_like),
+        size = 48.dp
+    ) {
+        Icon(
+            if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            contentDescription = null,
+            tint = if (liked) palette.love else palette.textPrimary,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+/** The artist in the collection: a red heart (#12). */
+@Composable
+private fun ArtistHeart(liked: Boolean, onClick: () -> Unit) {
+    val palette = HiFi.palette
+    GlassCircleButton(
+        onClick = onClick,
+        contentDescription = stringResource(if (liked) R.string.artist_unlike else R.string.artist_like),
         size = 48.dp
     ) {
         Icon(

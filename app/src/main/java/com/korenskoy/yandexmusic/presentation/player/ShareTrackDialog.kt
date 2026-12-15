@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,6 +60,9 @@ import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogDefaults
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiQrCode
 import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.utils.CoverSize
@@ -119,6 +123,7 @@ fun ShareTrackDialog(
         }
     }
 
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -126,7 +131,12 @@ fun ShareTrackDialog(
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
             contentAlignment = Alignment.Center
         ) {
             val compactWidth = maxWidth < 340.dp
@@ -134,6 +144,7 @@ fun ShareTrackDialog(
             val qrSize = if (compactHeight) 144.dp else 184.dp
             val coverUrl = track.coverUri.toCoverUrl(CoverSize.Small)
 
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
             Column(
                 Modifier
                     .padding(horizontal = if (compactWidth) 10.dp else 16.dp, vertical = 14.dp)
@@ -142,6 +153,7 @@ fun ShareTrackDialog(
                     .clip(HiFiDialogDefaults.Shape)
                     .background(HiFiDialogDefaults.containerColor())
                     .border(1.dp, HiFiDialogDefaults.rimColor(), HiFiDialogDefaults.Shape)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .verticalScroll(rememberScrollState())
                     .padding(if (compactHeight) 16.dp else 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -302,6 +314,7 @@ fun ShareTrackDialog(
                         )
                     }
                 }
+            }
             }
         }
     }

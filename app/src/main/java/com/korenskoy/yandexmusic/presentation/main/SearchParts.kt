@@ -65,6 +65,7 @@ import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.repository.SearchRepository
 import com.korenskoy.yandexmusic.presentation.catalog.Cover
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
@@ -272,9 +273,12 @@ internal fun ResultsList(
     onTrackClick: (String, List<TrackDetailsDto>) -> Unit,
     onToggleLike: (TrackDetailsDto) -> Unit,
     onArtistClick: (ArtistDto) -> Unit,
-    onAlbumClick: (AlbumDto) -> Unit
+    onAlbumClick: (AlbumDto) -> Unit,
+    best: SearchRepository.Best? = null,
+    correctedQuery: String? = null
 ) {
-    if (results.isEmpty() && artists.isEmpty() && albums.isEmpty()) {
+    val hasAnyContent = results.isNotEmpty() || artists.isNotEmpty() || albums.isNotEmpty() || best != null
+    if (!hasAnyContent) {
         HiFiEmptyState(
             icon = Icons.Rounded.SearchOff,
             title = stringResource(R.string.search_nothing_found),
@@ -286,25 +290,67 @@ internal fun ResultsList(
     // A new set of results rises in row by row
     val appearance = rememberAppearance(results)
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = top, bottom = contentBottom)) {
+        if (!correctedQuery.isNullOrBlank()) {
+            item(key = "corrected_banner") {
+                Text(
+                    text = stringResource(R.string.search_corrected_banner, correctedQuery),
+                    color = HiFi.palette.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = contentStart, end = 20.dp, top = 10.dp, bottom = 2.dp)
+                )
+            }
+        }
         if (filter == SearchFilter.ALL) {
             item(key = "best_title") {
                 HiFiSectionHeader(stringResource(R.string.search_best_result), Modifier.padding(start = contentStart, end = 20.dp, top = 22.dp, bottom = 12.dp))
             }
             item(key = "best") {
                 Box(Modifier.padding(start = contentStart, end = 20.dp)) {
-                    val artist = artists.firstOrNull()
-                    val track = results.firstOrNull()
-                    if (artist != null) {
-                        BestResultCard(title = artist.name.orEmpty(), subtitle = stringResource(R.string.search_artist_single), coverUri = artist.coverUri, round = true, onClick = { onArtistClick(artist) }, onPlay = null)
-                    } else if (track != null) {
-                        BestResultCard(
-                            title = track.title.orEmpty(),
-                            subtitle = track.artists.joinToString { it.name ?: "" },
-                            coverUri = track.coverUri,
-                            round = false,
-                            onClick = { onTrackClick(track.idString, results) },
-                            onPlay = { onTrackClick(track.idString, results) }
+                    when (best) {
+                        is SearchRepository.Best.Artist -> BestResultCard(
+                            title = best.artist.name.orEmpty(),
+                            subtitle = stringResource(R.string.search_artist_single),
+                            coverUri = best.artist.coverUri,
+                            round = true,
+                            onClick = { onArtistClick(best.artist) },
+                            onPlay = null
                         )
+                        is SearchRepository.Best.Album -> BestResultCard(
+                            title = best.album.title.orEmpty(),
+                            subtitle = best.album.artists.joinToString { it.name ?: "" },
+                            coverUri = best.album.coverUri,
+                            round = false,
+                            onClick = { onAlbumClick(best.album) },
+                            onPlay = null
+                        )
+                        is SearchRepository.Best.Track -> {
+                            val list = results.ifEmpty { listOf(best.track) }
+                            BestResultCard(
+                                title = best.track.title.orEmpty(),
+                                subtitle = best.track.artists.joinToString { it.name ?: "" },
+                                coverUri = best.track.coverUri,
+                                round = false,
+                                onClick = { onTrackClick(best.track.idString, list) },
+                                onPlay = { onTrackClick(best.track.idString, list) }
+                            )
+                        }
+                        null -> {
+                            val artist = artists.firstOrNull()
+                            val track = results.firstOrNull()
+                            if (artist != null) {
+                                BestResultCard(title = artist.name.orEmpty(), subtitle = stringResource(R.string.search_artist_single), coverUri = artist.coverUri, round = true, onClick = { onArtistClick(artist) }, onPlay = null)
+                            } else if (track != null) {
+                                BestResultCard(
+                                    title = track.title.orEmpty(),
+                                    subtitle = track.artists.joinToString { it.name ?: "" },
+                                    coverUri = track.coverUri,
+                                    round = false,
+                                    onClick = { onTrackClick(track.idString, results) },
+                                    onPlay = { onTrackClick(track.idString, results) }
+                                )
+                            }
+                        }
                     }
                 }
             }
