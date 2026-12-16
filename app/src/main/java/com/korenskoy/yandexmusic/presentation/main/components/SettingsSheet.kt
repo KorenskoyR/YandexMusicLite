@@ -31,6 +31,7 @@ import com.korenskoy.yandexmusic.utils.currentWindowSizeDp
 import com.korenskoy.yandexmusic.presentation.car.carWidePossible
 import androidx.compose.material.icons.rounded.ViewColumn
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import androidx.compose.material.icons.rounded.Waves
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import androidx.compose.material.icons.rounded.Timeline
@@ -717,6 +718,21 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
         SwitchRow(Icons.Rounded.SwipeLeft, stringResource(R.string.settings_swipe_close), stringResource(R.string.settings_swipe_close_hint), state.swipeToCloseMiniPlayer, actions.onSwipeToCloseChange)
     }
     SettingsGroup(stringResource(R.string.settings_group_car)) {
+        SwitchRow(
+            Icons.Rounded.ViewColumn,
+            stringResource(R.string.settings_car_autoplayer),
+            stringResource(R.string.settings_car_autoplayer_hint),
+            state.carAutoplayer,
+            actions.onCarAutoplayerChange
+        )
+        SegmentedRow(Icons.Rounded.SwipeLeft, stringResource(R.string.settings_car_swipe)) {
+            HiFiSegmented(
+                options = listOf(stringResource(R.string.settings_car_swipe_track), stringResource(R.string.settings_car_swipe_seek)),
+                selectedIndex = state.carSwipeAction.ordinal,
+                onSelect = { actions.onCarSwipeActionChange(CarSwipeAction.entries[it]) },
+                fontSize = 13.sp
+            )
+        }
         SegmentedRow(Icons.Rounded.DirectionsCar, stringResource(R.string.settings_steering)) {
             HiFiSegmented(
                 options = listOf(stringResource(R.string.settings_steering_left_short), stringResource(R.string.settings_steering_right_short)),
@@ -727,6 +743,13 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
             SettingsHint(stringResource(R.string.settings_steering_hint))
         }
         SwitchRow(Icons.Rounded.Schedule, stringResource(R.string.settings_car_clock), stringResource(R.string.settings_car_clock_hint), state.carClock, actions.onCarClockChange)
+        SwitchRow(
+            Icons.Rounded.Brightness6,
+            stringResource(R.string.settings_car_keep_screen_on),
+            stringResource(R.string.settings_car_keep_screen_on_hint),
+            state.carKeepScreenOn,
+            actions.onCarKeepScreenOnChange
+        )
         SegmentedRow(Icons.AutoMirrored.Rounded.QueueMusic, stringResource(R.string.settings_car_under)) {
             HiFiSegmented(
                 options = listOf(stringResource(R.string.settings_car_under_queue), stringResource(R.string.settings_car_under_next)),

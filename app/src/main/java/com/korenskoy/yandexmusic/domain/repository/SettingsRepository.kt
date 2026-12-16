@@ -1,6 +1,7 @@
 package com.korenskoy.yandexmusic.domain.repository
 
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.StartPage
@@ -69,6 +70,9 @@ interface SettingsRepository {
     val carClock: Flow<Boolean>
     suspend fun setCarClock(enabled: Boolean)
 
+    val carKeepScreenOn: Flow<Boolean>
+    suspend fun setCarKeepScreenOn(enabled: Boolean)
+
     /** «В авто»: under the cover the "Очередь" button (the biggest cover) or the "Далее" row. */
     val carUnderCover: Flow<CarUnderCover>
     suspend fun setCarUnderCover(value: CarUnderCover)
@@ -76,6 +80,12 @@ interface SettingsRepository {
     /** «В авто» lying on a wide head unit: three columns, two, or by the room. */
     val carLayout: Flow<CarLayout>
     suspend fun setCarLayout(value: CarLayout)
+
+    val carAutoplayer: Flow<Boolean>
+    suspend fun setCarAutoplayer(enabled: Boolean)
+
+    val carSwipeAction: Flow<CarSwipeAction>
+    suspend fun setCarSwipeAction(value: CarSwipeAction)
 
     val animationMode: Flow<AnimationMode>
     suspend fun setAnimationMode(value: AnimationMode)

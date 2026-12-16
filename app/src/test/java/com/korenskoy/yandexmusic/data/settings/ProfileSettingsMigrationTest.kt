@@ -12,6 +12,7 @@ import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.data.repository.SettingsRepositoryImpl
 import com.korenskoy.yandexmusic.data.repository.dataStore
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.Flow
@@ -70,6 +71,9 @@ class ProfileSettingsMigrationTest {
             it.clear()
             it[intPreferencesKey("crossfade_seconds")] = 9
             it[stringPreferencesKey("theme_mode")] = AppThemeMode.LIGHT.name
+            it[booleanPreferencesKey("car_autoplayer")] = true
+            it[booleanPreferencesKey("car_keep_screen_on")] = false
+            it[stringPreferencesKey("car_swipe_action")] = CarSwipeAction.SEEK.name
             it[booleanPreferencesKey("downloads_on_usb")] = true
             it[stringPreferencesKey("usb_folder")] = "content://usb/tree/1"
             it[booleanPreferencesKey("auto_check_updates")] = false
@@ -86,6 +90,9 @@ class ProfileSettingsMigrationTest {
         // Legacy values migrated seamlessly to first active account (1001)
         assertEquals(9, settings.crossfadeSeconds.first())
         assertEquals(AppThemeMode.LIGHT, settings.themeMode.first())
+        assertTrue(settings.carAutoplayer.first())
+        assertFalse(settings.carKeepScreenOn.first())
+        assertEquals(CarSwipeAction.SEEK, settings.carSwipeAction.first())
         assertEquals(true, settings.downloadsOnUsb.first())
         assertEquals("content://usb/tree/1", settings.usbFolder.first())
 
@@ -98,6 +105,9 @@ class ProfileSettingsMigrationTest {
         auth.setActive(accB)
         assertEquals(3, settings.crossfadeSeconds.first())
         assertEquals(AppThemeMode.DARK, settings.themeMode.first())
+        assertFalse(settings.carAutoplayer.first())
+        assertTrue(settings.carKeepScreenOn.first())
+        assertEquals(CarSwipeAction.CHANGE_TRACK, settings.carSwipeAction.first())
         assertFalse(eq.state.value.settings.enabled)
         assertEquals(emptySet<String>(), radio.favoriteStationIds.first())
         assertEquals(null, radio.lastStationId.first())

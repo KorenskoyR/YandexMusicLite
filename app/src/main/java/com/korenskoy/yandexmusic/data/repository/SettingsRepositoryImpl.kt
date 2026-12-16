@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.StartMusic
@@ -222,6 +223,10 @@ class SettingsRepositoryImpl(
     override val carClock = carClockPref.first
     override suspend fun setCarClock(enabled: Boolean) = carClockPref.second(enabled)
 
+    private val carKeepScreenOnPref = profileBool("car_keep_screen_on", true)
+    override val carKeepScreenOn = carKeepScreenOnPref.first
+    override suspend fun setCarKeepScreenOn(enabled: Boolean) = carKeepScreenOnPref.second(enabled)
+
     private val carUnderCoverPref = profileChoice("car_under_cover", CarUnderCover.QUEUE)
     override val carUnderCover = carUnderCoverPref.first
     override suspend fun setCarUnderCover(value: CarUnderCover) = carUnderCoverPref.second(value)
@@ -229,6 +234,14 @@ class SettingsRepositoryImpl(
     private val carLayoutPref = profileChoice("car_layout", CarLayout.AUTO)
     override val carLayout = carLayoutPref.first
     override suspend fun setCarLayout(value: CarLayout) = carLayoutPref.second(value)
+
+    private val carAutoplayerPref = profileBool("car_autoplayer", false)
+    override val carAutoplayer = carAutoplayerPref.first
+    override suspend fun setCarAutoplayer(enabled: Boolean) = carAutoplayerPref.second(enabled)
+
+    private val carSwipeActionPref = profileChoice("car_swipe_action", CarSwipeAction.CHANGE_TRACK)
+    override val carSwipeAction = carSwipeActionPref.first
+    override suspend fun setCarSwipeAction(value: CarSwipeAction) = carSwipeActionPref.second(value)
 
     private val animationPref = profileChoice("animation_mode", AnimationMode.AUTO)
     override val animationMode = animationPref.first
@@ -376,7 +389,7 @@ class SettingsRepositoryImpl(
             "compatible_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
             "normalize_volume", "bluetooth_autoplay", "auto_start_with_device", "skip_explicit",
             "skip_ai", "smooth_playback", "fullscreen_mode", "pause_on_hu_sleep",
-            "shuffle_pinned", "censor_bypass_enabled"
+            "shuffle_pinned", "censor_bypass_enabled", "car_autoplayer", "car_keep_screen_on"
         )
         val PROFILE_INT_KEYS = listOf(
             "road_reserve_mb", "crossfade_seconds", "theme_light_minutes", "theme_dark_minutes",
@@ -385,7 +398,7 @@ class SettingsRepositoryImpl(
         val PROFILE_FLOAT_KEYS = listOf("ui_scale_manual")
         val PROFILE_STRING_KEYS = listOf(
             "start_music", "start_page", "last_tab", "car_under_cover", "car_layout",
-            "animation_mode", "mini_on_wave", "theme_mode", "theme_schedule_type"
+            "animation_mode", "mini_on_wave", "theme_mode", "theme_schedule_type", "car_swipe_action"
         )
         val PROFILE_STRING_SET_KEYS = listOf("preferred_genres")
     }

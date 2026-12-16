@@ -28,6 +28,8 @@ class UserPlaylistsRepository @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val cacheManager: PlaylistCacheManager
 ) {
+    enum class ListStatus { NOT_LOADED, LOADING, READY, FAILED }
+
     private val _playlists = MutableStateFlow<List<UserPlaylistDto>>(emptyList())
     val playlists: StateFlow<List<UserPlaylistDto>> = _playlists.asStateFlow()
 
@@ -36,8 +38,12 @@ class UserPlaylistsRepository @Inject constructor(
     /** Other people's playlists saved to the collection: played and downloaded, never edited. */
     val saved: StateFlow<List<UserPlaylistDto>> = _saved.asStateFlow()
 
+    private val _listStatus = MutableStateFlow(ListStatus.NOT_LOADED)
+    val listStatus: StateFlow<ListStatus> = _listStatus.asStateFlow()
+
     /** Serializes server refreshes and edits, so a refresh never overwrites a list mid-edit. */
     private val mutex = Mutex()
+    private val cacheLoadMutex = Mutex()
 
     private val pendingMutex = Mutex()
     private val _pendingAdds = MutableStateFlow<List<PendingPlaylistAdd>>(emptyList())
@@ -50,23 +56,60 @@ class UserPlaylistsRepository @Inject constructor(
         get() = authRepository.getActiveAccount()?.folderName ?: "default"
 
     /** Shows the cached list instantly; reloads only for a new account. */
-    suspend fun loadCached() {
+    suspend fun loadCached(): Unit = cacheLoadMutex.withLock {
         val folder = activeFolder
-        if (loadedFolder == folder) return
+        if (loadedFolder == folder) return@withLock
+        val own = cacheManager.loadUserPlaylists(folder)
+        val saved = cacheManager.loadSavedPlaylists(folder)
+        val pending = loadPending(folder)
+        if (activeFolder != folder) return@withLock
+        _playlists.value = own
+        _saved.value = saved
+        _pendingAdds.value = pending
         loadedFolder = folder
-        _playlists.value = cacheManager.loadUserPlaylists(folder)
-        _saved.value = cacheManager.loadSavedPlaylists(folder)
-        _pendingAdds.value = loadPending(folder)
     }
 
     /**
      * Both lists from the server; one failing keeps its last copy and does not stop the other.
+     * The browser may request only the first load and leave subsequent refreshes to the library sync or retry.
      * @return true when the user's own list was updated from the server.
      */
-    suspend fun refresh(): Boolean = mutex.withLock {
+    suspend fun refresh(onlyIfNotLoaded: Boolean = false): Boolean = mutex.withLock {
         val folder = activeFolder
-        val own = try {
-            val list = api.getUserPlaylists(libraryRepository.resolveUid()).result.orEmpty()
+        val previous = _listStatus.value
+        if (onlyIfNotLoaded && loadedFolder == folder && previous != ListStatus.NOT_LOADED) {
+            return@withLock false
+        }
+        _listStatus.value = ListStatus.LOADING
+        try {
+            try {
+                loadCached()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Cached playlists not loaded", e)
+            }
+            if (activeFolder != folder) return@withLock false
+            if (authRepository.getToken().isNullOrEmpty()) {
+                _listStatus.value = ListStatus.FAILED
+                return@withLock false
+            }
+            val own = refreshOwn(folder)
+            if (activeFolder != folder) return@withLock false
+            val saved = refreshSaved(folder)
+            if (activeFolder == folder) _listStatus.value = if (own && saved) ListStatus.READY else ListStatus.FAILED
+            own
+        } finally {
+            if (_listStatus.value == ListStatus.LOADING) {
+                _listStatus.value = if (activeFolder == folder) previous else ListStatus.NOT_LOADED
+            }
+        }
+    }
+
+    private suspend fun refreshOwn(folder: String): Boolean {
+        return try {
+            val response = api.getUserPlaylists(libraryRepository.resolveUid())
+            val list = checkNotNull(response.result?.takeIf { response.error == null }) { "Missing own playlists" }
                 .filter { it.kindString.isNotEmpty() && it.kindString != LIKED_KIND }
             if (activeFolder != folder) return false // account switched meanwhile
             if (list != _playlists.value || loadedFolder != folder) {
@@ -81,20 +124,23 @@ class UserPlaylistsRepository @Inject constructor(
             Log.e(TAG, "Playlists refresh failed", e)
             false
         }
-        try {
-            val saved = api.getLikedPlaylists(libraryRepository.resolveUid()).result.orEmpty()
-                .mapNotNull { it.playlist?.takeIf { p -> p.kindString.isNotEmpty() && p.ownerUid != null }?.copy(tracks = emptyList()) }
-                .distinctBy { savedKey(it) }
-            if (activeFolder == folder && saved != _saved.value) {
-                _saved.value = saved
-                cacheManager.saveSavedPlaylists(folder, saved)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Saved playlists not refreshed", e)
+    }
+
+    private suspend fun refreshSaved(folder: String): Boolean = try {
+        val response = api.getLikedPlaylists(libraryRepository.resolveUid())
+        val saved = checkNotNull(response.result?.takeIf { response.error == null }) { "Missing saved playlists" }
+            .mapNotNull { it.playlist?.takeIf { p -> p.kindString.isNotEmpty() && p.ownerUid != null }?.copy(tracks = emptyList()) }
+            .distinctBy { savedKey(it) }
+        if (activeFolder == folder && saved != _saved.value) {
+            _saved.value = saved
+            cacheManager.saveSavedPlaylists(folder, saved)
         }
-        own
+        activeFolder == folder
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "Saved playlists not refreshed", e)
+        false
     }
 
     /** The playlist is the user's own: it can be renamed, reordered, deleted, added to. */
@@ -333,6 +379,7 @@ class UserPlaylistsRepository @Inject constructor(
         loadedFolder = null
         _playlists.value = emptyList()
         _saved.value = emptyList()
+        _listStatus.value = ListStatus.NOT_LOADED
     }
 
     enum class AddTrackResult { ADDED, ALREADY_THERE }

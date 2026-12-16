@@ -161,10 +161,9 @@ class CatalogViewModel @Inject constructor(
 
     /** Plays [tracks] from [trackId] (or the first one, shuffled if asked). */
     fun play(tracks: List<TrackDetailsDto>, trackId: String? = null, shuffle: Boolean = false) {
-        val queue = if (shuffle) tracks.shuffled() else tracks
-        val start = trackId ?: queue.firstOrNull()?.idString ?: return
+        if (tracks.isEmpty()) return
         playRequests.userStarted()
-        playbackController.playTrack(start, queue, PlaylistSource.SEARCH)
+        playbackController.playCollection(tracks, PlaylistSource.SEARCH, trackId, shuffle)
     }
 
     private fun load(page: CatalogPage) {

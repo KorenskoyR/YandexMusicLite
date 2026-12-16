@@ -25,6 +25,8 @@ import com.korenskoy.yandexmusic.data.repository.UserPlaylistsRepository.AddTrac
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +58,15 @@ class PlaylistsViewModel @Inject constructor(
 
     /** Other people's playlists saved to the collection. */
     val saved: StateFlow<List<UserPlaylistDto>> = repository.saved
+    val listStatus = repository.listStatus
+    private var carPlaylistLoadJob: Job? = null
+
+    fun loadCarPlaylists(retry: Boolean = false) {
+        if (carPlaylistLoadJob?.isActive == true) return
+        carPlaylistLoadJob = viewModelScope.launch {
+            repository.refresh(onlyIfNotLoaded = !retry)
+        }
+    }
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages
@@ -132,17 +143,36 @@ class PlaylistsViewModel @Inject constructor(
     }
 
     fun play(shuffle: Boolean) {
-        val tracks = _opened.value?.tracks.orEmpty().let { if (shuffle) it.shuffled() else it }
-        tracks.firstOrNull()?.let {
-            playRequests.userStarted()
-            playbackController.playTrack(it.idString, tracks, PlaylistSource.LIBRARY)
+        val opened = _opened.value ?: return
+        playTracks(opened.tracks, opened.playlist.title, shuffle)
+    }
+
+    /** Starts a playlist from the car picker. Returns the string resource for a playback error, if any. */
+    suspend fun playFromCar(playlist: UserPlaylistDto): Int? {
+        val tracks = try {
+            repository.tracks(playlist)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Playlist playback failed to load tracks", e)
+            return R.string.playlist_load_failed
         }
+        currentCoroutineContext().ensureActive()
+        if (tracks.isEmpty()) return R.string.playlist_empty
+        playTracks(tracks, playlist.title)
+        return null
+    }
+
+    private fun playTracks(tracks: List<TrackDetailsDto>, title: String?, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        playRequests.userStarted()
+        playbackController.playCollection(tracks, PlaylistSource.LIBRARY, shuffle = shuffle, queueName = title)
     }
 
     fun playTrack(trackId: String) {
-        val tracks = _opened.value?.tracks ?: return
+        val opened = _opened.value ?: return
         playRequests.userStarted()
-        playbackController.playTrack(trackId, tracks, PlaylistSource.LIBRARY)
+        playbackController.playTrack(trackId, opened.tracks, PlaylistSource.LIBRARY, queueName = opened.playlist.title)
     }
 
     // endregion

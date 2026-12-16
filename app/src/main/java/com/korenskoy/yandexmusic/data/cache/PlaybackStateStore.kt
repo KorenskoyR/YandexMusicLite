@@ -23,7 +23,9 @@ data class PlaybackSnapshot(
     val positionMs: Long,
     /** The track a "wave by track" was started from; null for My Wave and everything else. */
     val waveSeed: TrackDetailsDto? = null,
-    val shuffled: Boolean = false
+    val shuffled: Boolean = false,
+    val queueName: String? = null,
+    val originalOrder: List<String> = emptyList()
 )
 
 @Singleton
