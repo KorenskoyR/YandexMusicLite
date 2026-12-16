@@ -46,6 +46,20 @@ class RepeatShuffleQueueTest {
     }
 
     @Test
+    fun repeatingTheLastWaveTrackKeepsItInsteadOfFetching() {
+        val next = PlaybackQueue.nextActionForRepeat(
+            queue = listOf("earlier", "current"),
+            currentIndex = 1,
+            source = PlaylistSource.VIBE,
+            repeatMode = RepeatMode.ONE,
+            isAuto = true,
+            skip = { false }
+        )
+
+        assertEquals(NextAction.PlayIndex(1), next)
+    }
+
+    @Test
     fun playlistWrapsAroundAtEndUnderOffAndAll() {
         val queue = listOf("a", "b", "c")
         val offAtEnd = PlaybackQueue.nextActionForRepeat(

@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -38,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,8 +70,10 @@ import coil3.request.crossfade
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
+import com.korenskoy.yandexmusic.data.repository.UserPlaylistsRepository.ListStatus
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator
+import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
 import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
 import com.korenskoy.yandexmusic.presentation.main.QuickAdd
@@ -78,6 +83,7 @@ import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.utils.cover
 import com.korenskoy.yandexmusic.utils.russianQuantityString
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** The user's own playlists as «В плейлист» in the car shows them, and what a tap does. */
 class CarPlaylists(
@@ -91,6 +97,15 @@ class CarPlaylists(
     fun markOf(playlist: UserPlaylistDto, track: TrackDetailsDto): QuickMark? =
         state.marks[playlist.kindString].takeIf { state.trackId == track.idString }
 }
+
+class CarPlaylistBrowser(
+    val own: List<UserPlaylistDto>,
+    val saved: List<UserPlaylistDto>,
+    val status: ListStatus,
+    val onOpen: () -> Unit,
+    val onRetry: () -> Unit,
+    val onPlay: suspend (UserPlaylistDto) -> Int?
+)
 
 /** Only a track of the catalogue goes into a playlist: not a station, not a file of the user's own. */
 internal fun canAddToPlaylist(track: TrackDetailsDto?): Boolean = track != null && !track.isRadio && !track.isLocal
@@ -125,33 +140,8 @@ internal fun CarPlaylistsPanel(u: Scale, playlists: CarPlaylists, track: TrackDe
     val palette = HiFi.palette
     var naming by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(track.idString) { playlists.onOpen(track) }
-    Column(
-        modifier
-            .clip(RoundedCornerShape(u(30f)))
-            .background(palette.sheetFill.copy(alpha = 0.97f))
-            .border(1.dp, palette.glassBorder, RoundedCornerShape(u(30f)))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-            .padding(start = u(12f), end = u(16f), top = u(18f), bottom = u(12f))
-    ) {
-        Row(Modifier.padding(start = u(12f), end = u(2f), bottom = u(8f)), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.car_playlists_title), color = palette.textPrimary, fontSize = u.sp(28f), lineHeight = u.sp(34f), fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                Text(
-                    listOfNotNull(track.title, track.artists.joinToString { it.name.orEmpty() }.ifBlank { null }).joinToString(" · "),
-                    color = palette.textSecondary, fontSize = u.sp(15f), lineHeight = u.sp(20f), maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.width(u(12f)))
-            Box(
-                Modifier
-                    .size(u(56f))
-                    .hifiGlass(CircleShape)
-                    .clickable(role = Role.Button, onClick = onClose),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_zakryt), tint = palette.textPrimary, modifier = Modifier.size(u(24f)))
-            }
-        }
+    val subtitle = listOfNotNull(track.title, track.artists.joinToString { it.name.orEmpty() }.ifBlank { null }).joinToString(" · ")
+    PlaylistPanel(u, modifier, stringResource(R.string.car_playlists_title), onClose, subtitle) {
         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(u(4f))) {
             item(key = "new") { NewPlaylistRow(u) { naming = true } }
             if (playlists.playlists.isEmpty()) {
@@ -164,7 +154,7 @@ internal fun CarPlaylistsPanel(u: Scale, playlists: CarPlaylists, track: TrackDe
                 }
             }
             items(playlists.playlists, key = { "p:" + it.kindString }) { playlist ->
-                PlaylistRow(u, playlist, playlists.markOf(playlist, track)) { playlists.onAdd(playlist, track) }
+                AddPlaylistRow(u, playlist, playlists.markOf(playlist, track)) { playlists.onAdd(playlist, track) }
             }
         }
         NoteLine(u, playlists.state.note?.takeIf { playlists.state.trackId == track.idString })
@@ -176,6 +166,128 @@ internal fun CarPlaylistsPanel(u: Scale, playlists: CarPlaylists, track: TrackDe
             onConfirm = { name -> naming = false; playlists.onCreate(name, track) },
             onDismiss = { naming = false }
         )
+    }
+}
+
+@Composable
+internal fun CarPlaylistBrowserPanel(u: Scale, browser: CarPlaylistBrowser, modifier: Modifier, onClose: () -> Unit) {
+    val palette = HiFi.palette
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(Unit) { browser.onOpen() }
+
+    fun play(playlist: UserPlaylistDto, key: String) {
+        if (loading != null) return
+        loading = key
+        error = null
+        scope.launch {
+            try {
+                val result = browser.onPlay(playlist)
+                if (result == null) onClose() else error = result
+            } finally {
+                loading = null
+            }
+        }
+    }
+
+    val sections = listOf(
+        R.string.library_playlists_mine to browser.own,
+        R.string.library_playlists_saved to browser.saved
+    ).filter { (_, entries) -> entries.isNotEmpty() }
+    PlaylistPanel(u, modifier, stringResource(R.string.library_playlists_row), onClose) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(u(4f))) {
+            if (browser.status == ListStatus.FAILED) {
+                item(key = "list_error") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(u(12f)).semantics { liveRegion = LiveRegionMode.Polite },
+                        verticalArrangement = Arrangement.spacedBy(u(8f)),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Text(stringResource(R.string.car_playlist_list_failed), color = palette.textPrimary, fontSize = u.sp(18f))
+                        MetalPillButton(stringResource(R.string.state_retry), browser.onRetry, height = u(56f))
+                    }
+                }
+            } else if (sections.isEmpty()) {
+                item(key = "list_status") {
+                    val message = if (browser.status == ListStatus.READY) {
+                        R.string.car_playlist_browser_empty
+                    } else {
+                        R.string.car_playlist_list_loading
+                    }
+                    Text(
+                        stringResource(message),
+                        color = palette.textSecondary, fontSize = u.sp(18f), lineHeight = u.sp(26f),
+                        modifier = Modifier.padding(u(12f)).semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+            }
+            sections.forEach { (title, entries) ->
+                item(key = title) {
+                    Text(
+                        stringResource(title), color = palette.textSecondary, fontSize = u.sp(16f),
+                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = u(12f), vertical = u(6f))
+                    )
+                }
+                items(entries, key = { "$title:${it.ownerUid}:${it.kindString}" }) { playlist ->
+                    val key = "$title:${playlist.ownerUid}:${playlist.kindString}"
+                    val playLabel = stringResource(R.string.car_playlist_play_cd, playlist.title.orEmpty())
+                    val onPlay: (() -> Unit)? = if (loading == null) { { play(playlist, key) } } else null
+                    PlaylistRow(u, playlist, playLabel, onClick = onPlay) {
+                        Box(Modifier.size(u(56f)), contentAlignment = Alignment.Center) {
+                            if (loading == key) HiFiActivityIndicator(size = u(24f))
+                            else Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(u(26f)))
+                        }
+                    }
+                }
+            }
+        }
+        error?.let {
+            Text(
+                stringResource(it), color = palette.textPrimary, fontSize = u.sp(16f),
+                modifier = Modifier.padding(u(12f)).semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistPanel(
+    u: Scale,
+    modifier: Modifier,
+    title: String,
+    onClose: () -> Unit,
+    subtitle: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = HiFi.palette
+    Column(
+        modifier
+            .clip(RoundedCornerShape(u(30f)))
+            .background(palette.sheetFill.copy(alpha = 0.97f))
+            .border(1.dp, palette.glassBorder, RoundedCornerShape(u(30f)))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+            .padding(start = u(12f), end = u(16f), top = u(18f), bottom = u(12f))
+    ) {
+        Row(Modifier.padding(start = u(12f), end = u(2f), bottom = u(8f)), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = palette.textPrimary, fontSize = u.sp(28f), lineHeight = u.sp(34f), fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                subtitle?.let {
+                    Text(
+                        it, color = palette.textSecondary, fontSize = u.sp(15f), lineHeight = u.sp(20f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(u(12f)))
+            Box(
+                Modifier.size(u(56f)).hifiGlass(CircleShape).clickable(role = Role.Button, onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_zakryt), tint = palette.textPrimary, modifier = Modifier.size(u(24f)))
+            }
+        }
+        content()
     }
 }
 
@@ -213,31 +325,11 @@ private fun NewPlaylistRow(u: Scale, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlaylistRow(u: Scale, playlist: UserPlaylistDto, mark: QuickMark?, onAdd: () -> Unit) {
+private fun AddPlaylistRow(u: Scale, playlist: UserPlaylistDto, mark: QuickMark?, onAdd: () -> Unit) {
     val palette = HiFi.palette
-    val shape = RoundedCornerShape(u(22f))
-    val title = playlist.title.orEmpty()
-    val addLabel = stringResource(R.string.car_playlist_add_to_cd, title)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = u(80f))
-            .clip(shape)
-            // A row says what became of the track; only a row without a mark adds, so never twice
-            .then(if (mark == null) Modifier.clickable(role = Role.Button, onClickLabel = addLabel, onClick = onAdd) else Modifier)
-            .padding(start = u(12f), end = u(8f)),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PlaylistCover(u, playlist)
-        Spacer(Modifier.width(u(16f)))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = palette.textPrimary, fontSize = u.sp(22f), lineHeight = u.sp(28f), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                russianQuantityString(playlist.trackCount, R.string.tracks_count_one, R.string.tracks_count_few, R.string.tracks_count_many),
-                color = palette.textSecondary, fontSize = u.sp(15f), lineHeight = u.sp(20f), maxLines = 1
-            )
-        }
-        Spacer(Modifier.width(u(12f)))
+    val addLabel = stringResource(R.string.car_playlist_add_to_cd, playlist.title.orEmpty())
+    // Marked rows report the outcome of an add and cannot add the same track twice.
+    PlaylistRow(u, playlist, addLabel, onClick = onAdd.takeIf { mark == null }) {
         when (mark) {
             null -> Box(
                 Modifier
@@ -251,6 +343,38 @@ private fun PlaylistRow(u: Scale, playlist: UserPlaylistDto, mark: QuickMark?, o
             QuickMark.ALREADY -> MarkPill(u, Icons.Rounded.Check, stringResource(R.string.car_playlist_already))
             QuickMark.WAITING -> MarkPill(u, Icons.Rounded.Schedule, stringResource(R.string.car_playlist_waiting))
         }
+    }
+}
+
+@Composable
+private fun PlaylistRow(
+    u: Scale,
+    playlist: UserPlaylistDto,
+    clickLabel: String,
+    onClick: (() -> Unit)?,
+    trailing: @Composable () -> Unit
+) {
+    val palette = HiFi.palette
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = u(80f))
+            .clip(RoundedCornerShape(u(22f)))
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick) else Modifier)
+            .padding(start = u(12f), end = u(8f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PlaylistCover(u, playlist)
+        Spacer(Modifier.width(u(16f)))
+        Column(Modifier.weight(1f)) {
+            Text(playlist.title.orEmpty(), color = palette.textPrimary, fontSize = u.sp(22f), lineHeight = u.sp(28f), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                russianQuantityString(playlist.trackCount, R.string.tracks_count_one, R.string.tracks_count_few, R.string.tracks_count_many),
+                color = palette.textSecondary, fontSize = u.sp(15f), lineHeight = u.sp(20f), maxLines = 1
+            )
+        }
+        Spacer(Modifier.width(u(12f)))
+        trailing()
     }
 }
 

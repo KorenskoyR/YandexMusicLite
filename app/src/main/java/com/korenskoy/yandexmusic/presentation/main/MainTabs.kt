@@ -34,9 +34,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import com.korenskoy.yandexmusic.R
+import com.korenskoy.yandexmusic.data.repository.UserPlaylistsRepository.ListStatus
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
+import com.korenskoy.yandexmusic.presentation.car.CarPlaylistBrowser
 import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
 import com.korenskoy.yandexmusic.presentation.car.CarRadio
 import com.korenskoy.yandexmusic.presentation.local.LocalMusicUi
@@ -381,8 +383,6 @@ internal fun CarTab(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showLibrary by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showSearch) { showSearch = false }
-    BackHandler(enabled = showLibrary) { showLibrary = false }
     val (settings, settingsActions) = settingsHost(viewModel, accountVm, updateVm, crashVm, onOpenAccounts, onOpenCrashLog, onAddAccount, settingsVm)
     if (showSettings) {
         SettingsSheet(
@@ -392,6 +392,7 @@ internal fun CarTab(
         )
     }
     val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
+    val queueName by viewModel.queueName.collectAsStateWithLifecycle()
     val steeringWheelOnLeft by viewModel.steeringWheelOnLeft.collectAsStateWithLifecycle()
     val showClock by viewModel.carClock.collectAsStateWithLifecycle()
     val underCover by viewModel.carUnderCover.collectAsStateWithLifecycle()
@@ -412,6 +413,21 @@ internal fun CarTab(
     }
     // «В плейлист»: the user's own playlists, a tap adds the track on screen
     val ownPlaylists by playlistsVm.playlists.collectAsStateWithLifecycle()
+    val savedPlaylists by playlistsVm.saved.collectAsStateWithLifecycle()
+    val playlistListStatus by playlistsVm.listStatus.collectAsStateWithLifecycle()
+    val playlistBrowser = remember(ownPlaylists, savedPlaylists, playlistListStatus, viewModel, playlistsVm) {
+        CarPlaylistBrowser(
+            own = ownPlaylists,
+            saved = savedPlaylists,
+            status = playlistListStatus,
+            onOpen = {
+                if (playlistListStatus == ListStatus.READY) viewModel.onLibraryShown()
+                else playlistsVm.loadCarPlaylists()
+            },
+            onRetry = { playlistsVm.loadCarPlaylists(retry = true) },
+            onPlay = playlistsVm::playFromCar
+        )
+    }
     val quickAdd by playlistsVm.quickAdd.collectAsStateWithLifecycle()
     val carPlaylists = remember(ownPlaylists, quickAdd) {
         CarPlaylists(ownPlaylists, quickAdd, onOpen = playlistsVm::quickAddOpened, onAdd = playlistsVm::quickAdd, onCreate = playlistsVm::quickCreate)
@@ -437,7 +453,8 @@ internal fun CarTab(
             onPrevClick = { viewModel.playPrev() },
             onToggleLike = { viewModel.toggleLike(it) },
             onDislikeClick = { viewModel.dislikeTrack(it) },
-            onPlayMyVibe = { viewModel.playMyVibe() },
+            onPlayMyVibe = viewModel::playMyVibe,
+            onSelectMyWave = viewModel::selectMyWave,
             onPlayFavorites = { viewModel.playAllLikedTracks() },
             onPlayHits = { viewModel.playHits(shuffle = true) },
             onPlayDownloaded = { viewModel.playDownloaded() },
@@ -453,10 +470,15 @@ internal fun CarTab(
             upcomingLoading = now.source == PlaylistSource.VIBE && track != null && !track.isRadio && upcoming.isEmpty(),
             onUpcomingClick = { viewModel.playTrack(it.idString, queue, source = null, byUser = false) },
             source = now.source,
+            queueName = queueName,
             isBuffering = now.isBuffering,
             showClock = showClock,
+            keepScreenOn = settings.carKeepScreenOn,
             underCover = underCover,
             layout = carLayout,
+            autoplayer = settings.carAutoplayer,
+            swipeAction = settings.carSwipeAction,
+            playlistBrowser = playlistBrowser,
             playlists = carPlaylists,
             waveTuning = waveTuning,
             trackWaveSeed = waveSeed,
@@ -467,6 +489,7 @@ internal fun CarTab(
             onToggleShuffle = viewModel::toggleShuffle,
             repeatMode = repeatMode,
             onCycleRepeat = viewModel::cycleRepeatMode,
+            onSetRepeatMode = viewModel::setRepeatMode,
             radio = radio,
             // A station's heart is its place among the favourites, not a like
             isLiked = if (onAir != null) onAir in favouriteStations else now.trackId?.let { it in now.likedTrackIds } == true,
@@ -511,10 +534,11 @@ internal fun CarTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CarModalOverlay(
+internal fun CarModalOverlay(
     onClose: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    BackHandler(onBack = onClose)
     val palette = HiFi.palette
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
@@ -845,6 +869,9 @@ internal fun settingsHost(
             onCarUnderCoverChange = settingsVm::setCarUnderCover,
             onMiniOnWaveChange = settingsVm::setMiniOnWave,
             onCarLayoutChange = settingsVm::setCarLayout,
+            onCarAutoplayerChange = settingsVm::setCarAutoplayer,
+            onCarKeepScreenOnChange = settingsVm::setCarKeepScreenOn,
+            onCarSwipeActionChange = settingsVm::setCarSwipeAction,
             onStoragePlaceChange = settingsVm::setStoragePlace,
             onUsbFolderChosen = settingsVm::useUsbFolder,
             onDriveChosen = settingsVm::useDrive,

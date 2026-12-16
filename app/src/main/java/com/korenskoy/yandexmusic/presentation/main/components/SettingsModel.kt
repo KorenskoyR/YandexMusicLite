@@ -10,6 +10,7 @@ import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.StartMusic
@@ -98,9 +99,12 @@ data class SettingsUiState(
     val swipeToCloseMiniPlayer: Boolean = true,
     val steeringWheelOnLeft: Boolean = true,
     val carClock: Boolean = true,
+    val carKeepScreenOn: Boolean = true,
     val carUnderCover: CarUnderCover = CarUnderCover.QUEUE,
     val miniOnWave: MiniOnWave = MiniOnWave.LANDSCAPE,
     val carLayout: CarLayout = CarLayout.AUTO,
+    val carAutoplayer: Boolean = false,
+    val carSwipeAction: CarSwipeAction = CarSwipeAction.CHANGE_TRACK,
     val uiScaleAuto: Boolean = true,
     val uiScaleManual: Float = 1f,
     val animationMode: AnimationMode = AnimationMode.AUTO,
@@ -157,9 +161,12 @@ data class SettingsActions(
     val onSwipeToCloseChange: (Boolean) -> Unit = {},
     val onSteeringWheelChange: (Boolean) -> Unit = {},
     val onCarClockChange: (Boolean) -> Unit = {},
+    val onCarKeepScreenOnChange: (Boolean) -> Unit = {},
     val onCarUnderCoverChange: (CarUnderCover) -> Unit = {},
     val onMiniOnWaveChange: (MiniOnWave) -> Unit = {},
     val onCarLayoutChange: (CarLayout) -> Unit = {},
+    val onCarAutoplayerChange: (Boolean) -> Unit = {},
+    val onCarSwipeActionChange: (CarSwipeAction) -> Unit = {},
     val onStoragePlaceChange: (TrackDownloadManager.Place) -> Unit = {},
     val onUsbFolderChosen: (Uri) -> Unit = {},
     /** A removable drive's folder the app writes to by itself (found, or a typed path that passed). */
