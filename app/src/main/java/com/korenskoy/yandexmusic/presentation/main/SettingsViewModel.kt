@@ -13,6 +13,7 @@ import com.korenskoy.yandexmusic.presentation.main.components.TastesUiState
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
 import com.korenskoy.yandexmusic.data.player.PlaybackEnvironment
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Log
@@ -121,6 +122,9 @@ class SettingsViewModel @Inject constructor(
         val under: CarUnderCover = CarUnderCover.QUEUE,
         val mini: MiniOnWave = MiniOnWave.LANDSCAPE,
         val carLayout: CarLayout = CarLayout.AUTO,
+        val carAutoplayer: Boolean = false,
+        val carKeepScreenOn: Boolean = true,
+        val carSwipeAction: CarSwipeAction = CarSwipeAction.CHANGE_TRACK,
         val safeInsets: SafeInsets = SafeInsets()
     )
     private data class ThemePref(
@@ -183,7 +187,13 @@ class SettingsViewModel @Inject constructor(
         settings.miniOnWave,
         settings.carLayout,
         safeInsetsFlow
-    ) { look, under, mini, carLayout, safe -> look.copy(under = under, mini = mini, carLayout = carLayout, safeInsets = safe) }
+    ) { look, under, mini, carLayout, safe ->
+        look.copy(under = under, mini = mini, carLayout = carLayout, safeInsets = safe)
+    }.let { layout ->
+        combine(layout, settings.carAutoplayer, settings.carSwipeAction, settings.carKeepScreenOn) { look, autoplayer, swipe, keepScreenOn ->
+            look.copy(carAutoplayer = autoplayer, carSwipeAction = swipe, carKeepScreenOn = keepScreenOn)
+        }
+    }
 
     private val themePref: Flow<ThemePref> = combine(
         settings.themeMode,
@@ -238,9 +248,12 @@ class SettingsViewModel @Inject constructor(
             swipeToCloseMiniPlayer = l.swipe,
             steeringWheelOnLeft = l.left,
             carClock = l.clock,
+            carKeepScreenOn = l.carKeepScreenOn,
             carUnderCover = l.under,
             miniOnWave = l.mini,
             carLayout = l.carLayout,
+            carAutoplayer = l.carAutoplayer,
+            carSwipeAction = l.carSwipeAction,
             uiScaleAuto = sc.auto,
             uiScaleManual = sc.manual,
             animationMode = sc.animations,
@@ -433,6 +446,9 @@ class SettingsViewModel @Inject constructor(
     fun setCarUnderCover(value: CarUnderCover) = save { setCarUnderCover(value) }
     fun setMiniOnWave(value: MiniOnWave) = save { setMiniOnWave(value) }
     fun setCarLayout(value: CarLayout) = save { setCarLayout(value) }
+    fun setCarAutoplayer(enabled: Boolean) = save { setCarAutoplayer(enabled) }
+    fun setCarKeepScreenOn(enabled: Boolean) = save { setCarKeepScreenOn(enabled) }
+    fun setCarSwipeAction(value: CarSwipeAction) = save { setCarSwipeAction(value) }
     fun setUiScaleAuto(enabled: Boolean) = save { setUiScaleAuto(enabled) }
     fun setUiScaleManual(scale: Float) = save { setUiScaleManual(scale) }
     fun setAnimationMode(value: AnimationMode) = save { setAnimationMode(value) }

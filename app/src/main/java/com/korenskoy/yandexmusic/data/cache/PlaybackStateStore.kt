@@ -9,13 +9,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.Json
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Last playback session, persisted so the app can show and resume it after the process dies. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PlaybackSnapshot(
     val userFolder: String,
@@ -27,7 +30,8 @@ data class PlaybackSnapshot(
     val waveSeed: TrackDetailsDto? = null,
     val shuffled: Boolean = false,
     val repeatMode: String? = null,
-    val originalOrderIds: List<String>? = null
+    @JsonNames("originalOrder") val originalOrderIds: List<String>? = null,
+    val queueName: String? = null
 )
 
 @Singleton

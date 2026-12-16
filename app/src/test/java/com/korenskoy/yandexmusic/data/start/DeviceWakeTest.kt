@@ -10,6 +10,7 @@ import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.StartMusic
@@ -76,6 +77,12 @@ class DeviceWakeTest {
         override suspend fun setSwipeToCloseMiniPlayer(enabled: Boolean) {}
         override val carClock: Flow<Boolean> = flowOf(true)
         override suspend fun setCarClock(enabled: Boolean) {}
+        override val carKeepScreenOn: Flow<Boolean> = flowOf(true)
+        override suspend fun setCarKeepScreenOn(enabled: Boolean) {}
+        override val carAutoplayer: Flow<Boolean> = flowOf(false)
+        override suspend fun setCarAutoplayer(enabled: Boolean) {}
+        override val carSwipeAction: Flow<CarSwipeAction> = flowOf(CarSwipeAction.CHANGE_TRACK)
+        override suspend fun setCarSwipeAction(value: CarSwipeAction) {}
         override val carUnderCover: Flow<CarUnderCover> = flowOf(CarUnderCover.QUEUE)
         override suspend fun setCarUnderCover(value: CarUnderCover) {}
         override val carLayout: Flow<CarLayout> = flowOf(CarLayout.AUTO)

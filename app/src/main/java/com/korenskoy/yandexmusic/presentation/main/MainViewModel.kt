@@ -215,15 +215,9 @@ class MainViewModel @Inject constructor(
 
     /** "Слушать" / "Перемешать" for what the page shows. */
     fun playLocalAll(queue: List<LocalTrack>, shuffle: Boolean) {
-        val order = if (shuffle) queue.shuffled() else queue
-        val first = order.firstOrNull() ?: return
+        if (queue.isEmpty()) return
         playRequests.userStarted()
-        playbackController.playOnDevice(
-            trackId = first.id,
-            playlist = localMusic.toDtos(order),
-            shuffled = shuffle,
-            originalOrder = if (shuffle) localMusic.toDtos(queue) else null
-        )
+        playbackController.playLocalCollection(queue, shuffle)
     }
 
     /**
@@ -263,6 +257,7 @@ class MainViewModel @Inject constructor(
 
     val currentSource: StateFlow<PlaylistSource> = playbackController.currentSource
     val currentPlaylist: StateFlow<List<TrackDetailsDto>> = playbackController.currentPlaylist
+    val queueName: StateFlow<String?> = playbackController.queueName
     val currentTrack: StateFlow<TrackDetailsDto?> = playbackController.currentTrack
     val isOriginalVersion: StateFlow<Boolean> = playbackController.isOriginalVersion
 
@@ -584,6 +579,7 @@ class MainViewModel @Inject constructor(
     // region Playback: delegated to the process-wide PlaybackController
 
     fun playMyVibe() = playbackController.playMyVibe()
+    fun selectMyWave() = playbackController.selectMyWave()
     fun playWaveFrom(trackId: String) {
         playRequests.userStarted()
         playbackController.playWaveFrom(trackId)
@@ -690,6 +686,7 @@ class MainViewModel @Inject constructor(
 
     val swipeToCloseMiniPlayer: StateFlow<Boolean> = settingsRepository.swipeToCloseMiniPlayer
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val carAutoplayer = settingsRepository.carAutoplayer
     val carClock: StateFlow<Boolean> = settingsRepository.carClock
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val carUnderCover: StateFlow<CarUnderCover> = settingsRepository.carUnderCover
@@ -762,6 +759,8 @@ class MainViewModel @Inject constructor(
 
     val repeatMode: StateFlow<RepeatMode> = playbackController.repeatMode
     fun cycleRepeatMode() = playbackController.cycleRepeatMode()
+    fun setRepeatMode(mode: RepeatMode) = playbackController.setRepeatMode(mode)
+    fun stopWaveTrackRepeat() = playbackController.stopWaveTrackRepeat()
 
     fun togglePlayPause() = playbackController.togglePlayPause()
 

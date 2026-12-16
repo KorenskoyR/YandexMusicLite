@@ -1,6 +1,8 @@
 package com.korenskoy.yandexmusic.presentation.car
 
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -28,6 +30,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.korenskoy.yandexmusic.presentation.hifi.lyricsClose
 import androidx.compose.runtime.SideEffect
 import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.CarSwipeAction
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Lyrics
 import com.korenskoy.yandexmusic.presentation.hifi.rememberLyrics
@@ -121,6 +124,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -262,9 +266,17 @@ fun CarScreen(
     onShareClick: ((TrackDetailsDto) -> Unit)? = null,
     sessionRestored: Boolean = true,
     onOpenLibrary: (() -> Unit)? = null,
-    onQualityClick: (() -> Unit)? = null
+    onQualityClick: (() -> Unit)? = null,
+    autoplayer: Boolean = false,
+    swipeAction: CarSwipeAction = CarSwipeAction.CHANGE_TRACK,
+    keepScreenOn: Boolean = true,
+    onSetRepeatMode: (RepeatMode) -> Unit = {},
+    playlistBrowser: CarPlaylistBrowser? = null,
+    queueName: String? = null,
+    onSelectMyWave: () -> Unit = onPlayMyVibe
 ) {
     val palette = HiFi.palette
+    BackHandler(onBack = onExit)
     var tuneOpen by rememberSaveable { mutableStateOf(initialTuneOpen) }
     var queueOpen by rememberSaveable { mutableStateOf(initialQueueOpen) }
     var downloadsOpen by rememberSaveable { mutableStateOf(initialDownloadsOpen && deviceMusic?.opensPanel == true) }
@@ -276,12 +288,26 @@ fun CarScreen(
     // The words of the track, over the cover column; auto-retry only while the panel is open
     val lyrics = rememberLyrics(currentTrack, autoRetry = lyricsOpen)
     LaunchedEffect(lyrics == null, lyrics?.answer) { if (lyricsClose(lyrics)) lyricsOpen = false }
+    LaunchedEffect(autoplayer) { if (autoplayer) lyricsOpen = false }
     BackHandler(enabled = lyricsOpen) { lyricsOpen = false }
     var stationsOpen by rememberSaveable { mutableStateOf(initialStationsOpen) }
     BackHandler(enabled = stationsOpen) { stationsOpen = false }
     val canAdd = playlists != null && canAddToPlaylist(currentTrack)
     var playlistsOpen by rememberSaveable { mutableStateOf(initialPlaylistsOpen && canAdd) }
     BackHandler(enabled = playlistsOpen) { playlistsOpen = false }
+    var playlistBrowserOpen by rememberSaveable { mutableStateOf(false) }
+    val canBrowsePlaylists = autoplayer && playlistBrowser != null
+    LaunchedEffect(canBrowsePlaylists) { if (!canBrowsePlaylists) playlistBrowserOpen = false }
+    BackHandler(enabled = playlistBrowserOpen) { playlistBrowserOpen = false }
+    val openPlaylistBrowser = {
+        tuneOpen = false
+        queueOpen = false
+        downloadsOpen = false
+        stationsOpen = false
+        lyricsOpen = false
+        playlistsOpen = false
+        playlistBrowserOpen = true
+    }
     // A station or a file of the user's own has no playlists: the panel goes with such a track
     LaunchedEffect(canAdd) { if (!canAdd) playlistsOpen = false }
     // Any other panel takes the same place
@@ -290,25 +316,26 @@ fun CarScreen(
     }
     val togglePlaylists = {
         if (!playlistsOpen) { tuneOpen = false; queueOpen = false; downloadsOpen = false; lyricsOpen = false; stationsOpen = false }
+        playlistBrowserOpen = false
         playlistsOpen = !playlistsOpen
     }
     // A panel over the cover column: the column fades away under it (tuneOpen renders as a centered modal window)
     val panelOpen = queueOpen || downloadsOpen || stationsOpen || playlistsOpen
     // The music left the device (the drive was taken out): the choice goes with it
     LaunchedEffect(deviceMusic?.opensPanel) { if (deviceMusic?.opensPanel != true) downloadsOpen = false }
-    BackHandler(onBack = onExit)
     val view = LocalView.current
-    DisposableEffect(Unit) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+    if (keepScreenOn) {
+        DisposableEffect(view) {
+            val wasKeepingScreenOn = view.keepScreenOn
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = wasKeepingScreenOn }
+        }
     }
     LaunchedEffect(sessionRestored) {
         if (sessionRestored && !isPlaying && currentTrack == null) onPlayMyVibe()
     }
 
     val playPause = { if (!isPlaying && currentTrack == null) onPlayMyVibe() else onPlayPauseClick() }
-    val latestPlayPause by androidx.compose.runtime.rememberUpdatedState(playPause)
-    val gesturesEnabled by androidx.compose.runtime.rememberUpdatedState(!panelOpen && !tuneOpen && !lyricsOpen)
     val isRadio = currentTrack?.isRadio == true
     val withQueue = underCover == CarUnderCover.QUEUE
     val wideShown = remember { WideShown() }
@@ -325,6 +352,7 @@ fun CarScreen(
         lyricsOpen = false
         stationsOpen = false
         playlistsOpen = false
+        playlistBrowserOpen = false
     }
     val openStations = { closeAllPanels(); stationsOpen = true }
     val openQueue = { closeAllPanels(); queueOpen = true }
@@ -340,7 +368,7 @@ fun CarScreen(
         else -> null
     } ?: when (active) {
         CarSource.WAVE -> stringResource(R.string.car_source_wave)
-        CarSource.LIKED -> if (shuffled) stringResource(R.string.car_liked_shuffled) else stringResource(R.string.library_liked)
+        CarSource.LIKED -> queueName ?: if (shuffled) stringResource(R.string.car_liked_shuffled) else stringResource(R.string.library_liked)
         CarSource.RADIO -> if (radio?.onAir != null && radio.onAir in radio.favourites) stringResource(R.string.car_source_radio_favourites)
         else stringResource(R.string.car_source_radio)
         CarSource.HITS -> stringResource(R.string.car_source_hits)
@@ -354,9 +382,23 @@ fun CarScreen(
         isPlaying -> RingMode.Playing
         else -> RingMode.Paused
     }
-    val fraction = { if (durationMs > 0 && !isRadio) progress().toFloat() / durationMs else 0f }
-    @Suppress("UNUSED_VARIABLE")
-    val unusedPlayHits = onPlayHits
+    val anyPanelOpen = tuneOpen || queueOpen || downloadsOpen || stationsOpen || playlistsOpen || playlistBrowserOpen
+    val trackId = currentTrack?.idString
+    var swipePreview by remember(trackId, durationMs, swipeAction, anyPanelOpen, lyricsOpen) { mutableStateOf<Long?>(null) }
+    val displayedProgress = { swipePreview ?: progress() }
+    val fraction = { if (durationMs > 0 && !isRadio) displayedProgress().toFloat() / durationMs else 0f }
+    val searchItem = DockItem(
+        source = null,
+        icon = Icons.Rounded.Search,
+        label = stringResource(R.string.search_title),
+        onClick = { onOpenSearch?.invoke() }
+    )
+    val libraryItem = DockItem(
+        source = CarSource.LIKED,
+        icon = Icons.Rounded.LibraryMusic,
+        label = stringResource(R.string.car_source_music),
+        onClick = onOpenLibrary ?: onPlayFavorites
+    )
     val sources = listOf(
         DockItem(
             source = null,
@@ -369,20 +411,10 @@ fun CarScreen(
             source = CarSource.WAVE,
             icon = Icons.Rounded.Waves,
             label = stringResource(R.string.car_source_wave),
-            onClick = onPlayMyVibe
+            onClick = onSelectMyWave
         ),
-        DockItem(
-            source = null,
-            icon = Icons.Rounded.Search,
-            label = stringResource(R.string.search_title),
-            onClick = { onOpenSearch?.invoke() }
-        ),
-        DockItem(
-            source = CarSource.LIKED,
-            icon = Icons.Rounded.LibraryMusic,
-            label = stringResource(R.string.car_source_music),
-            onClick = { onOpenLibrary?.invoke() ?: onPlayFavorites() }
-        ),
+        searchItem,
+        libraryItem,
         DockItem(
             source = CarSource.RADIO,
             icon = Icons.Rounded.Radio,
@@ -391,11 +423,15 @@ fun CarScreen(
         )
     )
 
-    val latestPrev by androidx.compose.runtime.rememberUpdatedState(onPrevClick)
-    val latestNext by androidx.compose.runtime.rememberUpdatedState(onNextClick)
+    val latestPrev by rememberUpdatedState(onPrevClick)
+    val latestNext by rememberUpdatedState(onNextClick)
+    val latestSeek by rememberUpdatedState(onSeek)
+    val latestProgress by rememberUpdatedState(progress)
+    val latestPlayPause by rememberUpdatedState(playPause)
+    val canSwipe = !anyPanelOpen && !lyricsOpen &&
+        (swipeAction == CarSwipeAction.CHANGE_TRACK || (trackId != null && !isRadio && durationMs > 0))
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var activePanelCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val anyPanelOpen = tuneOpen || queueOpen || downloadsOpen || stationsOpen || playlistsOpen
     LaunchedEffect(anyPanelOpen) { if (!anyPanelOpen) activePanelCoords = null }
     val showRepeatAndShuffle = PlaybackQueue.supportsRepeatAndShuffle(source, isRadio)
 
@@ -405,7 +441,7 @@ fun CarScreen(
             .background(palette.ground)
             .onGloballyPositioned { rootCoords = it }
             .then(
-                if (!anyPanelOpen) Modifier
+                if (!anyPanelOpen || autoplayer) Modifier
                 else Modifier.pointerInput(anyPanelOpen) {
                     awaitPointerEventScope {
                         var dismissingOutside = false
@@ -429,6 +465,7 @@ fun CarScreen(
                                     downloadsOpen = false
                                     stationsOpen = false
                                     playlistsOpen = false
+                                    playlistBrowserOpen = false
                                 }
                             } else if (dismissingOutside) {
                                 event.changes.forEach { it.consume() }
@@ -438,27 +475,35 @@ fun CarScreen(
                     }
                 }
             )
-            .pointerInput(Unit) {
-                // One track per swipe: the distance adds up over the whole gesture and counts once the finger
-                // lifts (a quick swipe arrives as several moves, each of which used to switch a track)
+            .then(if (canSwipe) Modifier.pointerInput(swipeAction, trackId, durationMs) {
                 var travelled = 0f
+                var startMs = 0L
                 detectHorizontalDragGestures(
-                    onDragStart = { travelled = 0f },
+                    onDragStart = {
+                        travelled = 0f
+                        startMs = latestProgress()
+                    },
                     onDragEnd = {
-                        if (gesturesEnabled) {
-                            when (carSwipeStep(travelled, CarSwipeThreshold.toPx())) {
+                        when (swipeAction) {
+                            CarSwipeAction.CHANGE_TRACK -> when (carSwipeStep(travelled, CarSwipeThreshold.toPx())) {
                                 1 -> latestPrev()
                                 -1 -> latestNext()
                             }
+                            CarSwipeAction.SEEK -> swipePreview?.let(latestSeek)
                         }
-                        travelled = 0f
+                        swipePreview = null
                     },
-                    onDragCancel = { travelled = 0f }
+                    onDragCancel = { swipePreview = null }
                 ) { _, dragAmount ->
-                    if (gesturesEnabled) travelled += dragAmount else travelled = 0f
+                    travelled += dragAmount
+                    if (swipeAction == CarSwipeAction.SEEK) {
+                        swipePreview = carSwipePosition(startMs, travelled, size.width, durationMs)
+                    }
                 }
-            }
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (gesturesEnabled) latestPlayPause() }) }
+            } else Modifier)
+            .then(if (!anyPanelOpen && !lyricsOpen) Modifier.pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { latestPlayPause() })
+            } else Modifier)
     ) {
         // Scale the 1280×720 (landscape) or 600×1200 (portrait: cover, track, controls, the "next" row, sources)
         // layout to this head unit. Exclude IME so a keyboard inside a dialog never collapses the dashboard.
@@ -485,10 +530,11 @@ fun CarScreen(
         // Standing on a screen too short for the design even at the smallest scale (a small phone): the cover and
         // the panels give up the missing height, the controls and the sources keep their size
         val standingShort = if (lyingShape) 0f else carStandingShortfall(usableHeight, u.factor)
-        val farFocus = if (lyingShape) Offset(if (steeringWheelOnLeft) 0.78f else 0.22f, 0.45f) else Offset(0.5f, 0.25f)
+        val titleOnLeft = autoplayer || steeringWheelOnLeft
+        val farFocus = if (lyingShape) Offset(if (titleOnLeft) 0.78f else 0.22f, 0.45f) else Offset(0.5f, 0.25f)
         HiFiBackdrop(tint = tint, coverUrl = coverUrl, glowCenter = farFocus, bottomFade = !lyingShape)
         if (lyingShape) {
-            // Darken the driver's side so text reads at a glance
+            // Shade the title side for contrast with the artwork tint.
             val groundColor = palette.ground
             Box(
                 Modifier
@@ -496,8 +542,8 @@ fun CarScreen(
                     .drawWithCache {
                         val shade = Brush.horizontalGradient(
                             0f to groundColor.copy(alpha = 0.92f), 0.42f to groundColor.copy(alpha = 0.72f), 0.78f to Color.Transparent,
-                            startX = if (steeringWheelOnLeft) 0f else size.width,
-                            endX = if (steeringWheelOnLeft) size.width else 0f
+                            startX = if (titleOnLeft) 0f else size.width,
+                            endX = if (titleOnLeft) size.width else 0f
                         )
                         onDrawBehind { drawRect(shade) }
                     }
@@ -682,10 +728,83 @@ fun CarScreen(
                 )
             }
         }
+        if (autoplayer) {
+            val simplifiedSources = listOfNotNull(
+                searchItem.takeIf { onOpenSearch != null },
+                libraryItem.takeIf { onOpenLibrary != null },
+                DockItem(CarSource.WAVE, Icons.Rounded.Waves, stringResource(R.string.car_source_wave), onClick = onSelectMyWave),
+                DockItem(CarSource.LIKED, Icons.Rounded.Favorite, stringResource(R.string.car_source_liked), onClick = onPlayFavorites),
+                DockItem(CarSource.RADIO, Icons.Rounded.Radio, stringResource(R.string.car_source_radio), onClick = onPlayRadio),
+                DockItem(CarSource.HITS, Icons.AutoMirrored.Rounded.TrendingUp, stringResource(R.string.car_source_hits), onClick = onPlayHits),
+                DockItem(CarSource.DOWNLOADED, Icons.Rounded.DownloadDone, stringResource(R.string.car_source_downloaded)) {
+                    if (deviceMusic?.opensPanel == true) {
+                        playlistBrowserOpen = false
+                        tuneOpen = false
+                        queueOpen = false
+                        lyricsOpen = false
+                        downloadsOpen = true
+                    } else {
+                        onPlayDownloaded()
+                    }
+                }
+            )
+            val panel: (@Composable (Modifier) -> Unit)? = when {
+                tuneOpen -> { modifier -> tunePanel(modifier, true) }
+                queueOpen -> queuePanel
+                downloadsOpen -> downloadsPanel
+                stationsOpen && radio != null -> { modifier ->
+                    CarStationsPanel(u, radio, modifier, onClose = { stationsOpen = false })
+                }
+                playlistsOpen && playlists != null && currentTrack != null -> { modifier ->
+                    CarPlaylistsPanel(u, playlists, currentTrack, modifier, onClose = { playlistsOpen = false })
+                }
+                playlistBrowserOpen && playlistBrowser != null -> { modifier ->
+                    CarPlaylistBrowserPanel(u, playlistBrowser, modifier, onClose = { playlistBrowserOpen = false })
+                }
+                else -> null
+            }
+            AutoPlayerScreen(
+                landscape = lyingShape,
+                track = currentTrack,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                progress = displayedProgress,
+                durationMs = durationMs,
+                onSeek = onSeek,
+                onPlayPause = playPause,
+                onPrev = onPrevClick,
+                onNext = onNextClick,
+                onLike = currentTrack?.takeUnless { it.isLocal }?.let { track -> { onToggleLike(track) } },
+                isLiked = isLiked,
+                onDislike = currentTrack?.takeUnless { it.isLocal || it.isRadio }?.let { track -> { onDislikeClick(track) } },
+                onAddToPlaylist = togglePlaylists.takeIf { canAdd },
+                onOpenPlaylists = openPlaylistBrowser.takeIf { canBrowsePlaylists },
+                onOpenQueue = openQueue.takeUnless { isRadio || currentTrack == null },
+                onOpenStations = openStations.takeIf { isRadio && radio != null },
+                onOpenSettings = onOpenSettings,
+                onExit = onExit,
+                sources = simplifiedSources,
+                onTuneWave = openTune.takeIf { onWave },
+                onShuffle = onToggleShuffle.takeIf { currentTrack != null && showRepeatAndShuffle },
+                shuffled = shuffled,
+                repeatMode = repeatMode,
+                onSetRepeatMode = onSetRepeatMode.takeIf { currentTrack != null && !isRadio },
+                panel = panel,
+                onClosePanel = {
+                    tuneOpen = false
+                    queueOpen = false
+                    downloadsOpen = false
+                    stationsOpen = false
+                    playlistsOpen = false
+                    playlistBrowserOpen = false
+                }
+            )
+            return@CompositionLocalProvider
+        }
         Box(Modifier.fillMaxSize().hiddenUnder(tuneOpen)) {
         if (strip) CarStrip(
             u = u, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
-            ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
+            ringMode = ringMode, fraction = fraction, progress = displayedProgress, durationMs = durationMs, isRadio = isRadio,
             onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
             onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
             sources = sources, active = active, onSeek = onSeek,
@@ -744,7 +863,7 @@ fun CarScreen(
                     val driver: @Composable () -> Unit = {
                         DriverPanel(
                             u = big, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
-                            ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
+                            ringMode = ringMode, fraction = fraction, progress = displayedProgress, durationMs = durationMs, isRadio = isRadio,
                             onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
                             onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
                             sources = sources, active = active, onSeek = onSeek,
@@ -793,7 +912,7 @@ fun CarScreen(
                     val driver: @Composable () -> Unit = {
                         DriverPanel(
                             u = u, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
-                            ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
+                            ringMode = ringMode, fraction = fraction, progress = displayedProgress, durationMs = durationMs, isRadio = isRadio,
                             onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
                             onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
                             sources = sources, active = active, onSeek = onSeek,
@@ -923,7 +1042,7 @@ fun CarScreen(
                     Spacer(Modifier.height(u(14f)))
                     DriverPanel(
                         u = u, track = currentTrack, sourceLabel = sourceLabel, isPlaying = isPlaying, isLiked = isLiked,
-                        ringMode = ringMode, fraction = fraction, progress = progress, durationMs = durationMs, isRadio = isRadio,
+                        ringMode = ringMode, fraction = fraction, progress = displayedProgress, durationMs = durationMs, isRadio = isRadio,
                         onPlayPause = playPause, onPrev = onPrevClick, onNext = onNextClick,
                         onLike = { currentTrack?.let(onToggleLike) }, onDislike = { currentTrack?.let(onDislikeClick) },
                         sources = sources, active = active, onSeek = onSeek,
@@ -1259,7 +1378,7 @@ internal class Scale(val factor: Float) {
     fun sp(v: Float): TextUnit = (v * factor).sp
 }
 
-private data class DockItem(
+internal data class DockItem(
     val source: CarSource?,
     val icon: ImageVector,
     val label: String,
@@ -2120,7 +2239,7 @@ private fun Dock(u: Scale, items: List<DockItem>, active: CarSource?, compact: B
 
 /** The cover with a gloss and a coloured shadow. Nothing lies on it: what comes next has its own row. */
 @Composable
-private fun CarCover(u: Scale, track: TrackDetailsDto?, modifier: Modifier) {
+internal fun CarCover(u: Scale, track: TrackDetailsDto?, modifier: Modifier) {
     val context = LocalContext.current
     val tint: ArtworkTint = LocalArtworkTint.current
     val shape = RoundedCornerShape(u(30f))

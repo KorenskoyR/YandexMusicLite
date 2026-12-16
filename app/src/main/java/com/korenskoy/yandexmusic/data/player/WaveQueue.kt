@@ -151,6 +151,7 @@ internal class WaveQueue(
     /** Bumped on every switch: a batch fetched for the station before is thrown away. */
     @Volatile
     private var generation = 0
+    private var playbackGeneration = 0
 
     /** Active Rotor Session ID for `rotor/session/new` -> `/tracks` -> `/feedback`. */
     @Volatile
@@ -231,9 +232,23 @@ internal class WaveQueue(
     /** The saved wave of an account, without what was just heard, unless the wave is already loaded. */
     fun restore(saved: List<TrackDetailsDto>) {
         if (saved.isNotEmpty() && _tracks.value.isEmpty()) {
-            val tuning = tuningProvider()
-            val sanitized = if (tuning.isChildMode) saved.filterNot { it.isExplicit } else saved
+            val sanitized = filterCachedTracks(saved, tuningProvider())
             _tracks.value = sanitized.filterNot(::isHeardRecently).ifEmpty { sanitized }
+        }
+    }
+
+    /** Drop playback actions waiting for this station while the replacement station is loading. */
+    fun invalidatePlaybackCallbacks() {
+        synchronized(stateLock) { playbackGeneration++ }
+    }
+
+    fun fetchMoreForPlayback(onFetched: () -> Unit) {
+        val (requestedStation, requestedPlayback) = synchronized(stateLock) { generation to playbackGeneration }
+        fetchMore {
+            val stillCurrent = synchronized(stateLock) {
+                generation == requestedStation && playbackGeneration == requestedPlayback
+            }
+            if (stillCurrent) onFetched()
         }
     }
 
@@ -374,7 +389,10 @@ internal class WaveQueue(
     ): Answer? = try {
         withContext(Dispatchers.IO) {
             val contextQueue = buildSessionQueue(queue, accountKey)
-            val existingId = synchronized(stateLock) { activeSessionId }
+            val existingId = synchronized(stateLock) {
+                if (fetchingFor != generation) return@withContext null
+                activeSessionId
+            }
             val response = if (existingId == null) {
                 createSessionWithFallback(from, tuning, preferredGenres, contextQueue)
             } else {
@@ -451,6 +469,9 @@ internal class WaveQueue(
         const val MY_WAVE = "user:onyourwave"
 
         fun trackStation(trackId: String) = "track:$trackId"
+
+        fun filterCachedTracks(tracks: List<TrackDetailsDto>, tuning: WaveTuning): List<TrackDetailsDto> =
+            if (tuning.isChildMode) tracks.filterNot { it.isExplicit } else tracks
 
         /** The "from" the service expects with feedback for [station]. */
         fun feedbackFrom(station: String) = "radio-" + station.replace(':', '-')

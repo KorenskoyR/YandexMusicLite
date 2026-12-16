@@ -166,6 +166,8 @@ fun MainScreen(
     val startTab by viewModel.startTab.collectAsStateWithLifecycle()
     val currentTab = chosenTab ?: startTab ?: MainTab.HOME
     val tabKnown = chosenTab != null || startTab != null
+    val carAutoplayer by viewModel.carAutoplayer.collectAsStateWithLifecycle(initialValue = null)
+    ObserveSimplifiedCarMode(currentTab.takeIf { tabKnown }, carAutoplayer, viewModel::stopWaveTrackRepeat)
     val currentTabState = androidx.compose.runtime.rememberUpdatedState(currentTab)
     LaunchedEffect(currentTab) { if (currentTab != MainTab.CAR) previousTab = currentTab }
     LaunchedEffect(currentTab, tabKnown) { if (tabKnown) viewModel.rememberTab(currentTab) }
@@ -622,6 +624,19 @@ fun MainScreen(
                 }
             }
         }
+    }
+}
+
+/** Catalog pages can replace the car screen while the car tab stays selected. */
+@Composable
+internal fun ObserveSimplifiedCarMode(tab: MainTab?, enabled: Boolean?, onLeave: () -> Unit) {
+    var wasActive by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(tab, enabled) {
+        if (tab == null || (tab == MainTab.CAR && enabled == null)) return@LaunchedEffect
+        val active = tab == MainTab.CAR && enabled == true
+        val left = wasActive && !active
+        wasActive = active
+        if (left) onLeave()
     }
 }
 

@@ -6,11 +6,15 @@ import com.korenskoy.yandexmusic.data.account.LibrarySyncPolicy
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
+import com.korenskoy.yandexmusic.data.repository.UserPlaylistsRepository.ListStatus
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Interceptor
@@ -42,6 +46,10 @@ class SavedCollectionsTest {
     private val requested = mutableListOf<String>()
     private val posted = mutableListOf<String>()
     private var serverDown = false
+    private var emptyPlaylists = false
+    private var savedPlaylistsDown = false
+    private var ownListRequested: CompletableDeferred<Unit>? = null
+    private var allowOwnListResponse: CompletableDeferred<Unit>? = null
     private var albumIds = listOf(5, 6)
     private var likeRefused = false
 
@@ -51,8 +59,15 @@ class SavedCollectionsTest {
         val rich = request.url.queryParameter("rich")
         requested += path + (rich?.let { "?rich=$it" } ?: "")
         request.body?.let { body -> posted += Buffer().also(body::writeTo).readUtf8() }
+        if (path == "/users/$ME/playlists/list") {
+            ownListRequested?.complete(Unit)
+            allowOwnListResponse?.let { gate -> runBlocking { withTimeout(5_000) { gate.await() } } }
+        }
         when {
             serverDown -> respond(chain, 503, """{"error":{"name":"unavailable","message":""}}""")
+            path == "/users/$ME/likes/playlists" && savedPlaylistsDown -> respond(chain, 503, """{"error":{"name":"unavailable"}}""")
+            emptyPlaylists && (path == "/users/$ME/playlists/list" || path == "/users/$ME/likes/playlists") ->
+                respond(chain, 200, """{"result":[]}""")
             path == "/users/$ME/playlists/list" -> respond(chain, 200, """{"result":[{"uid":$ME,"kind":1003,"title":"Мой","revision":4}]}""")
             path == "/users/$ME/likes/playlists" -> respond(chain, 200, """{"result":[{"timestamp":"2026-11-01","playlist":{"uid":$OTHER,"kind":1003,"title":"Чужой","revision":2,"trackCount":1}}]}""")
             path == "/users/$ME/playlists/1003" -> respond(chain, 200, playlist(ME, 4, "111"))
@@ -117,6 +132,89 @@ class SavedCollectionsTest {
         restarted.loadCached()
 
         assertEquals(listOf("Чужой"), restarted.saved.value.map { it.title })
+    }
+
+    @Test
+    fun playlistListIsLoadingWhileTheFirstRequestIsPending() = runBlocking {
+        val playlists = UserPlaylistsRepository(api, auth, library, cache)
+        val requested = CompletableDeferred<Unit>()
+        val respond = CompletableDeferred<Unit>()
+        ownListRequested = requested
+        allowOwnListResponse = respond
+
+        val refresh = async { playlists.refresh() }
+        try {
+            withTimeout(5_000) { requested.await() }
+            assertEquals(ListStatus.LOADING, playlists.listStatus.value)
+            assertTrue(playlists.playlists.value.isEmpty())
+        } finally {
+            respond.complete(Unit)
+            refresh.await()
+        }
+    }
+
+    @Test
+    fun successfulEmptyResponsesMarkBothPlaylistListsAsReady() = runBlocking {
+        val playlists = UserPlaylistsRepository(api, auth, library, cache)
+        emptyPlaylists = true
+
+        playlists.refresh()
+
+        assertEquals(ListStatus.READY, playlists.listStatus.value)
+        assertTrue(playlists.playlists.value.isEmpty())
+        assertTrue(playlists.saved.value.isEmpty())
+    }
+
+    @Test
+    fun failureWithoutCacheLeavesThePlaylistListFailed() = runBlocking {
+        val playlists = UserPlaylistsRepository(api, auth, library, cache)
+        serverDown = true
+
+        playlists.refresh(onlyIfNotLoaded = true)
+
+        assertEquals(ListStatus.FAILED, playlists.listStatus.value)
+        assertTrue(playlists.playlists.value.isEmpty())
+        assertTrue(playlists.saved.value.isEmpty())
+    }
+
+    @Test
+    fun retryAfterAListFailureLoadsOwnAndSavedPlaylists() = runBlocking {
+        val playlists = UserPlaylistsRepository(api, auth, library, cache)
+        serverDown = true
+        playlists.refresh()
+        assertEquals(ListStatus.FAILED, playlists.listStatus.value)
+        serverDown = false
+
+        playlists.refresh()
+
+        assertEquals(ListStatus.READY, playlists.listStatus.value)
+        assertEquals(listOf("Мой"), playlists.playlists.value.map { it.title })
+        assertEquals(listOf("Чужой"), playlists.saved.value.map { it.title })
+    }
+
+    @Test
+    fun refreshingOfflineKeepsBothCachedPlaylistLists() = runBlocking {
+        UserPlaylistsRepository(api, auth, library, cache).refresh()
+        serverDown = true
+        val restarted = UserPlaylistsRepository(api, auth, library, cache)
+
+        restarted.refresh()
+
+        assertEquals(ListStatus.FAILED, restarted.listStatus.value)
+        assertEquals(listOf("Мой"), restarted.playlists.value.map { it.title })
+        assertEquals(listOf("Чужой"), restarted.saved.value.map { it.title })
+    }
+
+    @Test
+    fun failedSavedListDoesNotHideTheSuccessfullyLoadedOwnList() = runBlocking {
+        val playlists = UserPlaylistsRepository(api, auth, library, cache)
+        savedPlaylistsDown = true
+
+        playlists.refresh()
+
+        assertEquals(ListStatus.FAILED, playlists.listStatus.value)
+        assertEquals(listOf("Мой"), playlists.playlists.value.map { it.title })
+        assertTrue(playlists.saved.value.isEmpty())
     }
 
     @Test
