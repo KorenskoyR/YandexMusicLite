@@ -110,7 +110,7 @@ class SystemEqualizer(
         if (audioSessionId <= 0) return
         val at = now()
         if (!force && isSessionOpen && lastAnnouncedSessionId == audioSessionId) {
-            lastAnnounced?.let { if (at - it < REPEAT_WINDOW_MS) return }
+            return
         }
         lastAnnounced = at
         lastAnnouncedSessionId = audioSessionId
@@ -149,7 +149,9 @@ class SystemEqualizer(
     fun keepAnnounced(scope: CoroutineScope, isPlaying: Flow<Boolean>): Job =
         scope.launch {
             val moments = AnnounceMoments()
-            isPlaying.distinctUntilChanged().collect { playing -> if (moments.onPlaying(playing, now())) announce() }
+            isPlaying.distinctUntilChanged().collect { playing ->
+                if (moments.onPlaying(playing, now())) announce(force = moments.wasAfterPause)
+            }
         }
 
     /**
@@ -159,19 +161,25 @@ class SystemEqualizer(
     internal class AnnounceMoments {
         private var started = false
         private var pausedAt: Long? = null
+        var wasAfterPause: Boolean = false
+            private set
 
         fun onPlaying(playing: Boolean, now: Long): Boolean {
             if (!playing) {
                 if (started && pausedAt == null) pausedAt = now
+                wasAfterPause = false
                 return false
             }
             val since = pausedAt
             pausedAt = null
             if (!started) {
                 started = true
+                wasAfterPause = false
                 return true
             }
-            return since != null && now - since >= RESUME_GAP_MS
+            val afterPause = since != null && now - since >= RESUME_GAP_MS
+            wasAfterPause = afterPause
+            return afterPause
         }
     }
 
@@ -224,7 +232,6 @@ class SystemEqualizer(
         private const val TAG = "SystemEqualizer"
         /** A pause at least this long is a real one, not the blink between two tracks. */
         const val RESUME_GAP_MS = 5_000L
-        private const val REPEAT_WINDOW_MS = 1_000L
         private const val REQUEST_CODE_PANEL = 7302
     }
 }

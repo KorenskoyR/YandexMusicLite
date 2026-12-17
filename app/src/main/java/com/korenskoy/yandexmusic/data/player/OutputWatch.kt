@@ -41,6 +41,14 @@ internal class OutputWatch {
     /** When the watch began on this playing: a stall is never counted from before it. */
     private var watchingSince: Long? = null
 
+    /** Flushes any in-progress stall before resetting (e.g. pause or track switch after a freeze). */
+    fun flush(nowMs: Long): Finding.OutputStall? {
+        val from = stallFrom
+        val duration = if (from != null) nowMs - from else 0L
+        reset()
+        return if (from != null && duration >= STALL_MS) Finding.OutputStall(from, duration) else null
+    }
+
     /** A seek, a new track, another player: the position may jump and the output starts afresh. */
     fun reset() {
         stallFrom = null

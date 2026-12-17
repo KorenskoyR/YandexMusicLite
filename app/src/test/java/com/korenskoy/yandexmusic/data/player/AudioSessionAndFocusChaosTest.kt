@@ -63,7 +63,7 @@ class AudioSessionAndFocusChaosTest {
 
         assertFalse(policy.hasFocus)
         assertFalse(world.playing)
-        assertTrue("AUDIOFOCUS_LOSS must abandon audio focus immediately", "abandon" in world.actions)
+        assertFalse("AUDIOFOCUS_LOSS was already revoked by Android; must not call abandon()", "abandon" in world.actions)
     }
 
     @Test
@@ -176,7 +176,7 @@ class AudioSessionAndFocusChaosTest {
                 lastStopCause = StopCause.FOCUS_LOST
             )
         )
-        assertTrue(
+        assertFalse(
             BluetoothAutoplayRules.canAutoPlay(
                 isBluetooth = true,
                 autoplayEnabled = true,
@@ -184,6 +184,16 @@ class AudioSessionAndFocusChaosTest {
                 audioMode = AudioManager.MODE_NORMAL,
                 externalMusicActive = false,
                 lastStopCause = StopCause.USER_DEVICE
+            )
+        )
+        assertFalse(
+            BluetoothAutoplayRules.canAutoPlay(
+                isBluetooth = true,
+                autoplayEnabled = true,
+                canStartPlayback = true,
+                audioMode = AudioManager.MODE_NORMAL,
+                externalMusicActive = false,
+                lastStopCause = StopCause.USER_APP
             )
         )
     }

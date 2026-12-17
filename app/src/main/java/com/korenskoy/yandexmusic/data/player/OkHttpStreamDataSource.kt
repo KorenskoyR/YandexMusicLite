@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -51,7 +52,9 @@ class OkHttpStreamDataSource(
     private var responseStream: InputStream? = null
     private var call: Call? = null
     private var opened = false
+    private var fullyRead = false
     private var bytesToRead = 0L
+    private var responseContentLength = -1L
     private var bytesRead = 0L
 
     override fun setRequestProperty(name: String, value: String) {
@@ -76,6 +79,7 @@ class OkHttpStreamDataSource(
         this.dataSpec = dataSpec
         bytesRead = 0L
         bytesToRead = 0L
+        fullyRead = false
         transferInitializing(dataSpec)
 
         val request = buildRequest(dataSpec)
@@ -96,7 +100,12 @@ class OkHttpStreamDataSource(
         val code = resp.code
 
         if (!resp.isSuccessful) {
-            val errorBody = runCatching { body.bytes() }.getOrElse { ByteArray(0) }
+            val errorBody = runCatching {
+                val src = body.source()
+                src.request(MAX_ERROR_BODY_BYTES)
+                val avail = minOf(src.buffer.size, MAX_ERROR_BODY_BYTES)
+                src.buffer.clone().readByteArray(avail)
+            }.getOrElse { ByteArray(0) }
             val headers = resp.headers.toMultimap()
             closeQuietly()
             val cause = if (code == 416) {
@@ -122,9 +131,15 @@ class OkHttpStreamDataSource(
             )
         } else {
             val len = body.contentLength()
-            if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else len
+            when {
+                dataSpec.length != C.LENGTH_UNSET.toLong() && len >= 0L -> minOf(dataSpec.length, len)
+                dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
+                else -> len
+            }
         }
+        responseContentLength = body.contentLength()
         bytesToRead = contentLength
+        if (bytesToRead == 0L && responseContentLength == 0L) fullyRead = true
         responseStream = body.byteStream()
         opened = true
         transferStarted(dataSpec)
@@ -155,8 +170,23 @@ class OkHttpStreamDataSource(
                 HttpDataSource.HttpDataSourceException.TYPE_READ
             )
         }
-        if (read == -1) return C.RESULT_END_OF_INPUT
+        if (read == -1) {
+            if (bytesToRead != C.LENGTH_UNSET.toLong() && bytesRead < bytesToRead) {
+                throw HttpDataSource.HttpDataSourceException.createForIOException(
+                    EOFException("Unexpected EOF after $bytesRead of $bytesToRead bytes"),
+                    requireNotNull(dataSpec),
+                    HttpDataSource.HttpDataSourceException.TYPE_READ
+                )
+            }
+            fullyRead = true
+            return C.RESULT_END_OF_INPUT
+        }
         bytesRead += read
+        val reachedExpected = bytesToRead != C.LENGTH_UNSET.toLong() && bytesRead >= bytesToRead
+        val reachedBody = responseContentLength >= 0L && bytesRead >= responseContentLength
+        if (reachedExpected && reachedBody) {
+            fullyRead = true
+        }
         bytesTransferred(read)
         return read
     }
@@ -199,11 +229,19 @@ class OkHttpStreamDataSource(
     }
 
     private fun closeQuietly() {
-        runCatching { call?.cancel() }
+        val activeCall = call
         call = null
+        if (!fullyRead) {
+            runCatching { activeCall?.cancel() }
+        }
         runCatching { responseStream?.close() }
         responseStream = null
         runCatching { response?.close() }
         response = null
+        fullyRead = false
+    }
+
+    private companion object {
+        const val MAX_ERROR_BODY_BYTES = 16L * 1024L
     }
 }

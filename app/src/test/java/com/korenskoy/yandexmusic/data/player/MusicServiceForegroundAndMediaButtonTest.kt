@@ -32,14 +32,18 @@ class MusicServiceForegroundAndMediaButtonTest {
     @Before
     fun setUp() {
         AppPresence.playerServiceRunning = false
+        AppPresence.playerServiceInForeground = false
         AppPresence.foregroundPromiseActive = false
+        AppPresence.mediaButtonHandler = null
         shadowOf(app).clearStartedServices()
     }
 
     @After
     fun tearDown() {
         AppPresence.playerServiceRunning = false
+        AppPresence.playerServiceInForeground = false
         AppPresence.foregroundPromiseActive = false
+        AppPresence.mediaButtonHandler = null
         shadowOf(app).clearStartedServices()
     }
 
@@ -86,6 +90,7 @@ class MusicServiceForegroundAndMediaButtonTest {
     @Test
     fun appMediaButtonReceiverForwardsPauseAndNextWhenServiceIsRunning() {
         AppPresence.playerServiceRunning = true
+        AppPresence.playerServiceInForeground = true
         val receiver = AppMediaButtonReceiver()
         receiver.onReceive(
             app,
@@ -96,8 +101,38 @@ class MusicServiceForegroundAndMediaButtonTest {
         )
 
         val forwarded = shadowOf(app).nextStartedService
-        assertNotNull("Running service must receive NEXT key", forwarded)
+        assertNotNull("Running foreground service must receive NEXT key", forwarded)
         assertFalse(forwarded.getBooleanExtra(MusicService.EXTRA_STARTED_FOREGROUND, false))
+    }
+
+    @Test
+    fun appMediaButtonReceiverPromotesOrDispatchesInProcessWhenServiceLeftForeground() {
+        AppPresence.playerServiceRunning = true
+        AppPresence.playerServiceInForeground = false
+        var handledCode: Int? = null
+        AppPresence.mediaButtonHandler = { code -> handledCode = code; true }
+        val receiver = AppMediaButtonReceiver()
+        receiver.onReceive(
+            app,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            )
+        )
+        assertEquals(KeyEvent.KEYCODE_MEDIA_PAUSE, handledCode)
+        assertNull("In-process PAUSE must not call startService/startForegroundService", shadowOf(app).nextStartedService)
+
+        AppPresence.mediaButtonHandler = null
+        receiver.onReceive(
+            app,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
+            )
+        )
+        val promoted = shadowOf(app).nextStartedService
+        assertNotNull(promoted)
+        assertTrue(promoted.getBooleanExtra(MusicService.EXTRA_STARTED_FOREGROUND, false))
     }
 
     @Test
@@ -172,8 +207,8 @@ class MusicServiceForegroundAndMediaButtonTest {
             ?: File("app/src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
         val source = serviceFile.readText()
         val onStartBody = source.substringAfter("override fun onStartCommand(").substringBefore("override fun onTaskRemoved(")
-        val superIdx = onStartBody.indexOf("super.onStartCommand(intent, flags, startId)")
-        val promiseIdx = onStartBody.indexOf("keepTheForegroundPromise()")
+        val superIdx = onStartBody.indexOf("super.onStartCommand(if (handledLocally) null else intent, flags, startId)")
+        val promiseIdx = onStartBody.indexOf("keepTheForegroundPromise(fromFgsExtra)")
         assertTrue("super.onStartCommand must run before keepTheForegroundPromise so Media3 sets resumptionPending", superIdx in 0 until promiseIdx)
         assertTrue(
             "keepTheForegroundPromise must schedule watchThePromise via postDelayed instead of cancelling synchronously",

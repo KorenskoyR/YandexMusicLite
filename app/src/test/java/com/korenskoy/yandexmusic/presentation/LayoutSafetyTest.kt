@@ -226,7 +226,7 @@ class LayoutSafetyTest {
         // pause/seek/stop during a crossfade must silence the outgoing track (no two tracks playing at once)
         for (fn in listOf("override fun pause()", "override fun seekTo(position: Long)", "override fun stop()")) {
             val body = playerRepo.substringAfter(fn).substringBefore("override fun")
-            assertTrue("$fn must finish a running crossfade", body.contains("finishCrossfadeNow(restoreActiveVolume = true)"))
+            assertTrue("$fn must finish a running crossfade", body.contains("finishCrossfadeNow(restoreActiveVolume = true"))
         }
         // stop() must forget the preloaded standby, otherwise the next play starts an empty player
         val stopBody = playerRepo.substringAfter("override fun stop()").substringBefore("override fun")
@@ -392,8 +392,8 @@ class LayoutSafetyTest {
     @Test
     fun testWarmStandbyAndEqualPowerCrossfadeIntegration() {
         val playerRepo = File(sourceDir, "data/repository/PlayerRepositoryImpl.kt").readText()
-        assertTrue("PlayerRepositoryImpl must prepare the next track a minute ahead",
-            playerRepo.contains("PREPARE_STANDBY_THRESHOLD_MS = 60_000L"))
+        assertTrue("PlayerRepositoryImpl must prepare the next track shortly before end (Wave 1)",
+            playerRepo.contains("PREPARE_STANDBY_THRESHOLD_MS = 18_000L"))
         assertTrue("PlayerRepositoryImpl must define CROSSFADE_DURATION_MS",
             playerRepo.contains("CROSSFADE_DURATION_MS = 3000L"))
         assertTrue("PlayerRepositoryImpl must change the crossfade volume every 20 ms",

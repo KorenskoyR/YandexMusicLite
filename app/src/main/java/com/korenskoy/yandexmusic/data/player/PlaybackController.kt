@@ -315,45 +315,73 @@ class PlaybackController @Inject constructor(
         var previousGains = emptyMap<String, Float>()
         var previousBoosts = emptyMap<String, TrackBoost>()
         combine(_currentPlaylist, settingsRepository.normalizeVolume) { queue, normalizeOn ->
+            normalizeVolumeEnabled = normalizeOn
             val gains = mutableMapOf<String, Float>()
             val boosts = mutableMapOf<String, TrackBoost>()
             for (track in queue) {
-                val id = track.idString
-                if (track.isRadio) {
-                    val station = stationFor(id)
-                    val lufs = track.r128?.integrated ?: station?.loudness
-                    val talk = station?.category == RadioCategory.TALK
-                    when {
-                        lufs != null && lufs < Loudness.QUIET_RADIO_THRESHOLD_LUFS -> {
-                            val split = Loudness.splitFor(lufs, allowBoost = true)
-                            if (split.boostDb > 0f || talk) boosts[id] = TrackBoost(split.boostDb, speechAgc = talk)
-                        }
-                        normalizeOn && lufs != null -> {
-                            gains[id] = Loudness.gainFor(lufs)
-                            if (talk) boosts[id] = TrackBoost(0f, speechAgc = true)
-                        }
-                        talk -> boosts[id] = TrackBoost(0f, speechAgc = true)
-                    }
-                } else if (normalizeOn) {
-                    track.r128?.integrated?.let { gains[id] = Loudness.gainFor(it) }
-                }
+                val (g, b) = computeGainAndBoost(track, normalizeOn)
+                if (g != null) gains[track.idString] = g
+                if (b != null) boosts[track.idString] = b
             }
             gains.toMap() to boosts.toMap()
         }.distinctUntilChanged().onEach { (gains, boosts) ->
             // The previous queue's gains stay one more turn: the track fading out over a crossfade into another
             // queue (the wave into the radio) lost its gain and grew louder for the fade (1.14.11 feedback)
-            playerRepository.setTrackGains(if (gains.isEmpty()) gains else previousGains + gains)
-            playerRepository.setTrackBoosts(if (boosts.isEmpty()) boosts else previousBoosts + boosts)
+            val mergedGains = if (gains.isEmpty()) gains else previousGains + gains
+            val mergedBoosts = if (boosts.isEmpty()) boosts else previousBoosts + boosts
+            lastTrackGains = mergedGains
+            lastTrackBoosts = mergedBoosts
+            playerRepository.setTrackGains(mergedGains)
+            playerRepository.setTrackBoosts(mergedBoosts)
             previousGains = gains
             previousBoosts = boosts
         }.launchIn(scope)
+    }
+
+    @Volatile
+    private var normalizeVolumeEnabled = false
+    private var lastTrackGains: Map<String, Float> = emptyMap()
+    private var lastTrackBoosts: Map<String, TrackBoost> = emptyMap()
+
+    private fun computeGainAndBoost(track: TrackDetailsDto, normalizeOn: Boolean): Pair<Float?, TrackBoost?> {
+        if (track.isRadio) {
+            val station = stationFor(track.idString)
+            val lufs = track.r128?.integrated ?: station?.loudness
+            val talk = station?.category == RadioCategory.TALK
+            return when {
+                lufs != null && lufs < Loudness.QUIET_RADIO_THRESHOLD_LUFS -> {
+                    val split = Loudness.splitFor(lufs, allowBoost = true)
+                    null to if (split.boostDb > 0f || talk) TrackBoost(split.boostDb, speechAgc = talk) else null
+                }
+                normalizeOn && lufs != null -> {
+                    Loudness.gainFor(lufs) to if (talk) TrackBoost(0f, speechAgc = true) else null
+                }
+                talk -> null to TrackBoost(0f, speechAgc = true)
+                else -> null to null
+            }
+        }
+        return (if (normalizeOn) track.r128?.integrated?.let { Loudness.gainFor(it) } else null) to null
+    }
+
+    private fun ensureGainAndBoostFor(track: TrackDetailsDto) {
+        val (g, b) = computeGainAndBoost(track, normalizeVolumeEnabled)
+        val id = track.idString
+        if (g != null && lastTrackGains[id] != g) {
+            val next = lastTrackGains + (id to g)
+            lastTrackGains = next
+            playerRepository.setTrackGains(next)
+        }
+        if (b != null && lastTrackBoosts[id] != b) {
+            val next = lastTrackBoosts + (id to b)
+            lastTrackBoosts = next
+            playerRepository.setTrackBoosts(next)
+        }
     }
 
     /** "Моя волна": its own list, preview and fetching; new tracks join the queue while the wave plays. */
     private val wave = WaveQueue(
         api = api,
         cacheManager = cacheManager,
-        preloadManager = preloadManager,
         scope = scope,
         recent = recentPlayedTrackIds,
         isOffline = ::isOffline,
@@ -421,10 +449,10 @@ class PlaybackController @Inject constructor(
                 playerRepository.bufferedAheadMs < RESERVE_HEADROOM_MS
         },
         upcoming = { upcomingTracks() },
-        moreTracks = { wave.tracks.value },
+        moreTracks = { if (_currentSource.value == PlaylistSource.VIBE) wave.tracks.value else emptyList() },
         isDownloaded = preloadManager::hasPlayableCopy,
-        fetchMore = { wave.fetchMoreAwait() },
-        onStored = { prefetchCovers(context, listOf(it), listOf(CoverSize.Small, CoverSize.Medium, CoverSize.Large)) },
+        fetchMore = { if (_currentSource.value == PlaylistSource.VIBE) wave.fetchMoreAwait() else false },
+        onStored = { prefetchCovers(context, listOf(it), listOf(CoverSize.Small)) },
         resolveTrack = { track -> preloadManager.resolveForCache(track.idString, track) },
         protectedWindow = { protectedWindow.hardKeepIds to protectedWindow.softKeepIds },
         isCompatibleSound = { soundMode.compatible.value },
@@ -441,6 +469,7 @@ class PlaybackController @Inject constructor(
     private var consecutiveFailedTracks = 0
     private var radioRetryCount = 0
     private var radioRetryJob: Job? = null
+    private var radioPauseStopJob: Job? = null
     private var offlineSkipDepth = 0
     private var isInitialVibeWaitJob: Job? = null
     /** Completes once the saved session (if any) has been loaded from disk. */
@@ -617,6 +646,8 @@ class PlaybackController @Inject constructor(
             degradedToLightIds.remove(trackId)
         }
         radioRetryJob?.cancel()
+        radioPauseStopJob?.cancel()
+        standbyJob?.cancel()
         isInitialVibeWaitJob?.cancel()
         startRequestId++
         waitingForConnection = false
@@ -658,7 +689,6 @@ class PlaybackController @Inject constructor(
         // The user's own files need no links
         val upcoming = effectivePlaylist.drop(currentIndex + 1).take(3).filterNot { it.isLocal || it.isRadio }.map { it.idString }
         if (upcoming.isNotEmpty()) preloadManager.preloadTracks(upcoming)
-        effectivePlaylist.getOrNull(currentIndex + 1)?.let { prepareStandbyWhenSettled(it) }
 
         // Continuous queue auto-refill: fewer than 20 tracks left in My Wave
         if (_currentSource.value == PlaylistSource.VIBE && effectivePlaylist.size - currentIndex <= 20) {
@@ -822,6 +852,7 @@ class PlaybackController @Inject constructor(
 
     fun play() {
         if (blocked()) return
+        radioPauseStopJob?.cancel()
         offlineSkipDepth = 0
         if (networkMonitor.isCurrentlyConnected() && blockedStreamHost != null) {
             blockedStreamHost = null
@@ -851,6 +882,7 @@ class PlaybackController @Inject constructor(
                 if (playerRepository.resume()) return
             } else {
                 afterRest.onPlaying()
+                preloadManager.evictUrl(current.idString)
                 journal.record(PlaybackJournal.Kind.REOPENED_AFTER_REST, title = current.title, valueMs = rested)
                 resolveAndPlay(current, crossfade = false, startPositionMs = progress.value)
                 return
@@ -874,6 +906,10 @@ class PlaybackController @Inject constructor(
         journal.expectPause(cause, detail)
         if (emitListenerPause) _listenerPauses.tryEmit(Unit)
         waitingForConnection = false
+        standbyJob?.cancel()
+        radioRetryJob?.cancel()
+        radioRetryJob = null
+        radioPauseStopJob?.cancel()
         if (_isStarting.value) {
             // Cancel a start that hasn't produced sound yet.
             startRequestId++
@@ -881,6 +917,15 @@ class PlaybackController @Inject constructor(
             _isStarting.value = false
         }
         if (silent) playerRepository.pauseImmediatelySilent() else playerRepository.pause()
+        if (_currentTrack.value?.isRadio == true) {
+            // Stop live HTTP/HLS radio socket after a short pause while keeping _currentTrack for seamless resume.
+            radioPauseStopJob = scope.launch {
+                delay(RADIO_PAUSE_STOP_MS)
+                if (!playerRepository.isPlaying.value && !_isStarting.value && _currentTrack.value?.isRadio == true) {
+                    playerRepository.stop()
+                }
+            }
+        }
         scope.launch { persistSession() }
     }
 
@@ -1040,6 +1085,10 @@ class PlaybackController @Inject constructor(
     fun stopAndClear() {
         startRequestId++
         currentPlayJob?.cancel()
+        standbyJob?.cancel()
+        radioRetryJob?.cancel()
+        radioRetryJob = null
+        radioPauseStopJob?.cancel()
         _isStarting.value = false
         playerRepository.stop()
         _currentTrack.value = null
@@ -1266,7 +1315,11 @@ class PlaybackController @Inject constructor(
             val upcoming = if (index < 0) emptyList() else queue.drop(index + 1).take(AI_LOOK_AHEAD)
             // The last wish is asked first: the playing track, then the next ones, then the wave's preview
             (preview.take(AI_LOOK_AHEAD) + upcoming.reversed() + listOfNotNull(track)).filterNot { it.isLocal || it.isRadio }.map { it.idString }
-        }.distinctUntilChanged().onEach { aiMarks.want(it) }.launchIn(scope)
+        }.distinctUntilChanged().onEach { ids ->
+            if (!networkMonitor.isConnectedFlow.value) return@onEach
+            if (!skipAi.value && AppPresence.visibleActivities == 0) return@onEach
+            aiMarks.want(ids)
+        }.launchIn(scope)
         combine(aiMarks.marks, skipAi, _currentTrack) { marks, on, track -> Triple(marks, on, track) }
             .onEach { (marks, on, track) ->
                 // Only a track the queue reached by itself, marked while it has just begun, and never twice
@@ -1318,6 +1371,8 @@ class PlaybackController @Inject constructor(
     private fun resolveAndPlay(track: TrackDetailsDto, crossfade: Boolean, startPositionMs: Long) {
         if (blocked()) return
         currentPlayJob?.cancel()
+        radioPauseStopJob?.cancel()
+        ensureGainAndBoostFor(track)
         // Its first wait for data is its start, not a stop mid-track
         heard.onStart()
         val trackId = track.idString
@@ -1643,7 +1698,7 @@ class PlaybackController @Inject constructor(
                     delay(STALL_FLICKER_MS)
                     if (!playerRepository.isBuffering.value) return@launch
                     stallCountedForCurrentBuffering = true
-                    steadiness.onStall()
+                    steadiness.onStall(startedAtMs = SystemClock.elapsedRealtime() - STALL_FLICKER_MS)
                     stallLastedJob = scope.launch {
                         delay(LinkSteadiness.LONG_STALL_MS - STALL_FLICKER_MS)
                         if (playerRepository.isBuffering.value && steadiness.onStallLasted()) onLinkUneven()
@@ -2273,31 +2328,13 @@ class PlaybackController @Inject constructor(
 
     private var standbyJob: Job? = null
 
-    /**
-     * The next track is readied once the current one has [RESERVE_HEADROOM_MS] in hand and no track change runs:
-     * both loading at the start of a track split the line exactly when the new one needs all of it.
-     */
-    private fun prepareStandbyWhenSettled(track: TrackDetailsDto) {
-        standbyJob?.cancel()
-        val currentTrack = _currentTrack.value
-        val current = currentTrack?.idString
-        // Avoid spinning up a second decoder/AudioTrack on the very first second for local/downloaded tracks;
-        // PlayerRepositoryImpl's prepareNextTrackEvent fires 25s before track end.
-        if (current != null && (currentTrack.isLocal || preloadManager.hasPlayableCopy(current))) return
-        standbyJob = scope.launch {
-            while (playerRepository.inTransition || playerRepository.bufferedAheadMs < RESERVE_HEADROOM_MS || playerRepository.currentTrackId.value != current) {
-                if (_currentTrack.value?.idString != current) return@launch
-                delay(STANDBY_POLL_MS)
-            }
-            prepareStandby(track)
-        }
-    }
-
     private fun prepareStandby(track: TrackDetailsDto) {
         // The output got stuck in this run: nothing is readied beside the playing track any more
         if (earlyStandbyOff) return
-        if (track.isRadio) return
-        scope.launch {
+        if (track.isRadio || _repeatMode.value == RepeatMode.ONE || skippedOnTheWay(track)) return
+        val currentId = _currentTrack.value?.idString
+        standbyJob?.cancel()
+        standbyJob = scope.launch {
             val nextId = track.idString
             val url = when {
                 track.isLocal -> track.localUri ?: return@launch
@@ -2316,6 +2353,7 @@ class PlaybackController @Inject constructor(
                 RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(nextId)) == TrackOrigin.COPY -> copyUri(nextId) ?: return@launch
                 else -> return@launch
             }
+            if (_currentTrack.value?.idString != currentId || _repeatMode.value == RepeatMode.ONE || skippedOnTheWay(track)) return@launch
             playerRepository.prepareNextTrack(nextId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), track.albums.firstOrNull()?.title)
         }
     }
@@ -2521,6 +2559,7 @@ class PlaybackController @Inject constructor(
         private const val BUFFERING_TIMEOUT_MS = 15_000L
         private const val RADIO_BUFFERING_TIMEOUT_MS = 30_000L
         private const val RADIO_RECONNECT_PAUSE_MS = 8_000L
+        private const val RADIO_PAUSE_STOP_MS = 6_000L
         private const val INITIAL_VIBE_WAIT_MS = 5_000L
         private const val BLOCKED_STREAM_TTL_MS = 180_000L
         private const val MAX_OFFLINE_SKIP_DEPTH = 8
@@ -2553,7 +2592,6 @@ class PlaybackController @Inject constructor(
         private const val SERVER_CHECK_FIRST_MS = 5_000L
         /** The first half-minute of a track: its own, not the cache's. */
         private const val TRACK_SETTLE_MS = 30_000L
-        private const val STANDBY_POLL_MS = 500L
         /** Long enough for a slow link to answer: a weak link must not read as no link. */
         private const val SERVER_CHECK_TIMEOUT_MS = 6_000
     }

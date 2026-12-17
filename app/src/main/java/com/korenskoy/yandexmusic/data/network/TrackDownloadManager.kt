@@ -12,15 +12,23 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import com.korenskoy.yandexmusic.data.download.CardStorage
 import android.content.Context
+import com.korenskoy.yandexmusic.data.reserve.AudioHeaderValidator
+import com.korenskoy.yandexmusic.di.StreamClient
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,7 +43,7 @@ data class DownloadProgressInfo(
 @Singleton
 class TrackDownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val okHttpClient: OkHttpClient,
+    @StreamClient private val okHttpClient: OkHttpClient,
     /** Null in tests that do not need the card. */
     private val card: CardStorage? = null,
     /** Null in tests that do not need a flash drive. */
@@ -214,16 +222,33 @@ class TrackDownloadManager @Inject constructor(
 
         try {
             val request = Request.Builder().url(cleanUrl).build()
+            val ctx = currentCoroutineContext()
+            val call = okHttpClient.newCall(request)
+            val cancelHandle = ctx[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
             if (toUsb && key != null) {
-                val written = okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use false
-                    val rawStream = response.body.byteStream()
-                    val inputStream = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
-                    usb?.put(usbName(trackId)) { out ->
-                        inputStream.use { input ->
-                            CardStorage.encrypting(key, out).use { target -> input.copyTo(target) }
-                        }
-                    } == true
+                val written = try {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) return@use false
+                        val body = response.body
+                        val expectedLength = body.contentLength()
+                        val rawStream = body.byteStream()
+                        val inputStream = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
+                        usb?.put(usbName(trackId)) { out ->
+                            inputStream.use { input ->
+                                BufferedOutputStream(
+                                    CardStorage.encrypting(key, BufferedOutputStream(out, WRITE_BUFFER_BYTES)),
+                                    WRITE_BUFFER_BYTES
+                                ).use { target ->
+                                    copyAndValidate(ctx, input, target, trackId, expectedLength, quality?.codec)
+                                    target.flush()
+                                }
+                            }
+                        } == true
+                    }
+                } finally {
+                    cancelHandle?.dispose()
                 }
                 if (!written) return@withContext false
                 val qualityFile = File(tracksDir, "$trackId.quality")
@@ -235,34 +260,30 @@ class TrackDownloadManager @Inject constructor(
                 return@withContext true
             }
 
-            val isSuccess = okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use false
-                val body = response.body
-                val expectedLength = body.contentLength()
-                var bytesCopied = 0L
-
-                FileOutputStream(tempFile).use { fos ->
+            val isSuccess = try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) return@use false
+                    val body = response.body
+                    val expectedLength = body.contentLength()
                     val rawStream = body.byteStream()
                     val inputStream = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
-                    // On the card the file is written encrypted; the stream itself is untouched
-                    val target = if (encrypted && key != null) CardStorage.encrypting(key, fos) else fos
                     inputStream.use { input ->
+                        val bufferedFile = BufferedOutputStream(FileOutputStream(tempFile), WRITE_BUFFER_BYTES)
+                        // On the card the file is written encrypted; the stream itself is untouched
+                        val target = if (encrypted && key != null) {
+                            BufferedOutputStream(CardStorage.encrypting(key, bufferedFile), WRITE_BUFFER_BYTES)
+                        } else {
+                            bufferedFile
+                        }
                         target.use { out ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read < 0) break
-                                out.write(buf, 0, read)
-                                bytesCopied += read
-                            }
+                            copyAndValidate(ctx, input, out, trackId, expectedLength, quality?.codec)
+                            out.flush()
                         }
                     }
+                    true
                 }
-                if (expectedLength > 0L && bytesCopied != expectedLength) {
-                    Log.w("TrackDownloadManager", "Truncated download for $trackId: expected $expectedLength, got $bytesCopied")
-                    return@use false
-                }
-                true
+            } finally {
+                cancelHandle?.dispose()
             }
 
             if (!isSuccess) {
@@ -427,5 +448,47 @@ class TrackDownloadManager @Inject constructor(
     suspend fun moveAll(toCard: Boolean, onProgress: (Int, Int) -> Unit): Boolean =
         moveAll(if (toCard) Place.CARD else Place.INTERNAL, onProgress)
 
+    private fun copyAndValidate(
+        ctx: CoroutineContext,
+        input: InputStream,
+        out: OutputStream,
+        trackId: String,
+        expectedLength: Long,
+        codecHint: String?
+    ): Long {
+        val buf = ByteArray(READ_BUFFER_BYTES)
+        val headerBuf = ByteArray(16)
+        var headerSize = 0
+        var bytesCopied = 0L
+        while (true) {
+            ctx.ensureActive()
+            val read = input.read(buf)
+            if (read < 0) break
+            if (headerSize < headerBuf.size) {
+                val take = minOf(read, headerBuf.size - headerSize)
+                System.arraycopy(buf, 0, headerBuf, headerSize, take)
+                headerSize += take
+            }
+            out.write(buf, 0, read)
+            bytesCopied += read
+        }
+        val rejectionReason = when {
+            expectedLength > 0L && bytesCopied != expectedLength ->
+                "Truncated download for $trackId: expected $expectedLength, got $bytesCopied"
+            bytesCopied == 0L || AudioHeaderValidator.looksLikeErrorPayload(headerBuf, headerSize) ->
+                "Rejected error/empty payload for $trackId ($bytesCopied B)"
+            bytesCopied >= AudioHeaderValidator.MIN_REAL_AUDIO_BYTES &&
+                !AudioHeaderValidator.isValidAudio(headerBuf, headerSize, codecHint) ->
+                "Rejected invalid audio header for $trackId ($codecHint)"
+            else -> null
+        }
+        if (rejectionReason != null) throw IOException(rejectionReason)
+        return bytesCopied
+    }
+
+    private companion object {
+        const val READ_BUFFER_BYTES = 32 * 1024
+        const val WRITE_BUFFER_BYTES = 64 * 1024
+    }
 }
 

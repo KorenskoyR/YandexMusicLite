@@ -37,12 +37,18 @@ class LyricsButtonTest {
         TrackDetailsDto(JsonPrimitive("555"), title = "Песня", lyricsAvailable = available, lyricsInfo = info?.let { LyricsInfoDto(it) })
 
     /** Every frame's "is the button shown", over [ms] of the clock. */
-    private fun frames(track: TrackDetailsDto, ms: Long, load: suspend (String) -> LyricsAnswer): List<Boolean> {
+    private fun frames(
+        track: TrackDetailsDto,
+        ms: Long,
+        autoRetry: Boolean = false,
+        isOnline: Boolean = true,
+        load: suspend (String) -> LyricsAnswer
+    ): List<Boolean> {
         val shown = mutableListOf<Boolean>()
         compose.mainClock.autoAdvance = false
         compose.setContent {
-            CompositionLocalProvider(LocalLyrics provides LyricsUi(load = load)) {
-                val offered = rememberLyrics(track)?.offered == true
+            CompositionLocalProvider(LocalLyrics provides LyricsUi(load = load, isOnline = { isOnline })) {
+                val offered = rememberLyrics(track, autoRetry = autoRetry)?.offered == true
                 SideEffect { shown += offered }
             }
         }
@@ -80,11 +86,33 @@ class LyricsButtonTest {
     @Test
     fun aMomentWithoutConnectionIsAskedAgain() {
         val asked = AtomicInteger()
-        val shown = frames(track(available = true), 15_000) {
+        val shown = frames(track(available = true), 15_000, autoRetry = true) {
             if (asked.incrementAndGet() < 3) LyricsAnswer.Failed else LyricsAnswer.Text("слова")
         }
         assertEquals(3, asked.get())
         assertTrue(shown.last())
         assertEquals("shown only once the words came: $shown", shown.dropWhile { !it }.size, shown.count { it })
+    }
+
+    @Test
+    fun closedPanelDoesNotAutoRetryOnFailure() {
+        val asked = AtomicInteger()
+        val shown = frames(track(available = true), 15_000, autoRetry = false) {
+            asked.incrementAndGet()
+            LyricsAnswer.Failed
+        }
+        assertEquals("closed lyrics panel must not burn retries", 1, asked.get())
+        assertFalse(shown.any { it })
+    }
+
+    @Test
+    fun offlineOpenPanelDoesNotAutoRetry() {
+        val asked = AtomicInteger()
+        val shown = frames(track(available = true), 15_000, autoRetry = true, isOnline = false) {
+            asked.incrementAndGet()
+            LyricsAnswer.Failed
+        }
+        assertEquals("offline device must not auto-retry lyrics", 1, asked.get())
+        assertFalse(shown.any { it })
     }
 }

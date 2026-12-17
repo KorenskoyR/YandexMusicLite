@@ -644,7 +644,12 @@ class MainViewModel @Inject constructor(
     val aiMarks: StateFlow<Map<String, String>> = ai.marks
 
     /** The words of tracks for the player and the car. */
-    val lyricsUi = LyricsUi(known = lyrics::known, load = lyrics::of, hasOverride = lyrics::hasOverride)
+    val lyricsUi = LyricsUi(
+        known = lyrics::known,
+        load = lyrics::of,
+        hasOverride = lyrics::hasOverride,
+        isOnline = { networkMonitor.isConnectedFlow.value }
+    )
     val skipAi: StateFlow<Boolean> = settingsRepository.skipAi
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     fun wantAiMark(trackId: String) = ai.want(trackId)

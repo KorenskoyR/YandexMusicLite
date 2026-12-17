@@ -67,7 +67,8 @@ import kotlin.math.abs
 class LyricsUi(
     val known: (String) -> LyricsAnswer? = { null },
     val load: suspend (String) -> LyricsAnswer = { LyricsAnswer.None },
-    val hasOverride: (String) -> Boolean = { false }
+    val hasOverride: (String) -> Boolean = { false },
+    val isOnline: () -> Boolean = { true }
 )
 
 val LocalLyrics = compositionLocalOf { LyricsUi() }
@@ -87,21 +88,23 @@ class TrackLyrics(
  * have no words (a station, the user's own file).
  */
 @Composable
-fun rememberLyrics(track: TrackDetailsDto?): TrackLyrics? {
+fun rememberLyrics(track: TrackDetailsDto?, autoRetry: Boolean = false): TrackLyrics? {
     val ui = LocalLyrics.current
     val id = track?.takeIf { LyricsRules.canHave(it) || (!it.isRadio && !it.isLocal && ui.hasOverride(it.idString)) }?.idString ?: return null
     var attempt by remember(id) { mutableIntStateOf(0) }
     // One state per track: a new track starts from what is known about it in the same frame, never from the last one's words
     val state = remember(id) { mutableStateOf(ui.known(id)) }
-    LaunchedEffect(id, attempt) {
+    LaunchedEffect(id, attempt, autoRetry) {
         if (state.value != null && state.value != LyricsAnswer.Failed) return@LaunchedEffect
+        if (state.value == LyricsAnswer.Failed && !autoRetry && attempt == 0) return@LaunchedEffect
         state.value = null
-        // No connection for a moment: asked again a little later, a few times, while the track is shown
-        for (n in 1..LOAD_TRIES) {
+        // Retry only when the lyrics panel is open and the device is online; closed panel/offline does a single lookup (cache/one shot).
+        val maxTries = if (autoRetry && ui.isOnline()) LOAD_TRIES else 1
+        for (n in 1..maxTries) {
             val got = ui.load(id)
             state.value = got
-            if (got != LyricsAnswer.Failed) break
-            if (n < LOAD_TRIES) delay(RETRY_MS * n)
+            if (got != LyricsAnswer.Failed || !autoRetry || !ui.isOnline()) break
+            if (n < maxTries) delay(RETRY_MS * n)
         }
     }
     val answer = state.value

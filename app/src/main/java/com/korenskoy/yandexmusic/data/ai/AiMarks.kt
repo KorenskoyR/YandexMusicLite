@@ -3,6 +3,7 @@ package com.korenskoy.yandexmusic.data.ai
 import android.content.Context
 import android.util.Log
 import com.korenskoy.yandexmusic.data.dto.CreditDto
+import com.korenskoy.yandexmusic.data.network.NetworkMonitor
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -62,12 +63,18 @@ class AiMarks internal constructor(
     private val fetch: suspend (String) -> Answer,
     private val file: File?,
     private val now: () -> Long = System::currentTimeMillis,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val isOnline: () -> Boolean = { true }
 ) {
     @Inject
-    constructor(api: YandexMusicApi, @ApplicationContext context: Context) : this(
+    constructor(
+        api: YandexMusicApi,
+        @ApplicationContext context: Context,
+        networkMonitor: NetworkMonitor
+    ) : this(
         fetch = { id -> ask(api, id) },
-        file = File(context.filesDir, "ai_marks.json")
+        file = File(context.filesDir, "ai_marks.json"),
+        isOnline = { networkMonitor.isConnectedFlow.value }
     )
 
     /** What the server answered about one track. */
@@ -110,6 +117,7 @@ class AiMarks internal constructor(
 
     /** These tracks matter now (on the screen, next in the queue): asked about soon, the last of them first. */
     fun want(trackIds: Collection<String>) {
+        if (!isOnline()) return
         var added = false
         synchronized(lock) {
             for (id in trackIds) {
@@ -149,6 +157,10 @@ class AiMarks internal constructor(
             }
             // More waiting: the next free worker takes it
             if (synchronized(lock) { wanted.isNotEmpty() }) wake.trySend(Unit)
+            if (!isOnline()) {
+                synchronized(lock) { asking -= id }
+                continue
+            }
             try {
                 remember(id, fetch(id))
             } finally {

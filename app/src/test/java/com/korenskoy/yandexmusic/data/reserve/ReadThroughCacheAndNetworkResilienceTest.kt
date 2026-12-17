@@ -238,7 +238,7 @@ class ReadThroughCacheAndNetworkResilienceTest {
         proc.configure(AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
         @Suppress("DEPRECATION")
         proc.flush()
-        assertFalse("Inactive LoudnessBoostProcessor must report isActive() == false for true zero-copy bypass", proc.isActive())
+        assertTrue("LoudnessBoostProcessor must accept PCM float at 0 dB (with bit-perfect bypass) so boost engages mid-stream without reconfigure", proc.isActive())
 
         ref.set(BoostConfig(boostDb = 6f, speechAgc = false))
         proc.configure(AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))

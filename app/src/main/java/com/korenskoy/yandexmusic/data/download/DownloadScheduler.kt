@@ -139,6 +139,7 @@ class DownloadScheduler @Inject constructor(
         val request = OneTimeWorkRequestBuilder<LikedTracksDownloadWorker>()
             .setConstraints(constraints())
             .setInputData(workDataOf(LikedTracksDownloadWorker.KEY_TRACK_ID to trackId))
+            .addTag(TRACK_WORK_TAG)
             .build()
         workManager.enqueueUniqueWork("$TRACK_WORK_PREFIX$trackId", ExistingWorkPolicy.KEEP, request)
     }
@@ -146,6 +147,8 @@ class DownloadScheduler @Inject constructor(
     fun cancelAll() {
         workManager.cancelUniqueWork(ALL_WORK)
         workManager.cancelUniqueWork(UPGRADE_WORK)
+        workManager.cancelUniqueWork(NEW_LIKES_WORK)
+        workManager.cancelAllWorkByTag(TRACK_WORK_TAG)
     }
 
     // Free space is checked against the actual target drive (internal/SD/USB) inside the worker,
@@ -157,6 +160,7 @@ class DownloadScheduler @Inject constructor(
     private companion object {
         const val ALL_WORK = "download_liked_tracks"
         const val TRACK_WORK_PREFIX = "download_track_"
+        const val TRACK_WORK_TAG = "download_track"
         const val UPGRADE_WORK = "upgrade_downloaded_quality"
         const val NEW_LIKES_WORK = "download_new_likes"
     }

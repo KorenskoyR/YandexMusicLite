@@ -2,9 +2,11 @@ package com.korenskoy.yandexmusic.data.player
 
 import android.content.Context
 import android.net.Uri
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.AesCipherDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -56,7 +58,11 @@ class EncrawDataSourceFactory(
             val fragment = uri.fragment
             if (fragment != null && fragment.startsWith("encraw_key=")) {
                 val hexKey = fragment.substringAfter("encraw_key=")
-                val keyBytes = EncrawDecryptor.hexToBytes(hexKey)
+                val keyBytes = try {
+                    EncrawDecryptor.hexToBytes(hexKey)
+                } catch (e: IllegalArgumentException) {
+                    throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)
+                }
                 val cleanUri = uri.buildUpon().fragment(null).build()
                 // Clear dataSpec.key so AesFlushingCipher derives zero nonce (0L) matching Yandex AES-CTR zero IV.
                 val cleanDataSpec = dataSpec.buildUpon().setUri(cleanUri).setKey(null).build()

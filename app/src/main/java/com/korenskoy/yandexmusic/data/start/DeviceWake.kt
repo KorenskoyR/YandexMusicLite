@@ -27,7 +27,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Provider
@@ -50,31 +49,43 @@ class DeviceWake @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
     private var screenOffAt = 0L
+    @Volatile
+    private var pauseOnHeadUnitSleepCached = true
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (val action = intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOffAt = SystemClock.elapsedRealtime()
-                    if (isHeadUnitEnvironment(context)) {
+                    if (isHeadUnitEnvironment(context) && pauseOnHeadUnitSleepCached) {
+                        val pending = goAsync()
                         scope.launch {
-                            if (settings.pauseOnHeadUnitSleep.first()) {
+                            try {
                                 pauseAndReleaseForSleep("SCREEN_OFF")
+                            } finally {
+                                pending.finish()
                             }
                         }
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    val slept = screenOffAt > 0 && SystemClock.elapsedRealtime() - screenOffAt >= WakeRules.LONG_SLEEP_MS
+                    val prevOff = screenOffAt
+                    screenOffAt = 0L
+                    val slept = prevOff > 0 && SystemClock.elapsedRealtime() - prevOff >= WakeRules.LONG_SLEEP_MS
                     if (slept && isHeadUnitEnvironment(context)) DeviceStartReceiver.onStart(context, "SCREEN_ON")
                 }
                 else -> if (WakeRules.isSleep(action)) {
-                    scope.launch {
-                        if (action == Intent.ACTION_SHUTDOWN || settings.pauseOnHeadUnitSleep.first()) {
-                            pauseAndReleaseForSleep(action.orEmpty())
+                    if (action == Intent.ACTION_SHUTDOWN || pauseOnHeadUnitSleepCached) {
+                        val pending = goAsync()
+                        scope.launch {
+                            try {
+                                pauseAndReleaseForSleep(action.orEmpty())
+                            } finally {
+                                pending.finish()
+                            }
                         }
                     }
-                } else {
+                } else if (WakeRules.isStart(action)) {
                     DeviceStartReceiver.onStart(context, action.orEmpty())
                 }
             }
@@ -92,34 +103,43 @@ class DeviceWake @Inject constructor(
     fun start() {
         if (started) return
         started = true
+        scope.launch {
+            settings.pauseOnHeadUnitSleep.collect { pauseOnHeadUnitSleepCached = it }
+        }
         val system = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SHUTDOWN)
         }
-        val vendors = IntentFilter().apply {
-            WakeRules.VENDOR_WAKES.forEach(::addAction)
-            WakeRules.VENDOR_SLEEPS.filter { it != Intent.ACTION_SHUTDOWN }.forEach(::addAction)
-        }
         runCatching {
             ContextCompat.registerReceiver(context, receiver, system, ContextCompat.RECEIVER_NOT_EXPORTED)
-            // Sent by the units' own system apps: from outside the app
-            ContextCompat.registerReceiver(context, receiver, vendors, ContextCompat.RECEIVER_EXPORTED)
+            if (isHeadUnitEnvironment(context)) {
+                val vendors = IntentFilter().apply {
+                    val wakes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                        WakeRules.VENDOR_WAKES - WakeRules.MANIFEST_VENDOR_WAKES
+                    } else {
+                        WakeRules.VENDOR_WAKES
+                    }
+                    wakes.forEach(::addAction)
+                    WakeRules.VENDOR_SLEEPS.filter { it != Intent.ACTION_SHUTDOWN }.forEach(::addAction)
+                }
+                // Sent by the units' own system apps: from outside the app
+                ContextCompat.registerReceiver(context, receiver, vendors, ContextCompat.RECEIVER_EXPORTED)
+            }
         }.onFailure { Log.w(TAG, "No listening for the waking", it) }
     }
 
     private fun isHeadUnitEnvironment(context: Context): Boolean {
-        val battery = runCatching {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull()
-        val present = battery?.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ?: true
-        val voltage = battery?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
-        val tech = battery?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)
-        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
-            ?: BatteryManager.BATTERY_STATUS_UNKNOWN
         val isAutomotive = runCatching {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
         }.getOrDefault(false)
+        val battery = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return isAutomotive
+        val present = battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
+        val voltage = battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
+        val tech = battery.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)
+        val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
         val isCarMode = runCatching {
             val uiMode = context.getSystemService(UiModeManager::class.java)
             uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR
@@ -160,6 +180,14 @@ object WakeRules {
         "com.qf.action.ACC_ON"
     )
 
+    /** Vendor ignition actions also declared in AndroidManifest (avoid duplicate firing on API < 26). */
+    val MANIFEST_VENDOR_WAKES = setOf(
+        "com.fyt.boot.ACCON",
+        "com.glsx.boot.ACCON",
+        "com.cayboy.action.ACC_ON",
+        "com.carboy.action.ACC_ON"
+    )
+
     /** Ignition off / head-unit sleep or shutdown: pause playback immediately (Issue #46 Voyah/FYT/GLSX). */
     val VENDOR_SLEEPS = setOf(
         "com.fyt.boot.ACCOFF",
@@ -197,10 +225,11 @@ object WakeRules {
         isAutomotive: Boolean,
         isCarUiMode: Boolean
     ): Boolean {
-        if (!batteryPresent || isAutomotive || isCarUiMode) return true
-        return voltageMv <= 0 &&
-            batteryTechnology.isNullOrBlank() &&
-            batteryStatus == BatteryManager.BATTERY_STATUS_UNKNOWN
+        if (isAutomotive || !batteryPresent) return true
+        // Phones/tablets with a real battery (including Android Auto's UI_MODE_TYPE_CAR) are never head units.
+        if (voltageMv > 0) return false
+        return isCarUiMode ||
+            (batteryTechnology.isNullOrBlank() && batteryStatus == BatteryManager.BATTERY_STATUS_UNKNOWN)
     }
 }
 

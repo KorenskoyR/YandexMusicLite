@@ -273,7 +273,7 @@ class CardStorage(
     }
 
     class CipherReader(private val file: SeekableBytes, private val cipher: Cipher) {
-        private val buffer = ByteArray(16 * 1024)
+        private val buffer = ByteArray(64 * 1024)
 
         fun read(target: ByteArray, offset: Int, length: Int): Int {
             val read = file.read(buffer, 0, minOf(length, buffer.size))
@@ -345,24 +345,39 @@ internal class KeystoreKey(
 
     private val prefs by lazy(prefsProvider)
 
+    @Volatile
+    private var cachedKey: ByteArray? = null
+
     @Synchronized
     fun key(): ByteArray? {
+        cachedKey?.let { return it }
         val saved = prefs.getString(KEY, null)
         if (saved != null) {
-            unwrapSavedKey(saved)?.let { return it }
+            unwrapSavedKey(saved)?.let {
+                cachedKey = it
+                return it
+            }
             // Corrupted wrapper / invalidated OEM Keystore entry: wipe old alias + wrapped key and regenerate cleanly.
+            cachedKey = null
             prefs.edit(commit = true) { remove(KEY) }
             ops.deleteWrapper(ALIAS)
         }
-        generateAndWrapKey()?.let { return it }
+        generateAndWrapKey()?.let {
+            cachedKey = it
+            return it
+        }
         // Broken OEM Keystore HAL: keep a device-local key in MODE_PRIVATE prefs so SD/USB & cache keep working.
         prefs.getString(FALLBACK_KEY, null)
             ?.let { raw -> runCatching { Base64.decode(raw, Base64.NO_WRAP) }.getOrNull() }
             ?.takeIf { it.size == 32 }
-            ?.let { return it }
+            ?.let {
+                cachedKey = it
+                return it
+            }
         val fallback = ByteArray(32).also { SecureRandom().nextBytes(it) }
         prefs.edit(commit = true) { putString(FALLBACK_KEY, Base64.encodeToString(fallback, Base64.NO_WRAP)) }
         Log.w(CardStorage.TAG, "AndroidKeyStore unavailable on this firmware; using app-private key fallback")
+        cachedKey = fallback
         return fallback
     }
 

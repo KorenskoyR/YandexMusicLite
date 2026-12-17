@@ -19,6 +19,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 /**
@@ -45,13 +46,18 @@ class CollectionDownloadWorker(
     override suspend fun doWork(): Result {
         val collections = deps.offlineCollections()
         val downloads = deps.downloadManager()
+        val attemptedFailed = mutableSetOf<String>()
         while (!isStopped) {
             val collection = collections.get(key) ?: return Result.success()
             val missing = OfflineRules.missing(collection, downloads.downloadedTrackIds.value)
             if (missing.isEmpty()) return Result.success()
+            val pending = missing.filterNot { it.idString in attemptedFailed }
+            if (pending.isEmpty()) {
+                return if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
+            }
             val total = collection.trackIds.distinct().size
             var saved = 0
-            for (track in missing) {
+            for (track in pending) {
                 if (isStopped || collections.get(key) == null) return Result.success()
                 val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
                 val free = downloads.targetFreeBytes()
@@ -61,14 +67,26 @@ class CollectionDownloadWorker(
                 }
                 val done = collection.trackIds.distinct().count { it in downloads.downloadedTrackIds.value }
                 setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_CURRENT to track.idString))
-                runCatching { setForeground(foregroundInfo(collection.title, done, total)) }
-                    .onFailure { android.util.Log.w("CollectionDownloadWorker", "setForeground skipped on OEM", it) }
+                try {
+                    setForeground(foregroundInfo(collection.title, done, total))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                    android.util.Log.w("CollectionDownloadWorker", "setForeground skipped on OEM", e)
+                }
                 val stream = deps.preloadManager().resolveOrdinaryStream(track.idString, track)
                 val candidates = stream?.let { listOf(it.url) + it.fallbackUrls }.orEmpty()
-                if (stream != null && candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality) }) saved++
+                val ok = stream != null && candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality) }
+                if (ok) {
+                    saved++
+                } else {
+                    attemptedFailed += track.idString
+                }
             }
-            // Nothing could be fetched in a whole pass (the network fell): WorkManager tries again later
-            if (saved == 0) return Result.retry()
+            // Nothing could be fetched in a whole pass (the network fell): cap retries to avoid endless loops
+            if (saved == 0) {
+                return if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
+            }
         }
         return Result.success()
     }
@@ -110,5 +128,6 @@ class CollectionDownloadWorker(
         private const val MIN_FREE_EXTERNAL_BYTES = 64L * 1024L * 1024L
         private const val MIN_FREE_INTERNAL_BYTES = 128L * 1024L * 1024L
         private const val NOTIFICATION_BASE = 5000
+        private const val MAX_RETRY_ATTEMPTS = 3
     }
 }

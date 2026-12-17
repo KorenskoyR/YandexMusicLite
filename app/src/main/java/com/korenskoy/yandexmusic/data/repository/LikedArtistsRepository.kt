@@ -63,6 +63,7 @@ class LikedArtistsRepository @Inject constructor(
             val raw = api.getLikedArtistsRaw(uid, withTimestamps = true).result
             val fresh = parseLikedArtists(raw)
             if (activeFolder != folder) return@withLock false
+            if (loadedFolder == folder && fresh == server) return@withLock true
             publish(folder, fresh)
             true
         } catch (e: IOException) {

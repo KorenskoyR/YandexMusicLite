@@ -9,7 +9,6 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A track's link to its stream lives for a while. When the connection breaks mid-track, the player picks the
@@ -30,7 +29,11 @@ class LinkRenewal(
 ) : DataSource.Factory {
 
     /** The size of each track's file as served, by track id: a fresh link must serve the same. */
-    private val sizes = ConcurrentHashMap<String, Long>()
+    private val sizesLock = Any()
+    private val sizes = object : LinkedHashMap<String, Long>(MAX_REMEMBERED + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_REMEMBERED
+    }
 
     override fun createDataSource(): DataSource = Renewing(upstream.createDataSource())
 
@@ -54,7 +57,14 @@ class LinkRenewal(
             openFresh(dataSpec, trackId, refused) ?: throw refused
 
         private fun openFresh(dataSpec: DataSpec, trackId: String, refused: IOException): Long? {
-            val fresh = runCatching { renew(trackId) }.getOrNull() ?: return null
+            val fresh = try {
+                renew(trackId)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            } catch (_: Exception) {
+                return null
+            } ?: return null
             runCatching { source.close() }
             val opened = try {
                 source.open(dataSpec.buildUpon().setUri(fresh).build())
@@ -62,21 +72,20 @@ class LinkRenewal(
                 refused.addSuppressed(e)
                 return null
             }
-            val known = sizes[trackId]
+            val known = synchronized(sizesLock) { sizes[trackId] }
             val size = sizeOf(dataSpec, opened)
             // A different file (another quality): its bytes do not go on from these
             if (dataSpec.position > 0 && (known == null || size != known)) {
                 runCatching { source.close() }
                 return null
             }
-            if (size != null) sizes[trackId] = size
+            if (size != null) synchronized(sizesLock) { sizes[trackId] = size }
             onRenewed(trackId)
             return opened
         }
 
         private fun remember(trackId: String, dataSpec: DataSpec, opened: Long) {
-            sizeOf(dataSpec, opened)?.let { sizes[trackId] = it }
-            if (sizes.size > MAX_REMEMBERED) sizes.keys.firstOrNull()?.let(sizes::remove)
+            sizeOf(dataSpec, opened)?.let { synchronized(sizesLock) { sizes[trackId] = it } }
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int = source.read(buffer, offset, length)

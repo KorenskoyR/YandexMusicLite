@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -13,19 +14,33 @@ import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Whether the app may start sound right now: Android 12+ forbids starting the player's service from the background. */
 object AppPresence {
-    @Volatile
-    var visibleActivities: Int = 0
+    private val visibleActivitiesCount = AtomicInteger(0)
+
+    var visibleActivities: Int
+        get() = visibleActivitiesCount.get()
+        set(value) {
+            visibleActivitiesCount.set(value.coerceAtLeast(0))
+        }
+
+    fun incrementVisibleActivities(): Int = visibleActivitiesCount.incrementAndGet()
+
+    fun decrementVisibleActivities(): Int = visibleActivitiesCount.updateAndGet { (it - 1).coerceAtLeast(0) }
 
     @Volatile
     var playerServiceRunning: Boolean = false
+
+    @Volatile
+    var playerServiceInForeground: Boolean = false
 
     @Volatile
     var foregroundPromiseActive: Boolean = false
@@ -33,8 +48,18 @@ object AppPresence {
     @Volatile
     var callActiveOrCooldownProvider: (() -> Boolean)? = null
 
+    @Volatile
+    var mediaButtonHandler: ((Int) -> Boolean)? = null
+
+    val isInForeground: Boolean
+        get() = visibleActivities > 0 || playerServiceInForeground
+
     val canStartPlayback: Boolean
-        get() = visibleActivities > 0 || playerServiceRunning
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            visibleActivities > 0 || playerServiceInForeground
+        } else {
+            visibleActivities > 0 || playerServiceRunning
+        }
 }
 
 internal object BluetoothAutoplayRules {
@@ -53,7 +78,9 @@ internal object BluetoothAutoplayRules {
         canStartPlayback &&
         !AudioFocusBridge.isCallAudioMode(audioMode) &&
         !externalMusicActive &&
-        lastStopCause != StopCause.FOCUS_LOST
+        lastStopCause != StopCause.FOCUS_LOST &&
+        lastStopCause != StopCause.USER_APP &&
+        lastStopCause != StopCause.USER_DEVICE
 }
 
 /**
@@ -72,6 +99,8 @@ class BluetoothAutoplay @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var baseline: Set<Int>? = null
+    private var started = false
+    private var connectJob: Job? = null
 
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -93,13 +122,16 @@ class BluetoothAutoplay @Inject constructor(
     }
 
     fun start() {
+        if (started) return
+        started = true
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching { audioManager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper())) }
             .onFailure { Log.w(TAG, "Audio devices are not observable here", it) }
     }
 
     private fun onConnected(bluetooth: Boolean) {
-        scope.launch {
+        connectJob?.cancel()
+        connectJob = scope.launch {
             if (auth.getToken().isNullOrEmpty() || playback.isPlaying.value) return@launch
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val audioMode = audioManager?.mode ?: AudioManager.MODE_NORMAL

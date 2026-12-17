@@ -31,13 +31,15 @@ interface YandexMusicApi {
     @GET("users/{userId}/likes/tracks")
     suspend fun getLikedTracks(
         @Path("userId") userId: String,
-        @retrofit2.http.Query("rich-tracks") richTracks: Boolean = true
+        @retrofit2.http.Query("rich-tracks") richTracks: Boolean = true,
+        @retrofit2.http.Query("if-modified-since-revision") ifModifiedSinceRevision: Int? = null
     ): ResponseWrapper<TracksResponseDto>
 
     @GET("users/{userId}/likes/tracks")
     suspend fun getLikedTracksRaw(
         @Path("userId") userId: String,
-        @retrofit2.http.Query("rich-tracks") richTracks: Boolean = false
+        @retrofit2.http.Query("rich-tracks") richTracks: Boolean = false,
+        @retrofit2.http.Query("if-modified-since-revision") ifModifiedSinceRevision: Int? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @GET("users/{userId}/playlists/{kind}")

@@ -64,11 +64,19 @@ class NavigatorAndMicRegressionTest {
             "Navigation guidance (including headrest channel on Teyes CC3L) must never count as assistant",
             CallAndAssistantWatch.shouldTreatPlaybackAsAssistant(usages, ownSessionId = 42)
         )
-        assertFalse(
-            "Even if USAGE_ASSISTANT is present alongside active navigation guidance, navigation must not pause",
+        assertTrue(
+            "Active USAGE_ASSISTANT playback alongside a fresh assistant mic must trigger assistant pause even if navigation config exists (#57)",
             CallAndAssistantWatch.evaluateStrictAssistant(
                 hasNavigationPlayback = true,
                 hasAssistantPlayback = true,
+                isFreshAssistantMic = true
+            )
+        )
+        assertFalse(
+            "Navigation guidance without USAGE_ASSISTANT playback must not trigger assistant pause",
+            CallAndAssistantWatch.evaluateStrictAssistant(
+                hasNavigationPlayback = true,
+                hasAssistantPlayback = false,
                 isFreshAssistantMic = true
             )
         )

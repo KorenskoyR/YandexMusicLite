@@ -5,7 +5,6 @@ import android.media.AudioDeviceCallback
 import android.annotation.SuppressLint
 
 import androidx.core.app.ServiceCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.NotificationCompat
 import android.content.pm.ServiceInfo
 import android.os.Looper
@@ -54,6 +53,7 @@ import javax.inject.Inject
 
 import android.view.KeyEvent
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -109,10 +109,11 @@ class MusicService : MediaLibraryService() {
     lateinit var voiceListeningState: VoiceListeningState
 
     private var focusAbandonJob: Job? = null
+    private var eqCloseJob: Job? = null
     private var callAndAssistantWatch: CallAndAssistantWatch? = null
 
     /** The sound shared with other apps: the rules are in [FocusPolicy], Android's side is here. */
-    private val focus = FocusPolicy(object : FocusPolicy.Actions {
+    private val focus: FocusPolicy = FocusPolicy(object : FocusPolicy.Actions {
         override fun request(): Int = requestSystemAudioFocus()
         override fun abandon() = abandonSystemAudioFocus()
         override fun wantsToPlay(): Boolean = playerRepository.isPlaying.value || playbackController.isStarting.value
@@ -126,7 +127,15 @@ class MusicService : MediaLibraryService() {
             if (cause == StopCause.FOCUS_LOST) {
                 playbackController.pause(cause, silent = true)
                 playerRepository.dropStandby()
-                equalizer.close()
+                eqCloseJob?.cancel()
+                eqCloseJob = serviceScope.launch {
+                    delay(EQ_CLOSE_DELAY_MS)
+                    val inactive = !playerRepository.isPlaying.value && !playbackController.isStarting.value && !focus.hasFocus
+                    val noInterrupt = !audioFocusBridge.isCallActive() && callAndAssistantWatch?.isCallOrAssistantActive() != true
+                    if (inactive && noInterrupt) {
+                        equalizer.close()
+                    }
+                }
             } else {
                 // For a while (call/assistant): mute immediately (< 10ms) and cancel pending start without marking listener pause
                 playbackController.pauseForFocus(cause, silent = true)
@@ -144,6 +153,7 @@ class MusicService : MediaLibraryService() {
             }
         }
         override fun resume() {
+            eqCloseJob?.cancel()
             playbackController.play()
             equalizer.announce(force = true)
         }
@@ -157,7 +167,12 @@ class MusicService : MediaLibraryService() {
     @Volatile
     private var resumptionPending = false
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val serviceScope = CoroutineScope(
+        Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Uncaught MusicService coroutine error", e)
+            com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("MusicService", e)
+        }
+    )
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -177,12 +192,32 @@ class MusicService : MediaLibraryService() {
         )
         focus.onFocusChange(focusChange)
         // The alert or the call is over: an equalizer that lost the session gets it back (skip simple duck exits)
-        if (focusChange == AudioManager.AUDIOFOCUS_GAIN && !focus.lastGainWasFromDuckOnly) equalizer.announce(force = true)
+        val gainedAfterInterrupt = focusChange == AudioManager.AUDIOFOCUS_GAIN && !focus.lastGainWasFromDuckOnly
+        if (gainedAfterInterrupt && focus.hasFocus && playerRepository.isPlaying.value) {
+            eqCloseJob?.cancel()
+            equalizer.announce(force = true)
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         AppPresence.playerServiceRunning = true
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                Log.w(TAG, "MediaSessionService blocked from starting foreground service from background")
+                AppPresence.playerServiceInForeground = false
+                journal.record(PlaybackJournal.Kind.SERVICE, detail = "FGS start blocked by OS")
+            }
+        })
+        AppPresence.mediaButtonHandler = { keyCode ->
+            val event = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                handleMediaKeyEvent(event, "media_button")
+            } else {
+                focusHandler.post { handleMediaKeyEvent(event, "media_button") }
+                true
+            }
+        }
         audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
         val watch = CallAndAssistantWatch(
             context = applicationContext,
@@ -190,14 +225,16 @@ class MusicService : MediaLibraryService() {
             scope = serviceScope,
             ownSessionIdProvider = { equalizer.audioSessionId },
             isOwnVoiceListening = { voiceListeningState.isOwnVoiceListening },
-            shouldWatch = { playerRepository.isPlaying.value || playbackController.isStarting.value },
-            onInterruptStarted = {
-                journal.record(PlaybackJournal.Kind.FOCUS, detail = "CALL_START · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
+            shouldWatch = { playerRepository.isPlaying.value || playbackController.isStarting.value || focus.isDucked },
+            onInterruptStarted = { isAssistantOnly ->
+                val tag = if (isAssistantOnly) "ASSISTANT_START" else "CALL_START"
+                journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
                 focusAbandonJob?.cancel()
                 focus.onExternalCallOrAssistantStarted()
             },
             onInterruptEnded = { isAssistantOnly, durationMs ->
-                journal.record(PlaybackJournal.Kind.FOCUS, detail = "CALL_END · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
+                val tag = if (isAssistantOnly) "ASSISTANT_END" else "CALL_END"
+                journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
                 focus.onExternalCallOrAssistantEnded(isAssistantOnly = isAssistantOnly, durationMs = durationMs)
             }
         ).also { callAndAssistantWatch = it }
@@ -206,12 +243,16 @@ class MusicService : MediaLibraryService() {
         audioFocusBridge.attach(
             requestBeforePlay = { focus.requestBeforePlay() },
             releaseNow = {
+                eqCloseJob?.cancel()
                 playerRepository.dropStandby()
                 focus.abandon()
                 equalizer.close()
             },
             onAudioTrackReady = {
-                if (playerRepository.isPlaying.value) equalizer.announce(force = true)
+                if (playerRepository.isPlaying.value) {
+                    eqCloseJob?.cancel()
+                    equalizer.announce(force = false)
+                }
             }
         )
         // Headphones, a speaker or a car coming and going while the music plays: the journal tells when
@@ -323,8 +364,9 @@ class MusicService : MediaLibraryService() {
             val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(playbackAttributes)
                 .setAcceptsDelayedFocusGain(true)
-                // Ducking is handled by us (both players must duck together)
-                .setWillPauseWhenDucked(false)
+                // Ensure Android 8-16 always delivers AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK to FocusPolicy
+                // (so navigation prompts duck cleanly while active voice assistants trigger a silent pause).
+                .setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener(audioFocusChangeListener, focusHandler)
                 .build()
                 .also { focusRequest = it }
@@ -479,13 +521,21 @@ class MusicService : MediaLibraryService() {
                 val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
                 val index = if (startIndex in mediaItems.indices) startIndex else 0
                 serviceScope.launch {
-                    val picked = mediaItems.getOrNull(index)
-                    val start = libraryTree.startAction(picked?.mediaId.orEmpty(), picked?.requestMetadata?.searchQuery)
-                    if (start != null) {
-                        pendingStart = start
-                        future.set(MediaSession.MediaItemsWithStartPosition(mediaItems, index, startPositionMs))
-                    } else {
-                        future.setException(UnsupportedOperationException("Unknown media item"))
+                    try {
+                        val picked = mediaItems.getOrNull(index)
+                        val start = libraryTree.startAction(picked?.mediaId.orEmpty(), picked?.requestMetadata?.searchQuery)
+                        if (start != null) {
+                            pendingStart = start
+                            future.set(MediaSession.MediaItemsWithStartPosition(mediaItems, index, startPositionMs))
+                        } else {
+                            future.setException(UnsupportedOperationException("Unknown media item"))
+                        }
+                    } catch (e: CancellationException) {
+                        future.cancel(false)
+                        throw e
+                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                        Log.e(TAG, "onSetMediaItems failed", e)
+                        future.setException(e)
                     }
                 }
                 return future
@@ -518,15 +568,23 @@ class MusicService : MediaLibraryService() {
                 val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
                 resumptionPending = true
                 serviceScope.launch {
-                    val resumable = try {
-                        playbackController.prepareResumption(startPlayback = isForPlayback)
-                    } finally {
-                        resumptionPending = false
-                    }
-                    if (resumable == null) {
-                        future.setException(UnsupportedOperationException("No saved session to resume"))
-                    } else {
-                        future.set(MediaSession.MediaItemsWithStartPosition(listOf(resumable.first), 0, resumable.second))
+                    try {
+                        val resumable = try {
+                            playbackController.prepareResumption(startPlayback = isForPlayback)
+                        } finally {
+                            resumptionPending = false
+                        }
+                        if (resumable == null) {
+                            future.setException(UnsupportedOperationException("No saved session to resume"))
+                        } else {
+                            future.set(MediaSession.MediaItemsWithStartPosition(listOf(resumable.first), 0, resumable.second))
+                        }
+                    } catch (e: CancellationException) {
+                        future.cancel(false)
+                        throw e
+                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                        Log.e(TAG, "onPlaybackResumption failed", e)
+                        future.setException(e)
                     }
                 }
                 return future
@@ -604,15 +662,8 @@ class MusicService : MediaLibraryService() {
             }
             override fun pause() {
                 noteKey(R.string.journal_key_pause)
-                pendingStart = null
                 val pkg = mediaLibrarySession?.controllerForCurrentRequest?.packageName
-                // If an incoming phone call / BT SCO triggers AVRCP pause before focus loss, keep resumeOnGain intact
-                if (audioFocusBridge.isCallActive() || focus.lostForAWhile) {
-                    playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, pkg)
-                } else {
-                    // From outside the app: the notification, the lock screen, a headset, a car; who it was is kept
-                    playbackController.pause(StopCause.USER_DEVICE, pkg)
-                }
+                handlePauseCommand(pkg)
             }
             override fun stop() {
                 noteKey(R.string.journal_key_pause)
@@ -711,6 +762,20 @@ class MusicService : MediaLibraryService() {
         }
     }
 
+    private fun handlePauseCommand(sourceLabel: String?) {
+        pendingStart = null
+        if (audioFocusBridge.isCallActive() ||
+            callAndAssistantWatch?.isCallOrAssistantActive() == true ||
+            focus.lostForAWhile
+        ) {
+            playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, sourceLabel, silent = true)
+        } else {
+            focus.recordUserDevicePause()
+            focus.onListenerPause()
+            playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
+        }
+    }
+
     private fun startPendingOrPlay() {
         val start = pendingStart
         pendingStart = null
@@ -752,20 +817,12 @@ class MusicService : MediaLibraryService() {
             }
             MediaButtonAction.PAUSE -> {
                 journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
-                pendingStart = null
-                if (audioFocusBridge.isCallActive() || callAndAssistantWatch?.isCallOrAssistantActive() == true || focus.lostForAWhile) {
-                    playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, sourceLabel, silent = true)
-                } else {
-                    focus.recordUserDevicePause()
-                    playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
-                }
+                handlePauseCommand(sourceLabel)
             }
             MediaButtonAction.PLAY_PAUSE -> {
                 if (MediaButtonRules.shouldToggleToPause(playerRepository.isPlaying.value, playbackController.isStarting.value)) {
                     journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
-                    pendingStart = null
-                    focus.recordUserDevicePause()
-                    playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
+                    handlePauseCommand(sourceLabel)
                 } else {
                     journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_play), sourceLabel).joinToString(" · "))
                     startPendingOrPlay()
@@ -796,9 +853,19 @@ class MusicService : MediaLibraryService() {
         return true
     }
 
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val keepForeground = startInForegroundRequired ||
+            promiseForegroundActive ||
+            resumptionPending ||
+            playbackController.isStarting.value
+        super.onUpdateNotification(session, keepForeground)
+        AppPresence.playerServiceInForeground = keepForeground || isPlaybackOngoing
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val fromFgsExtra = intent?.getBooleanExtra(EXTRA_STARTED_FOREGROUND, false) == true
         var isDownWakeKey = false
+        var handledLocally = false
         // On cold start without a loaded track, let PLAY/PLAY_PAUSE fall through to MediaLibraryService -> onPlaybackResumption
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
             val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -811,15 +878,16 @@ class MusicService : MediaLibraryService() {
                 val deferToColdResumption = playbackController.currentTrack.value == null &&
                     (action == MediaButtonAction.PLAY || action == MediaButtonAction.PLAY_PAUSE)
                 if (!deferToColdResumption) {
-                    handleMediaKeyEvent(key)
+                    handledLocally = handleMediaKeyEvent(key)
                 }
             }
         }
-        super.onStartCommand(intent, flags, startId)
+        // Pass null intent when already handled locally so Media3 does not dispatch the same media button twice.
+        super.onStartCommand(if (handledLocally) null else intent, flags, startId)
         // Fulfill Android 8+ startForegroundService() contract synchronously inside onStartCommand()
         // right after super.onStartCommand() so Media3 sets resumptionPending before any watcher check.
         if (ForegroundPromiseRules.shouldPromoteImmediately(fromFgsExtra, Build.VERSION.SDK_INT, isDownWakeKey, isPlaybackOngoing, promiseForegroundActive)) {
-            keepTheForegroundPromise()
+            keepTheForegroundPromise(fromFgsExtra)
         }
         return START_NOT_STICKY
     }
@@ -830,8 +898,8 @@ class MusicService : MediaLibraryService() {
      */
     // ServiceCompat passes the type only where Android has it (10+); before that it is ignored
     @SuppressLint("InlinedApi")
-    private fun keepTheForegroundPromise() {
-        if (ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value) && promiseForegroundActive) return
+    private fun keepTheForegroundPromise(fromFgsExtra: Boolean = false) {
+        if (!fromFgsExtra && ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value) && promiseForegroundActive) return
         val note = NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.notification_preparing))
@@ -844,12 +912,14 @@ class MusicService : MediaLibraryService() {
         result.onSuccess {
             promiseForegroundActive = true
             AppPresence.foregroundPromiseActive = true
+            AppPresence.playerServiceInForeground = true
             journal.record(PlaybackJournal.Kind.SERVICE, detail = "FGS promise ok")
             promiseWatchHandler.removeCallbacksAndMessages(null)
             promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)
         }.onFailure { err ->
             promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
+            AppPresence.playerServiceInForeground = false
             Log.w(TAG, "Could not keep the foreground promise", err)
             com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("MusicService.FGS", err)
             journal.record(PlaybackJournal.Kind.SERVICE, detail = "FGS promise fail: ${err.javaClass.simpleName}")
@@ -862,14 +932,16 @@ class MusicService : MediaLibraryService() {
         val playerTookOver = ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value)
         val stillWorking = ForegroundPromiseRules.shouldKeepWaiting(resumptionPending, playerRepository.isPlaying.value, playbackController.isStarting.value)
         if (playerTookOver) {
+            // Shares DEFAULT_NOTIFICATION_ID (1001) with Media3's live notification — do not cancel it.
             promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
-            NotificationManagerCompat.from(this).cancel(PROMISE_NOTIFICATION_ID)
+            AppPresence.playerServiceInForeground = isPlaybackOngoing
             return
         }
         if (!stillWorking || leftMs <= 0) {
             promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
+            AppPresence.playerServiceInForeground = false
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -879,11 +951,12 @@ class MusicService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         playbackController.persistNow()
-        if (!playerRepository.isPlaying.value) {
-            // Paused: remove the notification but keep the session, so the app reopens on the same track.
+        val activePlayback = playerRepository.isPlaying.value || playbackController.isStarting.value
+        val awaitingFocus = focus.resumeOnGain || focus.lostForAWhile
+        if (!activePlayback && !awaitingFocus) {
+            // Paused with no pending resumption: stop service while keeping saved session on disk.
             stopSelf()
         }
-        super.onTaskRemoved(rootIntent)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -914,14 +987,19 @@ class MusicService : MediaLibraryService() {
         if (playerRepository.isPlaying.value) {
             journal.record(PlaybackJournal.Kind.SERVICE, title = playbackController.currentTrack.value?.title, detail = "onDestroy while playing")
         }
+        clearListener()
+        eqCloseJob?.cancel()
+        eqCloseJob = null
         callAndAssistantWatch?.stop()
         callAndAssistantWatch = null
         AppPresence.callActiveOrCooldownProvider = null
+        AppPresence.mediaButtonHandler = null
         audioFocusBridge.detach()
         runCatching { audioManager?.unregisterAudioDeviceCallback(outputChanges) }
         promiseWatchHandler.removeCallbacksAndMessages(null)
         promiseForegroundActive = false
         AppPresence.foregroundPromiseActive = false
+        AppPresence.playerServiceInForeground = false
         focusHandler.removeCallbacksAndMessages(null)
         AppPresence.playerServiceRunning = false
         serviceScope.cancel()
@@ -968,7 +1046,8 @@ class MusicService : MediaLibraryService() {
         private const val PROMISE_STEP_MS = 1_000L
         /** A resumption still not done after this is not coming. */
         private const val PROMISE_WATCH_MS = 30_000L
-        private const val PROMISE_NOTIFICATION_ID = 7_301
+        private const val EQ_CLOSE_DELAY_MS = 2_500L
+        private const val PROMISE_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
         private const val TAG = "MusicService"
     }
 }

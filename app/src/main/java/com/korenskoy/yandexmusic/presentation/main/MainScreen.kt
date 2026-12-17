@@ -250,7 +250,7 @@ fun MainScreen(
     }
     // Another tab: the catalog pages belong to where they were opened
     LaunchedEffect(currentTab) { catalogVm.closeAll() }
-    PrefetchCovers(viewModel, currentTrack)
+    PrefetchCovers(viewModel, currentTrack, needsLarge = isPlayerExpanded || currentTab == MainTab.CAR)
 
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
 
@@ -666,16 +666,19 @@ private fun Modifier.sharedCover(scope: SharedTransitionScope, visibility: Anima
  * size), and the wave's "next up" cards — opening the player or moving on finds them ready.
  */
 @Composable
-private fun PrefetchCovers(viewModel: MainViewModel, track: TrackDetailsDto?) {
+private fun PrefetchCovers(viewModel: MainViewModel, track: TrackDetailsDto?, needsLarge: Boolean) {
     val context = LocalContext.current
     val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
     val wavePreview by viewModel.wavePreview.collectAsStateWithLifecycle()
     val ahead = remember(queue, track?.idString) { listOfNotNull(track) + upcomingOf(queue, track?.idString, limit = 2) }
-    LaunchedEffect(ahead) {
-        com.korenskoy.yandexmusic.utils.prefetchCovers(context, ahead, listOf(CoverSize.Large, CoverSize.Small))
+    val sizes = if (needsLarge) listOf(CoverSize.Large, CoverSize.Small) else listOf(CoverSize.Small)
+    androidx.compose.runtime.DisposableEffect(ahead, sizes) {
+        val disposables = com.korenskoy.yandexmusic.utils.prefetchCovers(context, ahead, sizes)
+        onDispose { disposables.forEach { it.dispose() } }
     }
-    LaunchedEffect(wavePreview) {
-        com.korenskoy.yandexmusic.utils.prefetchCovers(context, wavePreview.take(5), listOf(CoverSize.Medium))
+    androidx.compose.runtime.DisposableEffect(wavePreview) {
+        val disposables = com.korenskoy.yandexmusic.utils.prefetchCovers(context, wavePreview.take(5), listOf(CoverSize.Medium))
+        onDispose { disposables.forEach { it.dispose() } }
     }
 }
 

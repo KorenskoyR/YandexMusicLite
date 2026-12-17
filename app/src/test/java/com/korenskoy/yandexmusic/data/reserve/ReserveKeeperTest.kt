@@ -43,7 +43,7 @@ class ReserveKeeperTest {
                 .protocol(Protocol.HTTP_1_1)
                 .code(200)
                 .message("OK")
-                .body("audio".toResponseBody("audio/mpeg".toMediaType()))
+                .body(("ID3" + "a".repeat(4096)).toResponseBody("audio/mpeg".toMediaType()))
                 .build()
         })
         .build()

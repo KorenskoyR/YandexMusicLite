@@ -14,12 +14,13 @@ class AuthInterceptor @Inject constructor(
         if (originalRequest.header("User-Agent") == null) {
             requestBuilder.header("User-Agent", "YandexMusic/2024.01.0 (Android)")
         }
-        if (originalRequest.header("X-Yandex-Music-Client") == null) {
+        val yandexHost = isYandexHost(originalRequest.url.host)
+        if (yandexHost && originalRequest.header("X-Yandex-Music-Client") == null) {
             requestBuilder.header("X-Yandex-Music-Client", "YandexMusicAndroid/2024.01.0")
         }
 
-        // The token is for Yandex alone: whatever address a request of this client gets, another host never sees it
-        val token = if (isYandexHost(originalRequest.url.host)) authRepository.getToken() else null
+        // The token is for Yandex HTTPS endpoints alone: another host or cleartext request never sees it
+        val token = if (yandexHost && originalRequest.isHttps) authRepository.getToken() else null
         if (!token.isNullOrEmpty()) {
             requestBuilder.header("Authorization", "OAuth $token")
         }

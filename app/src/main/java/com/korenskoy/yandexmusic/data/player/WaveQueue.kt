@@ -5,7 +5,6 @@ import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.RotorSessionNewRequest
 import com.korenskoy.yandexmusic.data.dto.RotorSessionTracksRequest
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.wave.WaveHistoryStore
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
@@ -79,7 +78,6 @@ internal class RecentlyPlayed(private val limit: Int) {
 internal class WaveQueue(
     private val api: YandexMusicApi,
     private val cacheManager: PlaylistCacheManager,
-    private val preloadManager: TrackPreloadManager,
     private val scope: CoroutineScope,
     private val recent: RecentlyPlayed,
     private val isOffline: () -> Boolean,
@@ -233,7 +231,6 @@ internal class WaveQueue(
                     onFresh(fresh)
                     // Only My Wave is kept between launches; a wave by a track is not
                     if (station == MY_WAVE) cacheManager.saveWaveQueue(userFolder(), _tracks.value)
-                    preloadManager.preloadTracks(fresh.take(5).map { it.idString })
                 }
             } catch (e: CancellationException) {
                 throw e

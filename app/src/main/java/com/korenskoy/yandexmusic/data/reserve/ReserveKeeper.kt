@@ -3,6 +3,7 @@ package com.korenskoy.yandexmusic.data.reserve
 import android.util.Log
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager.ResolvedStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Fills the road reserve along the way: one track at a time, while the music plays and the link is good.
@@ -37,9 +39,13 @@ internal class ReserveKeeper(
     private val isCompatibleSound: () -> Boolean = { false },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val isScreenInteractive: () -> Boolean = { true },
-    private val hasHealthyPlaybackBuffer: () -> Boolean = { true }
+    private val hasHealthyPlaybackBuffer: () -> Boolean = { true },
+    private val nowMs: () -> Long = System::currentTimeMillis
 ) {
     private var filling: Job? = null
+    private val failedUntilMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastFetchMoreAtMs = 0L
 
     fun start() {
         scope.launch {
@@ -48,7 +54,10 @@ internal class ReserveKeeper(
                 val (hard, soft) = keepSetsFor(mb)
                 withContext(ioDispatcher) {
                     reserve.makeRoomWithWindow(mb.toBytes(), 0L, hard, soft, allowEvictSoft = false)
-                    if (mb <= 0) reserve.clear()
+                    if (mb <= 0) {
+                        failedUntilMs.clear()
+                        reserve.clear()
+                    }
                 }
             }
         }
@@ -69,22 +78,33 @@ internal class ReserveKeeper(
     }
 
     private suspend fun fill(limitBytes: Long) = withContext(ioDispatcher) {
-        val failed = mutableSetOf<String>()
-        var askedForMore = false
         while (true) {
-            if (!isScreenInteractive() && hasHealthyPlaybackBuffer() && upcoming().firstOrNull()?.let { reserve.has(it.idString) } == true) {
+            val firstUpcoming = upcoming().firstOrNull()
+            val nextReady = firstUpcoming == null || isDownloaded(firstUpcoming.idString) || reserve.has(firstUpcoming.idString)
+            if (!isScreenInteractive() && hasHealthyPlaybackBuffer() && nextReady) {
                 delay(IDLE_MS)
                 continue
             }
+            val now = nowMs()
+            pruneExpiredFailures(now)
             val estBytes = estimatedTrackBytes()
-            val track = nextTrack(failed)
+            val track = nextTrack()
             if (track == null) {
-                if (!askedForMore && reserve.usedBytes.value + estBytes <= limitBytes) {
-                    askedForMore = true
-                    if (runCatching { fetchMore() }.getOrDefault(false)) continue
+                val underHorizon = plannedAheadCount() < MAX_PREFETCH_AHEAD
+                val cooldownElapsed = lastFetchMoreAtMs == 0L || (now - lastFetchMoreAtMs) >= FETCH_MORE_COOLDOWN_MS
+                if (underHorizon && cooldownElapsed && reserve.usedBytes.value + estBytes <= limitBytes) {
+                    lastFetchMoreAtMs = now
+                    val added = try {
+                        fetchMore()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                        Log.w(TAG, "fetchMore failed", e)
+                        false
+                    }
+                    if (added) continue
                 }
                 delay(IDLE_MS)
-                askedForMore = false
                 continue
             }
             val minFree = if (reserve.onDrive) MIN_FREE_DRIVE_BYTES else MIN_FREE_BYTES
@@ -97,31 +117,52 @@ internal class ReserveKeeper(
                 continue
             }
             val stream = resolveTrack?.invoke(track) ?: resolve(track.idString)
-            val stored = stream != null && reserve.store(track, stream, streamNeedsTheLine)
+            val stored = stream != null && reserve.store(
+                track = track,
+                stream = stream,
+                yieldTo = streamNeedsTheLine,
+                canAcceptSize = { expected ->
+                    val (h, s) = keepWindow()
+                    reserve.canFit(limitBytes, expected, h, s, allowEvictSoft = false)
+                }
+            )
             if (stored) {
                 // Re-check quota keeping current + 2-3 tracks back + upcoming intact
                 val (postHard, postSoft) = keepWindow()
                 if (!reserve.makeRoomWithWindow(limitBytes, 0L, postHard, postSoft, allowEvictSoft = false)) {
                     reserve.remove(track.idString)
-                    failed += track.idString
+                    failedUntilMs[track.idString] = nowMs() + FAILED_TTL_MS
+                } else {
+                    onStored(track)
                 }
-                onStored(track)
                 delay(BETWEEN_TRACKS_MS)
             } else {
                 Log.w(TAG, "No copy of ${track.idString} this time")
-                failed += track.idString
+                failedUntilMs[track.idString] = nowMs() + FAILED_TTL_MS
                 delay(AFTER_FAILURE_MS)
             }
         }
     }
 
+    private fun pruneExpiredFailures(now: Long) {
+        failedUntilMs.entries.removeIf { it.value <= now }
+    }
+
     private fun estimatedTrackBytes(): Long =
         if (isCompatibleSound()) COMPATIBLE_ESTIMATE_BYTES else FLAC_ESTIMATE_BYTES
 
-    private fun nextTrack(failed: Set<String>): TrackDetailsDto? =
-        (upcoming().asSequence() + moreTracks().asSequence()).firstOrNull { track ->
+    private fun plannedCandidates(): Sequence<TrackDetailsDto> =
+        (upcoming().asSequence() + moreTracks().asSequence())
+            .filter { !it.isRadio && it.idString.isNotEmpty() && !isDownloaded(it.idString) }
+            .distinctBy { it.idString }
+            .take(MAX_PREFETCH_AHEAD)
+
+    private fun plannedAheadCount(): Int = plannedCandidates().count()
+
+    private fun nextTrack(): TrackDetailsDto? =
+        plannedCandidates().firstOrNull { track ->
             val id = track.idString
-            !track.isRadio && id.isNotEmpty() && id !in failed && !reserve.has(id) && !isDownloaded(id)
+            !failedUntilMs.containsKey(id) && !reserve.has(id)
         }
 
     private fun upcomingIds(): Set<String> = upcoming().take(UPCOMING_KEEP_COUNT).mapTo(mutableSetOf()) { it.idString }
@@ -148,5 +189,8 @@ internal class ReserveKeeper(
         const val UPCOMING_KEEP_COUNT = 2
         const val FLAC_ESTIMATE_BYTES = 30L * 1024L * 1024L
         const val COMPATIBLE_ESTIMATE_BYTES = 6L * 1024L * 1024L
+        const val MAX_PREFETCH_AHEAD = 8
+        const val FETCH_MORE_COOLDOWN_MS = 5 * 60_000L
+        const val FAILED_TTL_MS = 15 * 60_000L
     }
 }

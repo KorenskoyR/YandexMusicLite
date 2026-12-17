@@ -34,7 +34,9 @@ import kotlin.random.Random
 @Config(sdk = [35], application = Application::class)
 class DownloadOncePerTrackTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val music = Random(3).nextBytes(200_000)
+    private val music = Random(3).nextBytes(200_000).apply {
+        this[0] = 'I'.code.toByte(); this[1] = 'D'.code.toByte(); this[2] = '3'.code.toByte()
+    }
     private val requests = AtomicInteger()
     private val atOnce = AtomicInteger()
     private val mostAtOnce = AtomicInteger()

@@ -2,7 +2,9 @@ package com.korenskoy.yandexmusic.data.player
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
@@ -44,7 +46,8 @@ object PlaybackBuffering {
      */
     class PatientLoadErrors : DefaultLoadErrorHandlingPolicy(RETRIES) {
         override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-            if (refusedByServer(info.exception)) return C.TIME_UNSET
+            if (refusedByServer(info.exception) || isPositionOutOfRange(info.exception)) return C.TIME_UNSET
+            if (isServerError(info.exception) && info.errorCount > MAX_SERVER_ERROR_RETRIES) return C.TIME_UNSET
             // Broken files and the like stay fatal, as by default
             if (super.getRetryDelayMsFor(info) == C.TIME_UNSET) return C.TIME_UNSET
             return retryDelayMs(info.errorCount)
@@ -68,4 +71,16 @@ object PlaybackBuffering {
 
     /** Answers that ask to come back later. */
     private val TRY_LATER = setOf(408, 429)
+    private const val MAX_SERVER_ERROR_RETRIES = 3
+
+    private fun isPositionOutOfRange(error: Throwable?): Boolean =
+        generateSequence(error) { it.cause }.any { cause ->
+            (cause is DataSourceException && cause.reason == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE) ||
+                (cause is HttpDataSource.HttpDataSourceException && cause.reason == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+
+    private fun isServerError(error: Throwable?): Boolean {
+        val response = generateSequence(error) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+        return response != null && response.responseCode in 500..599
+    }
 }

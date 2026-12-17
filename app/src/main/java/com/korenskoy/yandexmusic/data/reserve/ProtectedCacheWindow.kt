@@ -1,7 +1,6 @@
 package com.korenskoy.yandexmusic.data.reserve
 
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,7 +21,11 @@ class ProtectedCacheWindow @Inject constructor() {
     @Volatile
     var limitBytes: Long = 0L
 
-    private val metaById = ConcurrentHashMap<String, TrackDetailsDto>()
+    private val metaLock = Any()
+    private val metaById = object : LinkedHashMap<String, TrackDetailsDto>(MAX_META_CACHE + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TrackDetailsDto>?): Boolean =
+            size > MAX_META_CACHE
+    }
 
     fun updateWindow(
         playlist: List<TrackDetailsDto>,
@@ -48,8 +51,9 @@ class ProtectedCacheWindow @Inject constructor() {
 
     private fun recordMeta(track: TrackDetailsDto) {
         if (track.isLocal || track.isRadio) return
-        if (metaById.size >= MAX_META_CACHE && !metaById.containsKey(track.idString)) return
-        metaById[track.idString] = track
+        synchronized(metaLock) {
+            metaById[track.idString] = track
+        }
     }
 
     private fun collectAdjacentIds(
@@ -69,12 +73,12 @@ class ProtectedCacheWindow @Inject constructor() {
         }
     }
 
-    fun trackMeta(trackId: String): TrackDetailsDto? = metaById[trackId]
+    fun trackMeta(trackId: String): TrackDetailsDto? = synchronized(metaLock) { metaById[trackId] }
 
     fun clear() {
         hardKeepIds = emptySet()
         softKeepIds = emptySet()
-        metaById.clear()
+        synchronized(metaLock) { metaById.clear() }
     }
 
     companion object {

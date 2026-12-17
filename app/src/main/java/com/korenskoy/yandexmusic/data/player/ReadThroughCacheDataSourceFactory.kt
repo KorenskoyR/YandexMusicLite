@@ -14,6 +14,8 @@ import com.korenskoy.yandexmusic.data.network.TrackPreloadManager.StreamQuality
 import com.korenskoy.yandexmusic.data.reserve.AudioHeaderValidator
 import com.korenskoy.yandexmusic.data.reserve.ProtectedCacheWindow
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +27,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Progressive Read-Through tee DataSource wrapped around [LinkRenewal] + [EncrawDataSourceFactory].
@@ -41,25 +44,32 @@ class ReadThroughCacheDataSourceFactory(
     private val protectedWindow: ProtectedCacheWindow
 ) : DataSource.Factory {
 
-    private val commitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val commitScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            Log.e("ReadThroughCache", "Uncaught read-through cache error", throwable)
+        }
+    )
+
+    private class CaptureSession(
+        val trackId: String,
+        val partFile: File,
+        val channel: Channel<ByteArray>,
+        val quality: StreamQuality,
+        val ioFailed: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var writerJob: Job? = null
+    )
 
     override fun createDataSource(): DataSource = TeeDataSource(upstreamFactory.createDataSource())
 
     private inner class TeeDataSource(
         private val upstream: DataSource
     ) : DataSource {
-        private var capturingTrackId: String? = null
-        private var partFile: File? = null
-        private var writeChannel: Channel<ByteArray>? = null
-        private var writerJob: Job? = null
+        private var session: CaptureSession? = null
         private var expectedLength: Long = C.LENGTH_UNSET.toLong()
         private var bytesWritten: Long = 0L
         private val headerBuf = ByteArray(16)
         private var headerSize = 0
-        private var streamQuality: StreamQuality? = null
         private var eofReached = false
-        @Volatile
-        private var ioFailed = false
 
         override fun addTransferListener(transferListener: TransferListener) {
             upstream.addTransferListener(transferListener)
@@ -75,7 +85,7 @@ class ReadThroughCacheDataSourceFactory(
             val read = try {
                 upstream.read(buffer, offset, length)
             } catch (e: IOException) {
-                ioFailed = true
+                session?.ioFailed?.set(true)
                 abortCapture()
                 throw e
             }
@@ -83,15 +93,15 @@ class ReadThroughCacheDataSourceFactory(
                 eofReached = true
                 return C.RESULT_END_OF_INPUT
             }
-            val channel = writeChannel
-            if (read > 0 && channel != null) {
+            val active = session
+            if (read > 0 && active != null) {
                 if (headerSize < headerBuf.size) {
                     val take = minOf(read, headerBuf.size - headerSize)
                     System.arraycopy(buffer, offset, headerBuf, headerSize, take)
                     headerSize += take
                 }
                 val chunk = buffer.copyOfRange(offset, offset + read)
-                if (channel.trySend(chunk).isSuccess) {
+                if (active.channel.trySend(chunk).isSuccess) {
                     bytesWritten += read
                 } else {
                     // Storage cannot keep up with playback bitrate: drop cache capture instead of stalling audio
@@ -115,7 +125,6 @@ class ReadThroughCacheDataSourceFactory(
 
         private fun maybeStartCapture(dataSpec: DataSpec, openLength: Long) {
             eofReached = false
-            ioFailed = false
             bytesWritten = 0L
             headerSize = 0
             expectedLength = C.LENGTH_UNSET.toLong()
@@ -131,7 +140,10 @@ class ReadThroughCacheDataSourceFactory(
             if (limitBytes <= 0L) return
             if (downloadManager.isKnownDownloaded(trackId)) return
 
-            val currentQ = preloadManager.qualityOf(trackId) ?: return
+            val resolvedUri = upstream.uri?.toString()
+            val currentQ = (resolvedUri?.let { preloadManager.qualityForUrl(it, trackId) })
+                ?: preloadManager.qualityForUrl(dataSpec.uri.toString(), trackId)
+                ?: return
             val existingQ = reserve.qualityOf(trackId)
             val compatibleMatches = existingQ != null &&
                 RoadPlan.copyIsEnough(currentQ, existingQ) &&
@@ -150,73 +162,55 @@ class ReadThroughCacheDataSourceFactory(
 
             if (!reserve.tryAcquireWrite(trackId)) return
 
-            val dir = runCatching { reserve.tempDirFor() }.getOrNull()
-            if (dir == null) {
-                reserve.releaseWrite(trackId)
-                return
-            }
             val safeQuality = currentQ.codec.replace(Regex("[^a-zA-Z0-9_-]"), "") + "_" + currentQ.bitrateKbps
-            val part = File(dir, "${trackId}_${safeQuality}.part")
-            val fos = runCatching { BufferedOutputStream(FileOutputStream(part), 32 * 1024) }.getOrNull()
-            if (fos == null) {
-                part.delete()
-                reserve.releaseWrite(trackId)
-                return
-            }
-
+            val part = File(reserve.tempDirPath(), "${trackId}_${safeQuality}.${System.nanoTime()}.part")
             val channel = Channel<ByteArray>(capacity = WRITE_QUEUE_CAPACITY)
-            capturingTrackId = trackId
-            partFile = part
-            writeChannel = channel
-            streamQuality = currentQ
-            writerJob = commitScope.launch {
+            val newSession = CaptureSession(trackId, part, channel, currentQ)
+            session = newSession
+            newSession.writerJob = commitScope.launch {
                 try {
-                    fos.use { out ->
+                    part.parentFile?.mkdirs()
+                    BufferedOutputStream(FileOutputStream(part), WRITE_BUFFER_BYTES).use { out ->
                         for (chunk in channel) {
                             out.write(chunk)
                         }
                         out.flush()
                     }
+                } catch (e: CancellationException) {
+                    newSession.ioFailed.set(true)
+                    throw e
                 } catch (e: IOException) {
-                    ioFailed = true
+                    newSession.ioFailed.set(true)
                     Log.w("ReadThroughCache", "Async cache write failed for $trackId", e)
+                } catch (e: SecurityException) {
+                    newSession.ioFailed.set(true)
+                    Log.w("ReadThroughCache", "Async cache write denied for $trackId", e)
                 }
             }
         }
 
         private fun abortCapture() {
-            val channel = writeChannel
-            writeChannel = null
-            channel?.close()
-            val job = writerJob
-            writerJob = null
-            val part = partFile
-            partFile = null
-            val trackId = capturingTrackId
-            capturingTrackId = null
-            streamQuality = null
+            val active = session ?: return
+            session = null
+            active.ioFailed.set(true)
+            active.channel.close()
             commitScope.launch {
-                job?.cancel()
-                job?.join()
-                part?.delete()
-                if (trackId != null) reserve.releaseWrite(trackId)
+                active.writerJob?.cancel()
+                active.writerJob?.join()
+                active.partFile.delete()
+                reserve.releaseWrite(active.trackId)
             }
         }
 
         private fun finalizeCapture() {
-            val trackId = capturingTrackId ?: return
-            val part = partFile
-            val channel = writeChannel
-            val job = writerJob
-            val quality = streamQuality
-            capturingTrackId = null
-            partFile = null
-            writeChannel = null
-            writerJob = null
-            streamQuality = null
+            val active = session ?: return
+            session = null
+            active.channel.close()
 
-            channel?.close()
-
+            val trackId = active.trackId
+            val part = active.partFile
+            val job = active.writerJob
+            val quality = active.quality
             val eof = eofReached
             val totalWritten = bytesWritten
             val expected = expectedLength
@@ -231,15 +225,13 @@ class ReadThroughCacheDataSourceFactory(
                 try {
                     job?.join()
                     val complete = eof &&
-                        !ioFailed &&
-                        part != null &&
-                        quality != null &&
+                        !active.ioFailed.get() &&
                         totalWritten >= AudioHeaderValidator.MIN_REAL_AUDIO_BYTES &&
                         (expected <= 0L || totalWritten == expected) &&
                         AudioHeaderValidator.isValidAudio(headerBytes, headerLen, quality.codec)
 
                     if (!complete || limitBytes <= 0L || totalWritten > limitBytes) {
-                        part?.delete()
+                        part.delete()
                         return@launch
                     }
                     val fits = reserve.makeRoomWithWindow(
@@ -254,12 +246,18 @@ class ReadThroughCacheDataSourceFactory(
                         return@launch
                     }
                     reserve.adopt(track, part, quality, encrypted = false)
+                } catch (e: CancellationException) {
+                    part.delete()
+                    throw e
                 } catch (e: IOException) {
                     Log.w("ReadThroughCache", "Failed committing read-through track $trackId", e)
-                    part?.delete()
+                    part.delete()
                 } catch (e: SecurityException) {
                     Log.w("ReadThroughCache", "Failed committing read-through track $trackId", e)
-                    part?.delete()
+                    part.delete()
+                } catch (e: IllegalStateException) {
+                    Log.w("ReadThroughCache", "Failed committing read-through track $trackId", e)
+                    part.delete()
                 } finally {
                     reserve.releaseWrite(trackId)
                 }
@@ -268,6 +266,7 @@ class ReadThroughCacheDataSourceFactory(
     }
 
     private companion object {
-        const val WRITE_QUEUE_CAPACITY = 64
+        const val WRITE_QUEUE_CAPACITY = 256
+        const val WRITE_BUFFER_BYTES = 64 * 1024
     }
 }

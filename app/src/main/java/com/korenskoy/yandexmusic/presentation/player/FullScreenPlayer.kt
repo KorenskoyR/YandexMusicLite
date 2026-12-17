@@ -220,10 +220,10 @@ fun FullScreenPlayer(
         )
         SleepTimerCaption(state = sleepTimer)
     }
-    // The words of the track take the cover's place while asked for; a new track shows its cover again
-    val lyrics = rememberLyrics(track)
     // Open words stay open on the next track and show its words; a track without any closes them
     var lyricsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialLyricsOpen) }
+    // The words of the track take the cover's place while asked for; auto-retry only while open
+    val lyrics = rememberLyrics(track, autoRetry = lyricsOpen)
     LaunchedEffect(lyrics == null, lyrics?.answer) { if (lyricsClose(lyrics)) lyricsOpen = false }
     val cover = @Composable { modifier: Modifier ->
         PlayerCover(track, direction, isPlaying, coverModifier, onPrevClick, onNextClick, modifier) {

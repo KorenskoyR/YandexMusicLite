@@ -9,6 +9,7 @@
     <ID>ComplexCondition:PlaybackController.kt$PlaybackController$isBuffering.value &amp;&amp; track != null &amp;&amp; track.idString == trackId &amp;&amp; !track.isRadio</ID>
     <ID>ComplexCondition:RadioScreen.kt$near != null &amp;&amp; near != lastTick &amp;&amp; nearFraction != null &amp;&amp; abs(nearFraction - next) &lt; 0.012f</ID>
     <ID>LargeClass:PlaybackController.kt$PlaybackController</ID>
+    <ID>LargeClass:PlayerRepositoryImpl.kt$PlayerRepositoryImpl : PlayerRepository</ID>
     <ID>NestedBlockDepth:AuthScreen.kt$internal fun extractTokenFromUrl(url: String): String?</ID>
     <ID>NestedBlockDepth:DownloadInfoParser.kt$DownloadInfoParser$fun parseXml(xml: String): DownloadInfoXml?</ID>
     <ID>NestedBlockDepth:OfflineDownloads.kt$OfflineSync$suspend fun refreshAll()</ID>

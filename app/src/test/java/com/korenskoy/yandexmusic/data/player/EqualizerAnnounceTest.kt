@@ -66,7 +66,9 @@ class EqualizerAnnounceTest {
         assertEquals(1, opened)
         clock += 2_000
         equalizer.announce()
-        assertEquals(2, opened)
+        assertEquals("Non-forced announce on an already-open session stays suppressed to avoid #59 stutter", 1, opened)
+        equalizer.announce(force = true)
+        assertEquals("Forced announce (e.g. after real pause or focus loss) re-announces the session", 2, opened)
     }
 
     @Test

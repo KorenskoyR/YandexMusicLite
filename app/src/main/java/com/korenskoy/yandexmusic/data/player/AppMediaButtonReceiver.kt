@@ -64,6 +64,7 @@ class AppMediaButtonReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_MEDIA_BUTTON) return
         val keyEvent = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return
+        if (keyEvent.action != KeyEvent.ACTION_DOWN) return
         val action = MediaButtonRules.routeAction(keyEvent.keyCode)
         if (action == MediaButtonAction.IGNORE) return
 
@@ -73,13 +74,29 @@ class AppMediaButtonReceiver : BroadcastReceiver() {
         }
 
         if (AppPresence.playerServiceRunning) {
-            runCatching { context.startService(serviceIntent) }
-                .onFailure { Log.w(TAG, "Could not forward media button to running MusicService", it) }
+            val isInProcEligible = action == MediaButtonAction.PAUSE ||
+                action == MediaButtonAction.STOP ||
+                action == MediaButtonAction.NEXT ||
+                action == MediaButtonAction.PREVIOUS
+            if (isInProcEligible && AppPresence.mediaButtonHandler?.invoke(keyEvent.keyCode) == true) {
+                return
+            }
+            if (AppPresence.isInForeground) {
+                runCatching { context.startService(serviceIntent) }
+                    .onFailure { Log.w(TAG, "Could not forward media button to foreground MusicService", it) }
+            } else {
+                serviceIntent.putExtra(MusicService.EXTRA_STARTED_FOREGROUND, true)
+                runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+                    .onFailure {
+                        Log.w(TAG, "Foreground service start blocked while forwarding media button", it)
+                        com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("AppMediaButtonReceiver", it)
+                    }
+            }
             return
         }
 
         // Process is not alive: only wake the service on DOWN press of Play / Play-Pause.
-        if (keyEvent.action == KeyEvent.ACTION_DOWN && MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) {
+        if (MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) {
             serviceIntent.putExtra(MusicService.EXTRA_STARTED_FOREGROUND, true)
             runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
                 .onFailure {

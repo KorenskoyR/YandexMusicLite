@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import java.io.FilterOutputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,9 +66,10 @@ class UsbStorage(
     val folder: StateFlow<Uri?> = folderUri.map { it?.let(Uri::parse) }.stateIn(scope, SharingStarted.Eagerly, null)
 
     @Volatile
-    private var cachedFiles: MutableMap<String, Entry>? = null
+    private var cachedFiles: ConcurrentHashMap<String, Entry>? = null
     @Volatile
     private var cachedTree: Uri? = null
+    private val knownSizesByUri = ConcurrentHashMap<Uri, Long>()
 
     fun invalidateCache() {
         cachedFiles = null
@@ -143,14 +146,27 @@ class UsbStorage(
                         if (!name.endsWith(".$run$PART")) delete(uri)
                         continue
                     }
-                    found[name] = Entry(uri, if (sizeColumn < 0 || c.isNull(sizeColumn)) 0L else c.getLong(sizeColumn))
+                    val reported = if (sizeColumn < 0 || c.isNull(sizeColumn)) 0L else c.getLong(sizeColumn)
+                    val resolvedSize = if (reported > 0L) {
+                        knownSizesByUri[uri] = reported
+                        reported
+                    } else {
+                        knownSizesByUri[uri] ?: probeStatSize(uri)
+                    }
+                    found[name] = Entry(uri, resolvedSize)
                 }
             }
         }.onFailure { Log.w(TAG, "Flash drive not listed", it) }
         cachedTree = tree
-        cachedFiles = found.toMutableMap()
+        cachedFiles = ConcurrentHashMap(found)
         return found
     }
+
+    private fun probeStatSize(uri: Uri): Long = runCatching {
+        resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            pfd.statSize.takeIf { it > 0L }?.also { knownSizesByUri[uri] = it } ?: 0L
+        } ?: 0L
+    }.getOrDefault(0L)
 
     /**
      * Writes a new file [name] through [write]: first as "<name>.<run>.part", renamed once complete, so a drive
@@ -161,7 +177,7 @@ class UsbStorage(
         val tree = folder.value ?: return false
         val parent = folderDocument() ?: return false
         val snapshot = if (cachedTree == tree) cachedFiles else null
-        val known = snapshot ?: files().also { cachedTree = tree; cachedFiles = it.toMutableMap() }
+        val known = snapshot ?: files().also { cachedTree = tree; cachedFiles = ConcurrentHashMap(it) }
         known[name]?.let {
             delete(it.uri)
             cachedFiles?.remove(name)
@@ -171,15 +187,13 @@ class UsbStorage(
         return try {
             part = DocumentsContract.createDocument(resolver, parent, MIME, "$name.$run$PART")
             if (part != null) {
-                requireNotNull(resolver.openOutputStream(part, "w")).use(write)
-                val target = renamePartOrCopy(parent, part, name)
+                val createdPart = part
                 part = null
-                if (target != null) cachedFiles?.set(name, Entry(target, 0L))
-                return target != null
+                return commitPart(parent, createdPart, name, write)
             }
             direct = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return false
-            requireNotNull(resolver.openOutputStream(direct, "w")).use(write)
-            cachedFiles?.set(name, Entry(direct, 0L))
+            val writtenBytes = writeAndCount(direct, write)
+            recordWritten(name, direct, writtenBytes)
             true
         } catch (e: CancellationException) {
             part?.let(::delete)
@@ -193,6 +207,23 @@ class UsbStorage(
             invalidateCache()
             false
         }
+    }
+
+    private fun commitPart(parent: Uri, part: Uri, name: String, write: (OutputStream) -> Unit): Boolean {
+        var written = false
+        val writtenBytes = try {
+            writeAndCount(part, write).also { written = true }
+        } finally {
+            if (!written) delete(part)
+        }
+        val target = renamePartOrCopy(parent, part, name) ?: return false
+        recordWritten(name, target, writtenBytes)
+        return true
+    }
+
+    private fun recordWritten(name: String, uri: Uri, writtenBytes: Long) {
+        if (writtenBytes > 0L) knownSizesByUri[uri] = writtenBytes
+        cachedFiles?.set(name, Entry(uri, writtenBytes))
     }
 
     /** Renames [part] to [name] or copies it into a new document when OEM DocumentProvider forbids renameDocument. */
@@ -272,6 +303,28 @@ class UsbStorage(
     private fun queryDocuments(uri: Uri, projection: Array<String>): Cursor? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) resolver.query(uri, projection, null as android.os.Bundle?, null)
         else resolver.query(uri, projection, null, null, null)
+
+    private fun writeAndCount(uri: Uri, write: (OutputStream) -> Unit): Long {
+        val raw = requireNotNull(resolver.openOutputStream(uri, "w"))
+        val counting = CountingOutputStream(raw)
+        counting.use(write)
+        return counting.count
+    }
+
+    private class CountingOutputStream(out: OutputStream) : FilterOutputStream(out) {
+        var count: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            out.write(b)
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+            count += len
+        }
+    }
 
     companion object {
         private const val TAG = "UsbStorage"

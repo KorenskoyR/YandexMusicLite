@@ -19,10 +19,9 @@ internal class LinkSteadiness(private val now: () -> Long) {
      * headphones asked for) says nothing of the link — two of them made it "uneven" with a good Wi-Fi (1.14.10
      * report). It is weighed when it ends ([onStallOver]) or once it lasts long ([onStallLasted]).
      */
-    fun onStall() {
-        val at = now()
-        stallSince = at
-        lastStallAt = at
+    fun onStall(startedAtMs: Long = now()) {
+        stallSince = startedAtMs
+        lastStallAt = now()
     }
 
     /** The last stop that ended made the link uneven: two stops of [COUNTED_STALL_MS] or more within [WINDOW_MS]. */
@@ -66,6 +65,7 @@ internal class LinkSteadiness(private val now: () -> Long) {
         stallSince = null
         lastStallAt = null
         uneven = false
+        unevenByLastStop = false
     }
 
     private fun becomeUnevenIf(condition: Boolean): Boolean {
