@@ -151,6 +151,7 @@ class LocalMusicInstrumentedTest {
 
     @Before
     fun setUp() {
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, LocalMusicRepository.PERMISSION)
         clearOldFiles()
         val win = Charset.forName("windows-1251")
@@ -174,9 +175,10 @@ class LocalMusicInstrumentedTest {
 
     @After
     fun tearDown() {
-        instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+        if (::vm.isInitialized) instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
         created.forEach { runCatching { resolver.delete(it, null, null) } }
-        scenario.close()
+        if (::scenario.isInitialized) scenario.close()
+        TestAuthSeed.clearAccounts(context)
     }
 
     @Test

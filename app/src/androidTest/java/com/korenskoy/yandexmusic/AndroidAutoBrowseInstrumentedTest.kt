@@ -31,6 +31,7 @@ class AndroidAutoBrowseInstrumentedTest {
 
     @Before
     fun connect() {
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         val token = SessionToken(context, ComponentName(context, MusicService::class.java))
         browser = MediaBrowser.Builder(context, token).buildAsync().get(10, TimeUnit.SECONDS)
     }
@@ -38,9 +39,12 @@ class AndroidAutoBrowseInstrumentedTest {
     @After
     fun disconnect() {
         instrumentation.runOnMainSync {
-            browser.pause()
-            browser.release()
+            if (::browser.isInitialized) {
+                browser.pause()
+                browser.release()
+            }
         }
+        TestAuthSeed.clearAccounts(context)
     }
 
     /** Browser calls must start on the main thread; the result is awaited on the test thread. */
