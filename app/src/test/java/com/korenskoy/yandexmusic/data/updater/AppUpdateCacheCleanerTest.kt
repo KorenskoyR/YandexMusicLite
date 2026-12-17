@@ -40,9 +40,10 @@ class AppUpdateCacheCleanerTest {
             val playbackState = File(filesDir, "playback_state.json").apply { writeText("{}") }
 
             val dirs = listOf(cacheDir, codeCacheDir, extCacheDir)
+            val syncDelete: (List<File>) -> Unit = { files -> files.forEach { it.deleteRecursively() } }
 
             // First run on new version (70) clears caches
-            assertTrue(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 70))
+            assertTrue(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 70, syncDelete))
             assertTrue(cacheDir.exists())
             assertTrue(codeCacheDir.exists())
             assertTrue(extCacheDir.exists())
@@ -60,11 +61,11 @@ class AppUpdateCacheCleanerTest {
 
             // Repeated launch on same version (70) keeps newly written cache
             val freshCover = File(cacheDir, "covers/new.jpg").apply { parentFile?.mkdirs(); writeText("fresh") }
-            assertFalse(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 70))
+            assertFalse(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 70, syncDelete))
             assertTrue(freshCover.exists())
 
             // Upgrade to version 71 clears cache again
-            assertTrue(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 71))
+            assertTrue(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 71, syncDelete))
             assertFalse(freshCover.exists())
             assertTrue(downloadedTrack.exists())
             assertTrue(playbackState.exists())

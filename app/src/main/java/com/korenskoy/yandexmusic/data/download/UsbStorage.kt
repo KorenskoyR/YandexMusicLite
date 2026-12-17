@@ -178,10 +178,7 @@ class UsbStorage(
         val parent = folderDocument() ?: return false
         val snapshot = if (cachedTree == tree) cachedFiles else null
         val known = snapshot ?: files().also { cachedTree = tree; cachedFiles = ConcurrentHashMap(it) }
-        known[name]?.let {
-            delete(it.uri)
-            cachedFiles?.remove(name)
-        }
+        val existing = known[name]
         var part: Uri? = null
         var direct: Uri? = null
         return try {
@@ -189,7 +186,12 @@ class UsbStorage(
             if (part != null) {
                 val createdPart = part
                 part = null
-                return commitPart(parent, createdPart, name, write)
+                return commitPart(parent, createdPart, name, existing, write)
+            }
+            // No .part support: must delete the old document only right before direct create.
+            existing?.let {
+                delete(it.uri)
+                cachedFiles?.remove(name)
             }
             direct = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return false
             val writtenBytes = writeAndCount(direct, write)
@@ -209,12 +211,23 @@ class UsbStorage(
         }
     }
 
-    private fun commitPart(parent: Uri, part: Uri, name: String, write: (OutputStream) -> Unit): Boolean {
+    private fun commitPart(
+        parent: Uri,
+        part: Uri,
+        name: String,
+        existing: Entry?,
+        write: (OutputStream) -> Unit
+    ): Boolean {
         var written = false
         val writtenBytes = try {
             writeAndCount(part, write).also { written = true }
         } finally {
             if (!written) delete(part)
+        }
+        // Only remove the old copy after the new .part finished writing cleanly.
+        existing?.let {
+            delete(it.uri)
+            cachedFiles?.remove(name)
         }
         val target = renamePartOrCopy(parent, part, name) ?: return false
         recordWritten(name, target, writtenBytes)
@@ -229,13 +242,15 @@ class UsbStorage(
     /** Renames [part] to [name] or copies it into a new document when OEM DocumentProvider forbids renameDocument. */
     private fun renamePartOrCopy(parent: Uri, part: Uri, name: String): Uri? {
         val renamed = runCatching { DocumentsContract.renameDocument(resolver, part, name) }.getOrNull()
-            ?.takeIf { uri ->
-                val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
-                !docId.isNullOrBlank() && docId != "null" && queryDisplayName(uri) == name
-            }
-        if (renamed != null) return renamed
+        if (renamed != null) {
+            val docId = runCatching { DocumentsContract.getDocumentId(renamed) }.getOrNull()
+            val actualName = queryDisplayName(renamed)
+            if (!docId.isNullOrBlank() && docId != "null" && actualName == name) return renamed
+            // Provider silently renamed to "<name> (1)" because of a lingering conflict; remove and fall through.
+            if (renamed != part) delete(renamed)
+        }
 
-        val direct = DocumentsContract.createDocument(resolver, parent, MIME, name)
+        val direct = createExactDocument(parent, name)
         if (direct == null) {
             delete(part)
             return null
@@ -249,6 +264,20 @@ class UsbStorage(
         delete(part)
         if (copied) return direct
         delete(direct)
+        return null
+    }
+
+    private fun createExactDocument(parent: Uri, name: String): Uri? {
+        val created = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return null
+        val actual = queryDisplayName(created)
+        if (actual == null || actual == name) return created
+        // Clean up the auto-suffixed duplicate (" (1)"), remove any stale conflict, and retry once.
+        delete(created)
+        files()[name]?.let { delete(it.uri) }
+        val retried = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return null
+        val retriedName = queryDisplayName(retried)
+        if (retriedName == null || retriedName == name) return retried
+        delete(retried)
         return null
     }
 

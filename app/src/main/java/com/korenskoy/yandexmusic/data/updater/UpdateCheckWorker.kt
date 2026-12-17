@@ -45,7 +45,12 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         if (!deps.settings().autoCheckUpdates.first()) return Result.success()
         val result = deps.updateManager().checkForUpdates()
         UpdateSchedule.remember(applicationContext, ok = result !is UpdateCheckResult.Error)
+        if (result is UpdateCheckResult.Error) {
+            return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.success()
+        }
         val available = result as? UpdateCheckResult.UpdateAvailable ?: return Result.success()
+        // Share with any running UI immediately, even if the app is currently in the foreground.
+        deps.updateManager().publishFoundUpdate(available)
         // On the screen the app offers it itself; a skipped version and one told of already are not told again
         if (AppPresence.visibleActivities > 0) return Result.success()
         if (available.versionName == deps.settings().skippedUpdateVersion.first()) return Result.success()
@@ -63,7 +68,9 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
                 .setName(applicationContext.getString(R.string.update_channel))
                 .build()
         )
-        val open = Intent(applicationContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val open = Intent(applicationContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_OPEN_UPDATE, true)
         val tap = PendingIntent.getActivity(applicationContext, NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -88,6 +95,7 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         private const val NOTIFICATION_ID = 7303
         private const val NOTIFIED_VERSION = "notified_version"
         private const val EVERY_HOURS = 12L
+        private const val MAX_RETRIES = 3
 
         /** Twice a day with a network; kept as it is when already planned. */
         fun plan(context: Context) {

@@ -17,7 +17,8 @@ import javax.inject.Singleton
 class WaveTuningStore @Inject constructor(
     @ApplicationContext context: Context
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     @Suppress("UseKtx")
     fun load(accountKey: String): WaveTuning? {
@@ -36,7 +37,9 @@ class WaveTuningStore @Inject constructor(
         if (fromKey == toKey || fromKey.isBlank() || toKey.isBlank()) return@withContext
         val oldVal = prefs.getString(keyFor(fromKey), null) ?: return@withContext
         if (prefs.getString(keyFor(toKey), null) == null) {
-            prefs.edit().putString(keyFor(toKey), oldVal).commit()
+            prefs.edit().putString(keyFor(toKey), oldVal).remove(keyFor(fromKey)).commit()
+        } else {
+            prefs.edit().remove(keyFor(fromKey)).commit()
         }
     }
 

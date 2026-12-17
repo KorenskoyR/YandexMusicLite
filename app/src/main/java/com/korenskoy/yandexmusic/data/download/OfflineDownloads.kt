@@ -16,9 +16,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -38,7 +40,9 @@ class OfflineDownloads @Inject constructor(
     private val downloads: TrackDownloadManager,
     private val library: LibraryRepository,
     private val settings: SettingsRepository,
-    private val autoDownloadBaseline: AutoDownloadBaseline
+    private val autoDownloadBaseline: AutoDownloadBaseline,
+    private val authRepository: AuthRepository,
+    private val cacheManager: PlaylistCacheManager
 ) {
     private val workManager get() = WorkManager.getInstance(context)
 
@@ -128,7 +132,9 @@ class OfflineDownloads @Inject constructor(
             if (rest.isEmpty()) collections.remove(OfflineCollection.SINGLES_KEY)
             else {
                 collections.save(singles.copy(tracks = rest))
-                resume(OfflineCollection.SINGLES_KEY)
+                if (OfflineRules.missing(singles.copy(tracks = rest), downloads.downloadedTrackIds.value).isNotEmpty()) {
+                    enqueue(OfflineCollection.SINGLES_KEY, replace = true)
+                }
             }
         }
         val outcome = OfflineRules.removeOutcome(
@@ -164,14 +170,24 @@ class OfflineDownloads @Inject constructor(
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
     private suspend fun deleteUnkept(candidates: Collection<String>) {
+        val active = authRepository.getActiveAccount()
+        val activeFolder = active?.folderName
         val liked = library.likedTracks.value.mapTo(mutableSetOf()) { it.idString }
-        val stillKept = OfflineRules.kept(collections.all.value, liked)
+        val otherAccountLikes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            authRepository.getAllAccounts()
+                .filter { it.uid != active?.uid }
+                .flatMapTo(mutableSetOf()) { other -> cacheManager.loadLikedTracks(other.folderName).map { it.idString } }
+        }
+        val otherAccountKept = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            collections.allKeptTrackIdsExcept(activeFolder)
+        }
+        val stillKept = OfflineRules.kept(collections.all.value, liked) + otherAccountLikes + otherAccountKept
         OfflineRules.toDelete(candidates, stillKept).forEach { id ->
             runCatching { downloads.removeTrack(id) }.onFailure { Log.w(TAG, "Not removed: $id", it) }
         }
     }
 
-    private fun enqueue(key: String) {
+    private fun enqueue(key: String, replace: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<CollectionDownloadWorker>()
             .setConstraints(
                 Constraints.Builder()
@@ -180,8 +196,8 @@ class OfflineDownloads @Inject constructor(
             )
             .setInputData(workDataOf(CollectionDownloadWorker.KEY_COLLECTION to key))
             .build()
-        // A running download takes the new tracks too: it reads the list again until nothing is missing
-        workManager.enqueueUniqueWork(workName(key), ExistingWorkPolicy.KEEP, request)
+        val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        workManager.enqueueUniqueWork(workName(key), policy, request)
     }
 
     companion object {

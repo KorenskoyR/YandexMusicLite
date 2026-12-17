@@ -3,9 +3,9 @@ package com.korenskoy.yandexmusic.presentation.auth
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.korenskoy.yandexmusic.data.account.AccountSessionManager
 import com.korenskoy.yandexmusic.data.auth.DeviceSignIn
 import com.korenskoy.yandexmusic.data.network.NetworkMonitor
-import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -13,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -30,7 +32,7 @@ sealed interface PhoneSignInState {
 
 @HiltViewModel
 class AuthViewModel @Inject constructor(
-    private val authRepository: AuthRepository,
+    private val session: AccountSessionManager,
     private val networkMonitor: NetworkMonitor,
     private val deviceSignIn: DeviceSignIn
 ) : ViewModel() {
@@ -48,33 +50,53 @@ class AuthViewModel @Inject constructor(
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
     private var phoneJob: Job? = null
+    private var phoneActive = false
 
     init {
         viewModelScope.launch {
             networkMonitor.isConnectedFlow.collect { isConnected ->
                 _isNetworkAvailable.value = isConnected
                 // The code could not be fetched without the network: fetch it as soon as the network is back
-                if (isConnected && phoneJob != null && _phone.value == PhoneSignInState.NoConnection) newPhoneCode()
+                if (isConnected && phoneActive && _phone.value == PhoneSignInState.NoConnection) newPhoneCode()
             }
         }
     }
 
     fun saveToken(token: String) {
-        authRepository.saveToken(token)
+        if (token.isBlank()) return
+        stopPhoneSignIn()
+        session.launch {
+            onSignedInWithToken(token)
+            _signedIn.value = true
+        }
     }
 
-    /** Starts the sign-in by code once; the screen calls it whenever it is shown. */
+    /** Starts the sign-in by code once; re-starts cleanly if a previous job was stopped or finished. */
     fun startPhoneSignIn() {
-        if (phoneJob == null) newPhoneCode()
+        phoneActive = true
+        if (phoneJob?.isActive != true) newPhoneCode()
+    }
+
+    /** Stops background device-code polling when returning to WebView or closing the auth screen. */
+    fun stopPhoneSignIn() {
+        phoneActive = false
+        phoneJob?.cancel()
+        phoneJob = null
     }
 
     fun newPhoneCode() {
+        phoneActive = true
         phoneJob?.cancel()
         phoneJob = viewModelScope.launch { runPhoneSignIn() }
     }
 
     private suspend fun runPhoneSignIn() {
         _phone.value = PhoneSignInState.GettingCode
+        if (!networkMonitor.isCurrentlyConnected()) {
+            _phone.value = PhoneSignInState.NoConnection
+            networkMonitor.isConnectedFlow.filter { it }.first()
+            _phone.value = PhoneSignInState.GettingCode
+        }
         val code = try {
             deviceSignIn.requestCode()
         } catch (e: CancellationException) {
@@ -85,15 +107,22 @@ class AuthViewModel @Inject constructor(
         }
         val expiresAt = SystemClock.elapsedRealtime() + code.expiresInSeconds * 1000L
         var interval = code.intervalSeconds
+        var transientErrors = 0
         _phone.value = PhoneSignInState.Waiting(code, expiresAt)
         while (SystemClock.elapsedRealtime() < expiresAt) {
-            delay(interval * 1000L)
+            val backoff = if (transientErrors > 0) (interval * (1 shl minOf(transientErrors, 3))).coerceAtMost(60) else interval
+            delay(backoff * 1000L)
+            if (!networkMonitor.isCurrentlyConnected()) {
+                _phone.value = PhoneSignInState.Waiting(code, expiresAt, offline = true)
+                networkMonitor.isConnectedFlow.filter { it }.first()
+                continue
+            }
             val answer = try {
-                deviceSignIn.poll(code, interval)
+                deviceSignIn.poll(code, interval).also { transientErrors = 0 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // A lost connection on the way is not the end: the code is still good, keep asking
+                transientErrors++
                 _phone.value = PhoneSignInState.Waiting(code, expiresAt, offline = true)
                 continue
             }
@@ -104,7 +133,6 @@ class AuthViewModel @Inject constructor(
                 }
                 is DeviceSignIn.Poll.Token -> {
                     saveToken(answer.token)
-                    _signedIn.value = true
                     return
                 }
                 DeviceSignIn.Poll.Expired -> {

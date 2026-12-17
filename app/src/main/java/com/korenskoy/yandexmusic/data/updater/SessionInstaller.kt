@@ -12,11 +12,16 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.IntentCompat
+import androidx.core.content.edit
+import com.korenskoy.yandexmusic.data.player.AppPresence
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -55,6 +60,10 @@ class SessionInstaller @Inject constructor(@ApplicationContext private val conte
 
     /** The sessions whose "install?" window was already opened: the system's answer repeated opens no second one. */
     private val confirmed = mutableSetOf<Int>()
+    private val installMutex = Mutex()
+
+    @Volatile
+    private var pendingConfirmIntent: Intent? = null
 
     /** An install is under way (handed to the system, waiting for the confirmation, or installing). */
     val busy: Boolean get() = InstallGate.busy(_state.value)
@@ -66,42 +75,54 @@ class SessionInstaller @Inject constructor(@ApplicationContext private val conte
      * tries are closed first. A failure here (some units refuse sessions) is returned.
      */
     suspend fun install(apk: File): Result<Unit> = withContext(Dispatchers.IO) {
-        if (busy) {
-            Log.i(TAG, "An install is under way: no second session")
-            return@withContext Result.success(Unit)
-        }
-        val installer = context.packageManager.packageInstaller
-        abandonLeftovers()
-        var sessionId = -1
-        try {
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                setAppPackageName(context.packageName)
-                setSize(apk.length())
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) setInstallReason(android.content.pm.PackageManager.INSTALL_REASON_USER)
+        installMutex.withLock {
+            if (busy) {
+                Log.i(TAG, "An install is under way: no second session")
+                return@withLock Result.success(Unit)
             }
-            sessionId = installer.createSession(params)
-            installer.openSession(sessionId).use { session ->
-                session.openWrite(APK_NAME, 0, apk.length()).use { out ->
-                    apk.inputStream().use { it.copyTo(out) }
-                    session.fsync(out)
+            val installer = context.packageManager.packageInstaller
+            abandonLeftovers()
+            var sessionId = -1
+            try {
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                    setAppPackageName(context.packageName)
+                    setSize(apk.length())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) setInstallReason(android.content.pm.PackageManager.INSTALL_REASON_USER)
                 }
-                val callback = Intent(context, UpdateInstallReceiver::class.java).setAction(ACTION_STATUS)
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
-                val sender = PendingIntent.getBroadcast(context, sessionId, callback, flags).intentSender
-                activeSessionId = sessionId
-                _state.value = InstallState.Started
-                session.commit(sender)
+                sessionId = installer.createSession(params)
+                installer.openSession(sessionId).use { session ->
+                    session.openWrite(APK_NAME, 0, apk.length()).use { out ->
+                        apk.inputStream().use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
+                    val callback = Intent(context, UpdateInstallReceiver::class.java).setAction(ACTION_STATUS)
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+                    val sender = PendingIntent.getBroadcast(context, sessionId, callback, flags).intentSender
+                    activeSessionId = sessionId
+                    pendingConfirmIntent = null
+                    _state.value = InstallState.Started
+                    context.getSharedPreferences(INSTALL_PREFS, Context.MODE_PRIVATE).edit(commit = true) {
+                        putLong(KEY_OUR_INSTALL_AT_MS, System.currentTimeMillis())
+                    }
+                    session.commit(sender)
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                failSession(installer, sessionId)
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                Log.w(TAG, "Install session failed", e)
+                failSession(installer, sessionId)
+                Result.failure(e)
             }
-            Result.success(Unit)
-        } catch (e: IOException) {
-            Log.w(TAG, "Install session failed", e)
-            abandon(installer, sessionId)
-            Result.failure(e)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Install session refused", e)
-            abandon(installer, sessionId)
-            Result.failure(e)
         }
+    }
+
+    private fun failSession(installer: PackageInstaller, sessionId: Int) {
+        activeSessionId = -1
+        pendingConfirmIntent = null
+        _state.value = null
+        abandon(installer, sessionId)
     }
 
     private fun abandon(installer: PackageInstaller, sessionId: Int) {
@@ -123,12 +144,46 @@ class SessionInstaller @Inject constructor(@ApplicationContext private val conte
         val id = activeSessionId
         if (id >= 0) abandon(context.packageManager.packageInstaller, id)
         activeSessionId = -1
+        pendingConfirmIntent = null
         _state.value = InstallState.NoAnswer
     }
 
     fun reset() {
+        val id = activeSessionId
         activeSessionId = -1
+        pendingConfirmIntent = null
         _state.value = null
+        if (id >= 0) abandon(context.packageManager.packageInstaller, id)
+    }
+
+    /** Opens a confirmation dialog that arrived while the app was in the background (avoids BAL denial on Android 10+). */
+    fun flushPendingConfirmation() {
+        if (AppPresence.visibleActivities <= 0) return
+        val pending = pendingConfirmIntent ?: return
+        pendingConfirmIntent = null
+        if (activeSessionId >= 0 && _state.value == InstallState.Confirming) {
+            launchConfirmation(pending)
+        }
+    }
+
+    private fun launchConfirmation(confirm: Intent) {
+        try {
+            context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: android.content.ActivityNotFoundException) {
+            Log.w(TAG, "No confirmation window", e)
+            failConfirmation()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Confirmation window refused", e)
+            failConfirmation()
+        }
+    }
+
+    private fun failConfirmation() {
+        val id = activeSessionId
+        activeSessionId = -1
+        pendingConfirmIntent = null
+        _state.value = InstallState.Failed(null)
+        if (id >= 0) abandon(context.packageManager.packageInstaller, id)
     }
 
     /** Sessions of this app left from earlier tries or runs: closed, so no old "install?" window comes back. */
@@ -152,15 +207,14 @@ class SessionInstaller @Inject constructor(@ApplicationContext private val conte
                 if (!InstallGate.firstConfirmation(confirmed, sessionId)) return
                 val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
                 if (confirm == null) {
-                    _state.value = InstallState.Failed(null)
+                    failConfirmation()
                     return
                 }
                 _state.value = InstallState.Confirming
-                try {
-                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (e: android.content.ActivityNotFoundException) {
-                    Log.w(TAG, "No confirmation window", e)
-                    _state.value = InstallState.Failed(null)
+                if (AppPresence.visibleActivities == 0) {
+                    pendingConfirmIntent = confirm
+                } else {
+                    launchConfirmation(confirm)
                 }
             }
             // On success the app is replaced and restarts: this is rarely seen
@@ -194,7 +248,15 @@ class SessionInstaller @Inject constructor(@ApplicationContext private val conte
             uri
         } catch (e: IOException) {
             Log.w(TAG, "Could not save the update", e)
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        } catch (e: SecurityException) {
+            Log.w(TAG, "No permission to save the update", e)
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Could not open stream to save the update", e)
+            runCatching { resolver.delete(uri, null, null) }
             null
         }
     }
@@ -204,6 +266,8 @@ class SessionInstaller @Inject constructor(@ApplicationContext private val conte
         private const val APK_NAME = "base.apk"
         private const val APK_MIME = "application/vnd.android.package-archive"
         const val ACTION_STATUS = "com.korenskoy.yandexmusic.UPDATE_INSTALL_STATUS"
+        internal const val INSTALL_PREFS = "update_install"
+        internal const val KEY_OUR_INSTALL_AT_MS = "our_install_at_ms"
 
         /** "YandexMusicLite-1.14.5.apk": what the user finds in «Загрузки». */
         fun fileNameFor(versionName: String): String = "YandexMusicLite-${versionName.removePrefix("v")}.apk"

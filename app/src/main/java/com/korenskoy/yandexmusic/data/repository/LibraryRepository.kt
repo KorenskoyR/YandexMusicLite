@@ -7,12 +7,15 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import android.util.Log
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.network.TimeSync
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
+import retrofit2.HttpException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -72,6 +75,7 @@ class LibraryRepository @Inject constructor(
     val popularTracks: StateFlow<List<TrackDetailsDto>> = _popularTracks.asStateFlow()
 
     private val likesMutex = Mutex()
+    private val likeMutationMutex = Mutex()
     private val pendingMutex = Mutex()
     private var likesSync: Deferred<Boolean>? = null
     private var chartsLoad: Deferred<Unit>? = null
@@ -203,54 +207,96 @@ class LibraryRepository @Inject constructor(
     internal suspend fun resolveUid(): String {
         val account = authRepository.getActiveAccount()
         account?.takeIf { it.hasRealUid }?.let { return it.uid }
-        val status = runCatching { api.getAccountStatus().result }.getOrNull() ?: return "me"
+        val expectedUid = account?.uid
+        val expectedToken = account?.token.orEmpty()
+        val status = try {
+            api.getAccountStatus().result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "resolveUid failed: ${e.message}")
+            null
+        } ?: return "me"
         val uid = status.uidString.takeIf { it.isNotEmpty() } ?: return "me"
-        val token = authRepository.getToken().orEmpty()
-        if (token.isNotEmpty()) {
+        if (expectedUid != null && expectedToken.isNotEmpty() && UserAccount.isRealUid(uid)) {
             val avatar = status.avatarUrl ?: runCatching { api.getYandexLoginInfo().avatarUrl }.getOrNull()
-            authRepository.saveOrUpdateAccount(
-                UserAccount(
+            val nowMs = TimeSync.currentTimeMillis()
+            val plusRes = status.resolvePlusStatus(nowMs)
+            authRepository.updateAccountIfPresent(expectedUid, expectedToken) { cur ->
+                cur.copy(
                     uid = uid,
-                    login = status.account?.login.orEmpty(),
-                    displayName = status.displayUserName,
-                    token = token,
-                    avatarUrl = avatar ?: account?.avatarUrl,
-                    hasPlus = if (status.plusKnown) status.hasPlus else account?.hasPlus == true,
-                    plusCheckedAt = if (status.plusKnown) System.currentTimeMillis() else account?.plusCheckedAt ?: 0L
+                    login = status.account?.login?.ifBlank { cur.login } ?: cur.login,
+                    displayName = status.displayUserName.ifBlank { cur.displayName },
+                    avatarUrl = avatar ?: cur.avatarUrl,
+                    hasPlus = if (plusRes.known) plusRes.hasPlus else cur.hasPlus,
+                    plusCheckedAt = if (plusRes.known) nowMs else cur.plusCheckedAt,
+                    plusExpiresAt = if (plusRes.known) plusRes.expiresAtMs else cur.plusExpiresAt
                 )
-            )
+            }
         }
         return uid
     }
 
-    /** Like/unlike with an optimistic update; reverted if the server call fails. */
+    /** Like/unlike with an optimistic update; transient failures queue, permanent ones revert only this [track]. */
     fun setLiked(track: TrackDetailsDto, liked: Boolean, onDone: (Boolean) -> Unit = {}) {
         val id = track.idString
-        val previousTracks = _likedTracks.value
-        val previousIds = _likedIds.value
-        _likedIds.value = if (liked) previousIds + id else previousIds - id
-        _likedTracks.value = if (liked) listOf(track) + previousTracks.filter { it.idString != id } else previousTracks.filter { it.idString != id }
         val folder = activeFolder
+        val wasLiked = id in _likedIds.value
+        val previousIndex = _likedTracks.value.indexOfFirst { it.idString == id }
+        val previousTrack = _likedTracks.value.getOrNull(previousIndex)
+        applyLikeDelta(track, liked, previousIndex)
         scope.launch {
-            cacheManager.saveLikedTracks(folder, _likedTracks.value)
-            val outcome = runCatching {
-                val uid = resolveUid()
-                if (liked) api.likeTrack(uid, id) else api.unlikeTrack(uid, id)
-            }.onFailure { Log.e(TAG, "Like change failed for $id", it) }
-            // No connection: the like stands and is sent later. The server refusing it is another matter
-            if (outcome.exceptionOrNull() is IOException) {
-                addPendingReaction(folder, PendingReaction(id, if (liked) PendingReaction.Kind.LIKE else PendingReaction.Kind.UNLIKE))
-                onDone(true)
-                return@launch
+            likeMutationMutex.withLock {
+                if (activeFolder == folder) persistLikeDelta(folder, track, liked, -1)
+                val error = try {
+                    val uid = resolveUid()
+                    if (liked) api.likeTrack(uid, id) else api.unlikeTrack(uid, id)
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Like change failed for $id", e)
+                    e
+                }
+                if (error == null) {
+                    onDone(true)
+                    return@withLock
+                }
+                if (isRetryableReactionError(error)) {
+                    addPendingReaction(folder, PendingReaction(id, if (liked) PendingReaction.Kind.LIKE else PendingReaction.Kind.UNLIKE))
+                    onDone(true)
+                    return@withLock
+                }
+                if (activeFolder == folder) {
+                    applyLikeDelta(previousTrack ?: track, wasLiked, previousIndex)
+                    persistLikeDelta(folder, previousTrack ?: track, wasLiked, previousIndex)
+                }
+                onDone(false)
             }
-            val ok = outcome.isSuccess
-            if (!ok) {
-                _likedTracks.value = previousTracks
-                _likedIds.value = previousIds
-                cacheManager.saveLikedTracks(folder, previousTracks)
-            }
-            onDone(ok)
         }
+    }
+
+    private fun applyLikeDelta(track: TrackDetailsDto, liked: Boolean, restoreIndex: Int) {
+        val id = track.idString
+        val currentIds = _likedIds.value
+        val currentTracks = _likedTracks.value.filterNot { it.idString == id }.toMutableList()
+        if (liked) {
+            val insertAt = if (restoreIndex in 0..currentTracks.size) restoreIndex else 0
+            currentTracks.add(insertAt, track)
+            _likedIds.value = currentIds + id
+        } else {
+            _likedIds.value = currentIds - id
+        }
+        _likedTracks.value = currentTracks
+    }
+
+    private suspend fun persistLikeDelta(folder: String, track: TrackDetailsDto, liked: Boolean, restoreIndex: Int) {
+        if (!liked) {
+            cacheManager.removeLikedTrack(folder, track.idString)
+            return
+        }
+        if (restoreIndex <= 0 && cacheManager.addLikedTrack(folder, track)) return
+        cacheManager.saveLikedTracks(folder, _likedTracks.value)
     }
 
     fun dislike(track: TrackDetailsDto) {
@@ -260,14 +306,18 @@ class LibraryRepository @Inject constructor(
         _likedTracks.value = _likedTracks.value.filter { it.idString != id }
         val folder = activeFolder
         scope.launch {
-            cacheManager.saveLikedTracks(folder, _likedTracks.value)
-            runCatching {
-                val uid = resolveUid()
-                if (wasLiked) api.unlikeTrack(uid, id)
-                api.dislikeTrack(uid, id)
-            }.onFailure {
-                Log.e(TAG, "Dislike failed for $id", it)
-                if (it is IOException) addPendingReaction(folder, PendingReaction(id, PendingReaction.Kind.DISLIKE))
+            likeMutationMutex.withLock {
+                if (activeFolder == folder && wasLiked) cacheManager.removeLikedTrack(folder, id)
+                try {
+                    val uid = resolveUid()
+                    if (wasLiked) api.unlikeTrack(uid, id)
+                    api.dislikeTrack(uid, id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Dislike failed for $id", e)
+                    if (isRetryableReactionError(e)) addPendingReaction(folder, PendingReaction(id, PendingReaction.Kind.DISLIKE))
+                }
             }
         }
     }
@@ -300,6 +350,12 @@ class LibraryRepository @Inject constructor(
                 } catch (e: IOException) {
                     Log.w(TAG, "Still no connection for the saved reactions", e)
                     break
+                } catch (e: HttpException) {
+                    if (isRetryableHttpCode(e.code())) {
+                        Log.w(TAG, "Transient HTTP ${e.code()} for saved reactions, retrying later")
+                        break
+                    }
+                    Log.e(TAG, "Saved reaction refused (HTTP ${e.code()}) for ${reaction.trackId}", e)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -412,15 +468,11 @@ class LibraryRepository @Inject constructor(
                 is JsonObject -> {
                     val trackObj = el["track"]
                     if (trackObj is JsonObject) {
-                        (trackObj["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotEmpty() }?.let { ids += it }
+                        (trackObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { ids += it }
                     }
-                    val directId = el["id"] ?: el["trackId"]
-                    if (directId is JsonPrimitive && directId.content.length > 2 &&
-                        directId.content.all { it.isDigit() || it == ':' || it == '-' } &&
-                        (el.containsKey("albumId") || el.containsKey("timestamp"))
-                    ) {
-                        ids += directId.content
-                    }
+                    val directId = (el["id"] ?: el["trackId"]) as? JsonPrimitive
+                    val directValue = directId?.contentOrNull.orEmpty()
+                    if (isDirectTrackId(el, directValue)) ids += directValue
                     el.values.forEach { search(it) }
                 }
                 is JsonArray -> el.forEach { search(it) }
@@ -431,11 +483,21 @@ class LibraryRepository @Inject constructor(
         return ids.distinct()
     }
 
-    private companion object {
-        const val TAG = "LibraryRepository"
-        const val METADATA_CHUNK = 100
-        const val CHARTS_TTL_MS = 6L * 3_600_000L
-        val HITS_QUERIES = listOf("чарт", "топ 100", "главные хиты", "суперхиты")
-        val TRENDS_QUERIES = listOf("новинки", "в тренде", "горячие новинки", "премьеры")
+    private fun isDirectTrackId(el: JsonObject, value: String): Boolean {
+        if (value.length <= 2) return false
+        val hasTrackMeta = el.containsKey("albumId") || el.containsKey("timestamp")
+        return hasTrackMeta && value.all { it.isDigit() || it == ':' || it == '-' }
+    }
+
+    internal companion object {
+        private const val TAG = "LibraryRepository"
+        private const val METADATA_CHUNK = 100
+        private const val CHARTS_TTL_MS = 6L * 3_600_000L
+        private val HITS_QUERIES = listOf("чарт", "топ 100", "главные хиты", "суперхиты")
+        private val TRENDS_QUERIES = listOf("новинки", "в тренде", "горячие новинки", "премьеры")
+
+        fun isRetryableHttpCode(code: Int): Boolean = code == 429 || code in 500..599
+        fun isRetryableReactionError(error: Throwable): Boolean =
+            error is IOException || (error is HttpException && isRetryableHttpCode(error.code()))
     }
 }

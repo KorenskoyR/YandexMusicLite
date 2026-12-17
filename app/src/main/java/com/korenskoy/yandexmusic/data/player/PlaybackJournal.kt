@@ -16,17 +16,25 @@ import javax.inject.Singleton
  * link, another app, the headphones, the device or the app.
  */
 @Singleton
-class PlaybackJournal(
-    private val now: () -> Long = System::currentTimeMillis,
-    private val store: JournalStore? = null,
+class PlaybackJournal private constructor(
+    private val now: () -> Long,
+    private val store: JournalStore?,
     /** How the app's previous run ended, if it ended after the given time; null when Android does not say. */
-    private val exitSince: (Long) -> ProcessExit? = { null }
+    private val exitSince: (Long) -> ProcessExit?,
+    loadAsync: Boolean
 ) {
+    constructor(
+        now: () -> Long = System::currentTimeMillis,
+        store: JournalStore? = null,
+        exitSince: (Long) -> ProcessExit? = { null }
+    ) : this(now, store, exitSince, loadAsync = false)
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         System::currentTimeMillis,
         FileJournalStore(File(context.filesDir, FILE_NAME)),
-        ProcessExits(context)::lastSince
+        ProcessExits(context)::lastSince,
+        loadAsync = true
     ) {
         // A crash report tells what the player did just before
         com.korenskoy.yandexmusic.data.crash.CrashLog.recentPlayback = ::recentForCrash
@@ -170,8 +178,35 @@ class PlaybackJournal(
     private var lastPlayedPublishAt = 0L
 
     init {
-        store?.load()?.let(::restore)
-        publish(save = false)
+        val backingStore = store
+        if (loadAsync && backingStore != null) {
+            Thread({
+                val text = runCatching { backingStore.load() }.getOrNull()
+                if (text != null) mergeRestored(text)
+            }, "playback-journal-init").apply { isDaemon = true }.start()
+        } else {
+            val needsSave = synchronized(this) {
+                val dirty = backingStore?.load()?.let(::restore) == true
+                publish(save = false)
+                dirty
+            }
+            if (needsSave) backingStore?.requestSave(urgent = true, ::encode)
+        }
+    }
+
+    private fun mergeRestored(text: String) {
+        val needsSave = synchronized(this) {
+            val liveEvents = events.toList()
+            val livePlayed = played.toList()
+            events.clear()
+            played.clear()
+            val dirty = restore(text)
+            events.addAll(liveEvents)
+            played.addAll(livePlayed)
+            publish(save = false)
+            dirty
+        }
+        if (needsSave) store?.requestSave(urgent = true, ::encode)
     }
 
     @Synchronized
@@ -336,20 +371,31 @@ class PlaybackJournal(
         }
     }
 
-    /** The journal as lines of text, for the device. */
-    @Synchronized
-    internal fun encode(): String = buildString {
-        appendLine(VERSION)
-        appendLine(listOf("S", if (playing) 1 else 0, playingSince, now()).joinToString(SEP))
-        played.forEach { (at, ms) -> appendLine(listOf("P", at, ms).joinToString(SEP)) }
-        events.forEach { e ->
-            appendLine(listOf("E", e.atMs, e.kind.name, e.valueMs, e.count, clean(e.title), clean(e.detail)).joinToString(SEP))
+    /** The journal as lines of text, for the device. Snapshots under lock, formats off-lock to avoid blocking addPlayed(). */
+    internal fun encode(): String {
+        val snap = synchronized(this) {
+            Quad(playing, playingSince, played.toList(), events.toList())
+        }
+        return buildString {
+            appendLine(VERSION)
+            appendLine(listOf("S", if (snap.playing) 1 else 0, snap.since, now()).joinToString(SEP))
+            snap.played.forEach { (at, ms) -> appendLine(listOf("P", at, ms).joinToString(SEP)) }
+            snap.events.forEach { e ->
+                appendLine(listOf("E", e.atMs, e.kind.name, e.valueMs, e.count, clean(e.title), clean(e.detail)).joinToString(SEP))
+            }
         }
     }
 
-    private fun restore(text: String) {
+    private data class Quad(
+        val playing: Boolean,
+        val since: Long,
+        val played: List<Pair<Long, Long>>,
+        val events: List<Event>
+    )
+
+    private fun restore(text: String): Boolean {
         val lines = text.lines()
-        if (lines.firstOrNull() != VERSION) return
+        if (lines.firstOrNull() != VERSION) return false
         var wasPlaying = false
         var since = 0L
         var savedAt = 0L
@@ -382,8 +428,9 @@ class PlaybackJournal(
             val killed = Event(now(), Kind.KILLED, valueMs = exit?.atMs ?: savedAt, detail = exit?.reason)
             events.addLast(killed)
             killNotice = killed
-            store?.requestSave(urgent = true, ::encode)
+            return true
         }
+        return false
     }
 
     companion object {

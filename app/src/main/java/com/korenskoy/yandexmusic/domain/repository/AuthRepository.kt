@@ -13,6 +13,20 @@ interface AuthRepository {
     fun getActiveAccount(): UserAccount?
     fun getAllAccounts(): List<UserAccount>
     fun saveOrUpdateAccount(account: UserAccount)
+    /**
+     * Atomically updates the account matching both [expectedUid] and [expectedToken] if it is still stored,
+     * returning the updated account or null when it was removed or its token rotated meanwhile.
+     */
+    fun updateAccountIfPresent(
+        expectedUid: String,
+        expectedToken: String,
+        transform: (UserAccount) -> UserAccount
+    ): UserAccount? {
+        val current = getAllAccounts().firstOrNull { it.uid == expectedUid && it.token == expectedToken } ?: return null
+        val updated = transform(current)
+        saveOrUpdateAccount(updated)
+        return updated
+    }
     fun switchAccount(uid: String): Boolean
     fun removeAccount(uid: String): UserAccount?
     fun clearAllAccounts()

@@ -5,10 +5,13 @@ import java.net.URISyntaxException
 import java.security.NoSuchAlgorithmException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.Job
 import com.korenskoy.yandexmusic.R
 import androidx.core.net.toUri
 import android.content.Context
@@ -26,11 +29,18 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -70,6 +80,26 @@ class GitHubUpdateManager @Inject constructor(
     private val repoName = "YandexMusicLite"
     private val releasesApiUrl = "https://api.github.com/repos/$repoOwner/$repoName/releases/latest"
 
+    /** Dedicated no-cache, manual-redirect client so large APKs never evict API http_cache or skip hop checks. */
+    private val downloadClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .cache(null)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(DOWNLOAD_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val _foundUpdate = MutableStateFlow<UpdateCheckResult.UpdateAvailable?>(null)
+    /** Pending update discovered in the background (e.g. [UpdateCheckWorker]) waiting for the active UI. */
+    val foundUpdate: StateFlow<UpdateCheckResult.UpdateAvailable?> = _foundUpdate.asStateFlow()
+
+    fun publishFoundUpdate(update: UpdateCheckResult.UpdateAvailable?) {
+        _foundUpdate.value = update
+    }
+
+    fun consumeFoundUpdate(): UpdateCheckResult.UpdateAvailable? = _foundUpdate.value.also { _foundUpdate.value = null }
+
     /**
      * Checks if a newer release exists on GitHub Releases.
      */
@@ -88,8 +118,7 @@ class GitHubUpdateManager @Inject constructor(
     /** The latest release's tag from where github.com/…/releases/latest sends; the APK's address follows from it. */
     private suspend fun checkViaReleasePage(): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
-            val noRedirects = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
-            val location = noRedirects.newCall(
+            val location = downloadClient.newCall(
                 Request.Builder().url("https://github.com/$repoOwner/$repoName/releases/latest").header("User-Agent", "YandexMusicLite-Android").build()
             ).execute().use { it.header("Location") }
             val tag = tagFromLocation(location) ?: return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_network))
@@ -99,8 +128,8 @@ class GitHubUpdateManager @Inject constructor(
             val apkUrl = "https://github.com/$repoOwner/$repoName/releases/download/$tag/$APK_NAME"
             // Its size, where the server says it (the window shows it); not needed to go on
             val size = runCatching {
-                okHttpClient.newCall(Request.Builder().url(apkUrl).head().header("User-Agent", "YandexMusicLite-Android").build())
-                    .execute().use { it.header("Content-Length")?.toLongOrNull() ?: 0L }
+                executeTrusted(apkUrl, 0L, "HEAD", AtomicReference(null))
+                    .use { it.header("Content-Length")?.toLongOrNull() ?: 0L }
             }.getOrDefault(0L)
             UpdateCheckResult.UpdateAvailable(
                 versionName = remoteVersion,
@@ -144,13 +173,17 @@ class GitHubUpdateManager @Inject constructor(
                 val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
                     ?: return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_no_apk, remoteVersion))
 
+                val parsedDigest = apkAsset.digest?.let { normalizeSha256(it) }
+                if (apkAsset.digest != null && parsedDigest == null) {
+                    return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_checksum))
+                }
                 UpdateCheckResult.UpdateAvailable(
                     versionName = remoteVersion,
                     title = release.name ?: "Yandex Music Lite v$remoteVersion",
                     changelog = cleanChangelog(release.body ?: "", context.getString(R.string.update_notes_default)),
                     apkDownloadUrl = apkAsset.browserDownloadUrl,
                     apkSizeBytes = apkAsset.size,
-                    apkSha256 = apkAsset.digest?.removePrefix("sha256:")?.lowercase()
+                    apkSha256 = parsedDigest
                 )
             } else {
                 UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
@@ -166,14 +199,13 @@ class GitHubUpdateManager @Inject constructor(
     /**
      * Cleans up all files in the updates cache folder.
      */
-    fun cleanupUpdateFiles() {
+    fun cleanupUpdateFiles(preserveApk: Boolean = false) {
         try {
             val updatesDir = File(context.cacheDir, "updates")
-            if (updatesDir.exists()) {
-                updatesDir.listFiles()?.forEach { file ->
-                    file.delete()
-                }
-            }
+            if (!updatesDir.exists()) return
+            updatesDir.listFiles()
+                ?.filter { !preserveApk || it.name != APK_NAME }
+                ?.forEach(File::delete)
         } catch (e: Exception) {
             Log.e(TAG, "Error cleaning update cache", e)
         }
@@ -233,101 +265,229 @@ class GitHubUpdateManager @Inject constructor(
         if (!isTrustedDownloadUrl(downloadUrl)) {
             return@withContext Result.failure(SecurityException(context.getString(R.string.update_err_not_github)))
         }
+        val normalizedSha = expectedSha256?.let(::normalizeSha256)
+        if (expectedSha256 != null && normalizedSha == null) {
+            return@withContext Result.failure(SecurityException(context.getString(R.string.update_err_checksum)))
+        }
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val tempFile = File(updatesDir, "YandexMusicLite_download.tmp")
-        val targetFile = File(updatesDir, "YandexMusicLite.apk")
-        var watcher: Job? = null
-
+        val tempFile = File(updatesDir, TEMP_APK_NAME)
+        val metaFile = File(updatesDir, TEMP_META_NAME)
+        val targetFile = File(updatesDir, APK_NAME)
+        val activeCall = AtomicReference<Call?>(null)
+        // The request is blocking: cancelling the job (the window was closed) must cut the active hop too.
+        val watcher = launch {
+            try {
+                awaitCancellation()
+            } finally {
+                activeCall.get()?.cancel()
+            }
+        }
         try {
-            // Clean up old files before downloading
-            cleanupUpdateFiles()
-            updatesDir.mkdirs()
-
-            val request = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "YandexMusicLite-Android")
-                .build()
-
-            val call = okHttpClient.newCall(request)
-            // The request is blocking: cancelling the job (the window was closed) must cut the connection too.
-            // The watcher wakes the moment the job is cancelled; reading then fails and the download ends.
-            watcher = launch {
-                try {
-                    awaitCancellation()
-                } finally {
-                    call.cancel()
-                }
-            }
-            val downloadResult = call.execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(Exception(context.getString(R.string.update_err_http, response.code)))
-                }
-
-                val responseBody = response.body
-                val contentLength = responseBody.contentLength()
-
-                val sha256 = MessageDigest.getInstance("SHA-256")
-                responseBody.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(8 * 1024)
-                        var bytesRead: Int
-                        var totalRead = 0L
-
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            output.write(buffer, 0, bytesRead)
-                            sha256.update(buffer, 0, bytesRead)
-                            totalRead += bytesRead
-                            if (contentLength > 0) {
-                                val progress = (totalRead.toFloat() / contentLength).coerceIn(0f, 1f)
-                                onProgress(progress)
-                            }
-                        }
-                        output.flush()
-                    }
-                }
-
-                if (contentLength > 0 && tempFile.length() != contentLength) {
-                    tempFile.delete()
-                    return@withContext Result.failure(Exception(context.getString(R.string.update_err_incomplete, tempFile.length(), contentLength)))
-                }
-                val actualSha256 = sha256.digest().joinToString("") { "%02x".format(it) }
-                if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                    tempFile.delete()
-                    return@withContext Result.failure(SecurityException(context.getString(R.string.update_err_checksum)))
-                }
-                true
-            }
-
-            if (!downloadResult) {
-                if (tempFile.exists()) tempFile.delete()
-                return@withContext Result.failure(Exception(context.getString(R.string.update_err_save)))
-            }
-
-            if (tempFile.exists()) {
-                if (targetFile.exists()) targetFile.delete()
-                tempFile.renameTo(targetFile)
-            }
-
+            val resumeFrom = prepareResumeOffset(downloadUrl, updatesDir, tempFile, metaFile)
+            val failure = streamAndVerify(downloadUrl, resumeFrom, tempFile, metaFile, normalizedSha, activeCall, onProgress)
+            if (failure != null) return@withContext Result.failure(failure)
+            val saveFailure = moveTempToTarget(tempFile, targetFile)
+            if (saveFailure != null) return@withContext Result.failure(saveFailure)
+            metaFile.delete()
             if (!targetFile.exists() || targetFile.length() == 0L) {
-                return@withContext Result.failure(Exception(context.getString(R.string.update_err_apk_empty)))
+                return@withContext Result.failure(IOException(context.getString(R.string.update_err_apk_empty)))
             }
-
             Result.success(targetFile)
-        } catch (e: Exception) {
-            if (tempFile.exists()) tempFile.delete()
-            // Cancelled (the window was closed): not an error, and nobody is waiting for the result
+        } catch (e: CancellationException) {
+            tempFile.delete()
+            metaFile.delete()
+            throw e
+        } catch (e: IOException) {
+            if (!coroutineContext.isActive || tempFile.length() == 0L) {
+                tempFile.delete()
+                metaFile.delete()
+            }
             coroutineContext.ensureActive()
             Log.e(TAG, "Error downloading APK", e)
             Result.failure(e)
+        } catch (e: Exception) {
+            tempFile.delete()
+            metaFile.delete()
+            Log.e(TAG, "Error downloading APK", e)
+            Result.failure(e)
         } finally {
-            watcher?.cancel()
+            watcher.cancel()
         }
+    }
+
+    private fun moveTempToTarget(tempFile: File, targetFile: File): IOException? {
+        val moved = tempFile.renameTo(targetFile) || (targetFile.delete() && tempFile.renameTo(targetFile))
+        if (moved) return null
+        return try {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+            null
+        } catch (e: IOException) {
+            targetFile.delete()
+            IOException(context.getString(R.string.update_err_save), e)
+        }
+    }
+
+    private fun prepareResumeOffset(downloadUrl: String, updatesDir: File, tempFile: File, metaFile: File): Long {
+        val sameUrl = tempFile.isFile && tempFile.length() > 0L &&
+            metaFile.isFile && runCatching { metaFile.readText() }.getOrNull() == downloadUrl
+        if (sameUrl) return tempFile.length()
+        cleanupUpdateFiles()
+        updatesDir.mkdirs()
+        metaFile.writeText(downloadUrl)
+        return 0L
+    }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    private suspend fun streamAndVerify(
+        downloadUrl: String,
+        initialResumeFrom: Long,
+        tempFile: File,
+        metaFile: File,
+        expectedSha256: String?,
+        activeCall: AtomicReference<Call?>,
+        onProgress: (Float) -> Unit
+    ): Throwable? {
+        var resumeFrom = initialResumeFrom
+        var response = executeTrusted(downloadUrl, resumeFrom, "GET", activeCall)
+        if (response.code == HTTP_RANGE_NOT_SATISFIABLE && resumeFrom > 0L) {
+            response.close()
+            tempFile.delete()
+            resumeFrom = 0L
+            metaFile.writeText(downloadUrl)
+            response = executeTrusted(downloadUrl, 0L, "GET", activeCall)
+        }
+        return response.use { res ->
+            if (!res.isSuccessful) {
+                if (res.code in 400..499) {
+                    tempFile.delete()
+                    metaFile.delete()
+                }
+                return@use IOException(context.getString(R.string.update_err_http, res.code))
+            }
+            val append = resumeFrom > 0L && res.code == HTTP_PARTIAL_CONTENT
+            val resumeOffset = if (append) resumeFrom else 0L
+            val contentLength = res.body.contentLength()
+            val totalExpected = if (contentLength > 0L) resumeOffset + contentLength else -1L
+            val sha256 = MessageDigest.getInstance("SHA-256")
+            if (append) feedFileToDigest(tempFile, sha256)
+            copyResponseBody(res.body.byteStream(), tempFile, append, resumeOffset, totalExpected, sha256, onProgress)
+            val actualLen = tempFile.length()
+            if (totalExpected > 0L && actualLen != totalExpected) {
+                tempFile.delete()
+                metaFile.delete()
+                return@use IOException(context.getString(R.string.update_err_incomplete, actualLen, totalExpected))
+            }
+            val actualSha = sha256.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha256 != null && !actualSha.equals(expectedSha256, ignoreCase = true)) {
+                tempFile.delete()
+                metaFile.delete()
+                return@use SecurityException(context.getString(R.string.update_err_checksum))
+            }
+            null
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun copyResponseBody(
+        input: java.io.InputStream,
+        tempFile: File,
+        append: Boolean,
+        resumeOffset: Long,
+        totalExpected: Long,
+        sha256: MessageDigest,
+        onProgress: (Float) -> Unit
+    ) {
+        input.use { src ->
+            BufferedOutputStream(FileOutputStream(tempFile, append), WRITE_BUFFER_BYTES).use { out ->
+                pumpBytes(src, out, resumeOffset, totalExpected, sha256, onProgress)
+                out.flush()
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun pumpBytes(
+        src: java.io.InputStream,
+        out: BufferedOutputStream,
+        resumeOffset: Long,
+        totalExpected: Long,
+        sha256: MessageDigest,
+        onProgress: (Float) -> Unit
+    ) {
+        val buffer = ByteArray(READ_BUFFER_BYTES)
+        var totalRead = resumeOffset
+        var lastReported = -1f
+        while (true) {
+            val bytesRead = src.read(buffer)
+            if (bytesRead == -1) break
+            out.write(buffer, 0, bytesRead)
+            sha256.update(buffer, 0, bytesRead)
+            totalRead += bytesRead
+            lastReported = reportProgress(totalRead, totalExpected, lastReported, onProgress)
+        }
+    }
+
+    private fun reportProgress(totalRead: Long, totalExpected: Long, lastReported: Float, onProgress: (Float) -> Unit): Float {
+        if (totalExpected <= 0L) return lastReported
+        val progress = (totalRead.toFloat() / totalExpected).coerceIn(0f, 1f)
+        if (lastReported >= 0f && progress - lastReported < PROGRESS_STEP && progress < 1f) return lastReported
+        onProgress(progress)
+        return progress
+    }
+
+    private suspend fun executeTrusted(
+        initialUrl: String,
+        rangeFrom: Long,
+        method: String,
+        activeCall: AtomicReference<Call?>
+    ): Response {
+        var currentUrl = initialUrl
+        var hops = 0
+        while (hops <= MAX_REDIRECTS) {
+            hops++
+            coroutineContext.ensureActive()
+            if (!isTrustedDownloadUrl(currentUrl)) {
+                throw SecurityException(context.getString(R.string.update_err_not_github))
+            }
+            val builder = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "YandexMusicLite-Android")
+            if (method == "HEAD") builder.head()
+            if (method == "GET" && rangeFrom > 0L) builder.header("Range", "bytes=$rangeFrom-")
+            val call = downloadClient.newCall(builder.build())
+            activeCall.set(call)
+            val response = call.execute()
+            if (response.code !in REDIRECT_CODES) return response
+            val location = response.header("Location")
+            response.close()
+            val resolved = location?.let { currentUrl.toHttpUrlOrNull()?.resolve(it)?.toString() } ?: break
+            currentUrl = resolved
+        }
+        throw IOException(context.getString(R.string.update_err_network))
+    }
+
+    private fun feedFileToDigest(file: File, digest: MessageDigest) {
+        file.inputStream().use { input ->
+            val buf = ByteArray(READ_BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+    }
+
+    private fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        feedFileToDigest(file, digest)
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /**
      * Pre-checks the downloaded APK for corruption and signature compatibility with the installed application.
      */
-    fun checkApkCompatibility(apkFile: File): ApkInstallPreCheck {
+    fun checkApkCompatibility(apkFile: File, expectedSha256: String? = null): ApkInstallPreCheck {
         if (!apkFile.exists() || apkFile.length() == 0L) {
             return ApkInstallPreCheck.CorruptedApk(context.getString(R.string.update_err_apk_missing))
         }
@@ -351,15 +511,19 @@ class GitHubUpdateManager @Inject constructor(
                 return ApkInstallPreCheck.CorruptedApk(context.getString(R.string.update_err_apk_older))
             }
 
-            val currentDigests = installedSignatures()
-            val newDigests = archiveSignatures(apkFile)
+            val currentDigests = installedSignatures(currentPackageInfo)
+            val newDigests = archiveSignatures(apkFile, packageArchiveInfo)
             when {
-                // getPackageArchiveInfo often cannot read an archive's signature on some devices even when the
-                // APK is correctly signed. Rather than block a legitimate update, defer to the system installer,
-                // which verifies the signature cryptographically (and the download was SHA-256-checked already).
                 newDigests.isEmpty() || currentDigests.isEmpty() -> {
-                    Log.w(TAG, "APK signatures unreadable for pre-check; deferring verification to the system installer")
-                    ApkInstallPreCheck.Compatible
+                    val normalized = expectedSha256?.let(::normalizeSha256)
+                    val verifiedSha = normalized != null && sha256OfFile(apkFile).equals(normalized, ignoreCase = true)
+                    if (verifiedSha) {
+                        Log.w(TAG, "APK signatures unreadable; SHA-256 verified, deferring to system installer")
+                        ApkInstallPreCheck.Compatible
+                    } else {
+                        Log.e(TAG, "APK signatures unreadable and no verified SHA-256; refusing install")
+                        ApkInstallPreCheck.CorruptedApk(context.getString(R.string.update_err_apk_check))
+                    }
                 }
                 currentDigests.none { it in newDigests } -> ApkInstallPreCheck.SignatureMismatch(
                     currentSignatureDigest = currentDigests.firstOrNull().orEmpty(),
@@ -378,36 +542,23 @@ class GitHubUpdateManager @Inject constructor(
     private fun versionCodeOf(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
 
-    /** Signatures of the installed app, trying the modern API first and falling back to the legacy one. */
-    private fun installedSignatures(): List<String> {
-        val pm = context.packageManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val modern = extractSignatures(
-                runCatching { pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES) }.getOrNull()
-            )
-            if (modern.isNotEmpty()) return modern
-        }
+    /** Signatures of the installed app, reusing [alreadyLoaded] and falling back to legacy flags only when empty. */
+    private fun installedSignatures(alreadyLoaded: PackageInfo): List<String> {
+        val loaded = extractSignatures(alreadyLoaded)
+        if (loaded.isNotEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return loaded
         @Suppress("DEPRECATION")
         return extractSignatures(
-            runCatching { pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES) }.getOrNull()
+            runCatching { context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES) }.getOrNull()
         )
     }
 
-    /**
-     * Signatures of a downloaded APK. `getPackageArchiveInfo` with GET_SIGNING_CERTIFICATES returns a null
-     * signingInfo on many devices, so fall back to the (reliable for archives) legacy GET_SIGNATURES.
-     */
-    private fun archiveSignatures(apkFile: File): List<String> {
-        val pm = context.packageManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val modern = extractSignatures(
-                runCatching { pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES) }.getOrNull()
-            )
-            if (modern.isNotEmpty()) return modern
-        }
+    /** Signatures of a downloaded APK, reusing [alreadyLoaded] and falling back to legacy GET_SIGNATURES only when empty. */
+    private fun archiveSignatures(apkFile: File, alreadyLoaded: PackageInfo): List<String> {
+        val loaded = extractSignatures(alreadyLoaded)
+        if (loaded.isNotEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return loaded
         @Suppress("DEPRECATION")
         return extractSignatures(
-            runCatching { pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES) }.getOrNull()
+            runCatching { context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES) }.getOrNull()
         )
     }
 
@@ -512,11 +663,35 @@ class GitHubUpdateManager @Inject constructor(
     companion object {
         /** The name every release's APK has (release.yml). */
         const val APK_NAME = "YandexMusicLite.apk"
+        private const val TEMP_APK_NAME = "YandexMusicLite_download.tmp"
+        private const val TEMP_META_NAME = "YandexMusicLite_download.meta"
+        private const val RELEASE_TAG_PREFIX = "/KorenskoyR/YandexMusicLite/releases/tag/"
+        private const val DOWNLOAD_READ_TIMEOUT_SEC = 60L
+        private const val MAX_REDIRECTS = 5
+        private const val READ_BUFFER_BYTES = 32 * 1024
+        private const val WRITE_BUFFER_BYTES = 64 * 1024
+        private const val PROGRESS_STEP = 0.01f
+        private const val HTTP_PARTIAL_CONTENT = 206
+        private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val TAG_REGEX = Regex("^v?\\d+(?:\\.\\d+){1,3}$")
+        private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
-        /** The tag in a release page's address (…/releases/tag/v1.15.0); null for anything else. Pure; unit-tested. */
-        fun tagFromLocation(location: String?): String? =
-            location?.substringAfter("/releases/tag/", "")?.substringBefore('?')?.substringBefore('#')
-                ?.takeIf { it.isNotBlank() && !it.contains('/') }
+        /** Normalizes an optional `sha256:`-prefixed digest; returns null if not exactly 64 hex chars. */
+        fun normalizeSha256(raw: String?): String? =
+            raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.lowercase()
+                ?.takeIf { SHA256_REGEX.matches(it) }
+
+        /** The tag in this repository's release tag URL; null for any other host, repo, or malformed tag. */
+        fun tagFromLocation(location: String?): String? {
+            if (location.isNullOrBlank()) return null
+            val uri = try { URI(location) } catch (_: URISyntaxException) { return null }
+            val host = uri.host?.lowercase() ?: return null
+            if (uri.scheme != "https" || host != "github.com") return null
+            val path = uri.path ?: return null
+            if (!path.startsWith(RELEASE_TAG_PREFIX)) return null
+            return path.removePrefix(RELEASE_TAG_PREFIX).takeIf { TAG_REGEX.matches(it) }
+        }
 
         private const val TAG = "GitHubUpdateManager"
         /** Used without a Context (tests); the app passes the localized string. */

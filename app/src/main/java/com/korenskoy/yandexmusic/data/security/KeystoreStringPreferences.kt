@@ -1,13 +1,16 @@
 package com.korenskoy.yandexmusic.data.security
 
-import android.util.Log
-import java.security.InvalidKeyException
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
+import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,8 +29,9 @@ class KeystoreStringPreferences(
 ) : SharedPreferences {
 
     private val backing: SharedPreferences = context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
+    private val keyLock = Any()
     @Volatile
-    private var secretKey: SecretKey = loadOrCreateKey()
+    private var secretKey: SecretKey = synchronized(keyLock) { loadOrCreateKey() }
 
     private fun loadOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -43,36 +47,52 @@ class KeystoreStringPreferences(
         return generator.generateKey()
     }
 
-    internal fun encrypt(plain: String): String {
+    internal fun encrypt(plain: String): String = synchronized(keyLock) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         try {
             cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            Log.w("KeystoreStringPreferences", "Key permanently invalidated, rotating", e)
+            rotateKeyAndInit(cipher)
         } catch (e: InvalidKeyException) {
-            // The Keystore entry was removed or invalidated (restore, keystore reset): start over with a new
-            // key. Values sealed with the old one were unreadable already.
-            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias)
-            secretKey = loadOrCreateKey()
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            Log.w("KeystoreStringPreferences", "Key invalid or removed, rotating", e)
+            rotateKeyAndInit(cipher)
+        } catch (e: GeneralSecurityException) {
+            Log.w("KeystoreStringPreferences", "Keystore init failed, rotating", e)
+            rotateKeyAndInit(cipher)
+        } catch (e: ProviderException) {
+            // Transient OEM Keystore HAL failure: do not destroy the existing alias.
+            Log.w("KeystoreStringPreferences", "Transient Keystore provider error on encrypt", e)
+            throw e
         }
         val sealed = cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(sealed, Base64.NO_WRAP)
+        Base64.encodeToString(sealed, Base64.NO_WRAP)
     }
 
-    internal fun decrypt(encoded: String): String? = try {
-        val sealed = Base64.decode(encoded, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
-        String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8)
-    } catch (e: Exception) {
-        // Tampered value or a key lost after restore: behave as if the value is absent
-        Log.w("KeystoreStringPreferences", "Stored value cannot be decrypted", e)
-        null
+    private fun rotateKeyAndInit(cipher: Cipher) {
+        runCatching { KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias) }
+        secretKey = loadOrCreateKey()
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+    }
+
+    internal fun decrypt(encoded: String): String? = synchronized(keyLock) {
+        try {
+            val sealed = Base64.decode(encoded, Base64.NO_WRAP)
+            if (sealed.size <= IV_BYTES) return@synchronized null
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
+            String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES), Charsets.UTF_8)
+        } catch (e: Exception) {
+            // Tampered value or a key lost after restore: behave as if the value is absent
+            Log.w("KeystoreStringPreferences", "Stored value cannot be decrypted", e)
+            null
+        }
     }
 
     override fun getString(key: String?, defValue: String?): String? =
         backing.getString(key, null)?.let { decrypt(it) } ?: defValue
 
-    override fun contains(key: String?): Boolean = backing.contains(key)
+    override fun contains(key: String?): Boolean = backing.contains(key) && getString(key, null) != null
 
     override fun getAll(): MutableMap<String, *> =
         backing.all.mapValues { (_, v) -> (v as? String)?.let { decrypt(it) } }.toMutableMap()

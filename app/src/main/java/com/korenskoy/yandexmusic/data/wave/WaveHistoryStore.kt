@@ -23,7 +23,8 @@ class WaveHistoryStore @Inject constructor(
         val atMs: Long
     )
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val cache = HashMap<String, List<Entry>>()
 
     @Synchronized
@@ -71,6 +72,23 @@ class WaveHistoryStore @Inject constructor(
     suspend fun clear(accountKey: String) = withContext(Dispatchers.IO) {
         synchronized(this@WaveHistoryStore) { cache.remove(accountKey) }
         prefs.edit().remove(keyFor(accountKey)).commit()
+    }
+
+    /** Moves provisional `temp_*` history to resolved [toKey] when the real UID arrives. */
+    @Suppress("UseKtx", "ApplySharedPref")
+    suspend fun migrateIfNeeded(fromKey: String, toKey: String) = withContext(Dispatchers.IO) {
+        if (fromKey == toKey || fromKey.isBlank() || toKey.isBlank()) return@withContext
+        val oldRaw = prefs.getString(keyFor(fromKey), null) ?: return@withContext
+        val existing = prefs.getString(keyFor(toKey), null)
+        if (existing.isNullOrBlank()) {
+            prefs.edit().putString(keyFor(toKey), oldRaw).remove(keyFor(fromKey)).commit()
+            synchronized(this@WaveHistoryStore) {
+                cache.remove(fromKey)?.let { cache[toKey] = it }
+            }
+        } else {
+            prefs.edit().remove(keyFor(fromKey)).commit()
+            synchronized(this@WaveHistoryStore) { cache.remove(fromKey) }
+        }
     }
 
     private fun loadActiveEntries(accountKey: String, nowMs: Long): List<Entry> {

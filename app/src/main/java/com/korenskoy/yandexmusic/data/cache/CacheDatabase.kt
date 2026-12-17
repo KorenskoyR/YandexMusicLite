@@ -49,11 +49,34 @@ interface CacheDao {
     @Upsert
     suspend fun upsertTracks(tracks: List<TrackEntity>)
 
+    @Upsert
+    suspend fun upsertTrack(track: TrackEntity)
+
     @Insert
     suspend fun insertItems(items: List<ListItemEntity>)
 
+    @Insert
+    suspend fun insertItem(item: ListItemEntity)
+
     @Query("DELETE FROM list_items WHERE owner = :owner AND list = :list")
     suspend fun deleteList(owner: String, list: String)
+
+    @Query("DELETE FROM list_items WHERE owner = :owner AND list = :list AND trackId = :trackId")
+    suspend fun deleteTrackFromList(owner: String, list: String, trackId: String)
+
+    @Query("SELECT MIN(position) FROM list_items WHERE owner = :owner AND list = :list")
+    suspend fun minPosition(owner: String, list: String): Int?
+
+    /** Inserts [track] at the head of [list] without rewriting all existing entries. */
+    @Transaction
+    suspend fun prependTrackToList(owner: String, list: String, track: TrackEntity): Boolean {
+        val currentMin = minPosition(owner, list)
+        if (currentMin == Int.MIN_VALUE) return false
+        upsertTrack(track)
+        deleteTrackFromList(owner, list, track.id)
+        insertItem(ListItemEntity(owner, list, (currentMin ?: 0) - 1, track.id))
+        return true
+    }
 
     /** Replaces a list in one transaction: a crash never leaves it half written. */
     @Transaction

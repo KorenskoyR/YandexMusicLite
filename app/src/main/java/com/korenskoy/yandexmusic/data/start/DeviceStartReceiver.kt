@@ -112,7 +112,7 @@ class DeviceStartReceiver : BroadcastReceiver() {
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
+            ).putExtra(MainActivity.EXTRA_AUTO_LAUNCH, true)
             if (mayOpenItself(context)) {
                 VisiblePixel.around(context) {
                     try {
@@ -141,7 +141,7 @@ class DeviceStartReceiver : BroadcastReceiver() {
                     .setName(context.getString(R.string.autostart_channel))
                     .build()
             )
-            val tap = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val tap = PendingIntent.getActivity(context, NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(context.getString(R.string.autostart_title))

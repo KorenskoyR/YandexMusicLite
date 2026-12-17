@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import com.korenskoy.yandexmusic.BuildConfig
 import com.korenskoy.yandexmusic.MainActivity
 import com.korenskoy.yandexmusic.R
@@ -23,7 +24,11 @@ class UpdatedReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         runCatching { AppUpdateCacheCleaner.clearCacheIfUpdated(context) }
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        val prefs = context.getSharedPreferences(SessionInstaller.INSTALL_PREFS, Context.MODE_PRIVATE)
+        val installedAt = prefs.getLong(SessionInstaller.KEY_OUR_INSTALL_AT_MS, 0L)
+        val initiatedByUs = installedAt > 0L && (System.currentTimeMillis() - installedAt) in 0L..OUR_INSTALL_WINDOW_MS
+        if (installedAt > 0L) prefs.edit { remove(SessionInstaller.KEY_OUR_INSTALL_AT_MS) }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && initiatedByUs) {
             try {
                 context.startActivity(open)
                 return
@@ -38,7 +43,7 @@ class UpdatedReceiver : BroadcastReceiver() {
                 .setName(context.getString(R.string.update_done_channel))
                 .build()
         )
-        val tap = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val tap = PendingIntent.getActivity(context, NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.update_done_title, BuildConfig.VERSION_NAME))
@@ -57,5 +62,6 @@ class UpdatedReceiver : BroadcastReceiver() {
         const val TAG = "UpdatedReceiver"
         const val CHANNEL_ID = "yandex_music_lite_updates"
         const val NOTIFICATION_ID = 7301
+        private const val OUR_INSTALL_WINDOW_MS = 10 * 60_000L
     }
 }

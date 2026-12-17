@@ -2,34 +2,40 @@ package com.korenskoy.yandexmusic.data.account
 
 import com.korenskoy.yandexmusic.data.crash.CrashLog
 import com.korenskoy.yandexmusic.data.download.AutoDownloadBaseline
+import com.korenskoy.yandexmusic.data.download.OfflineCollections
 import com.korenskoy.yandexmusic.data.download.OfflineDownloads
 import com.korenskoy.yandexmusic.data.download.OfflineSync
-import kotlinx.coroutines.CancellationException
-import android.util.Log
-import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
-import com.korenskoy.yandexmusic.data.download.DownloadScheduler
+import com.korenskoy.yandexmusic.data.network.NetworkMonitor
+import com.korenskoy.yandexmusic.data.network.TimeSync
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
+import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
+import com.korenskoy.yandexmusic.data.repository.LikedAlbumsRepository
 import com.korenskoy.yandexmusic.data.repository.LikedArtistsRepository
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
+import com.korenskoy.yandexmusic.data.repository.SearchHistoryRepository
 import com.korenskoy.yandexmusic.data.repository.UserPlaylistsRepository
-import com.korenskoy.yandexmusic.data.repository.LikedAlbumsRepository
+import com.korenskoy.yandexmusic.data.wave.WaveHistoryStore
 import com.korenskoy.yandexmusic.data.wave.WaveTuningStore
-import com.korenskoy.yandexmusic.data.network.NetworkMonitor
-import com.korenskoy.yandexmusic.data.player.LinkState
-import com.korenskoy.yandexmusic.domain.model.PLUS_OFFLINE_GRACE_MS
-import android.os.SystemClock
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
+import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+import android.os.SystemClock
+import android.util.Log
+import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
+import com.korenskoy.yandexmusic.data.download.DownloadScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,9 +44,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Outcome of the latest Yandex Plus verification attempt (used by [NoPlusScreen]). */
+enum class PlusCheckOutcome {
+    ConfirmedActive,
+    ConfirmedMissing,
+    NetworkOrServerError
+}
 
 /**
  * The signed-in session: syncing the user's data, and switching or leaving accounts. Everything that
@@ -65,8 +80,11 @@ class AccountSessionManager @Inject constructor(
     private val downloadManager: TrackDownloadManager,
     private val downloadScheduler: DownloadScheduler,
     private val offline: OfflineDownloads,
+    private val offlineCollections: OfflineCollections,
     private val offlineSync: OfflineSync,
     private val autoDownloadBaseline: AutoDownloadBaseline,
+    private val searchHistoryRepository: SearchHistoryRepository,
+    private val waveHistoryStore: WaveHistoryStore,
     private val httpClient: dagger.Lazy<okhttp3.OkHttpClient>
 ) {
     /** Syncs outlive any screen. */
@@ -82,6 +100,12 @@ class AccountSessionManager @Inject constructor(
 
     private val _startupPlusChecked = MutableStateFlow(false)
     val startupPlusChecked: StateFlow<Boolean> = _startupPlusChecked.asStateFlow()
+
+    private val _lastPlusOutcome = MutableStateFlow<PlusCheckOutcome?>(null)
+    val lastPlusOutcome: StateFlow<PlusCheckOutcome?> = _lastPlusOutcome.asStateFlow()
+
+    private val statusMutex = Mutex()
+    private var statusJob: Deferred<Unit>? = null
 
     init {
         // Re-verify subscription immediately when internet connectivity is restored (#23).
@@ -115,6 +139,7 @@ class AccountSessionManager @Inject constructor(
 
     /** Cached library and playlists, shown before any network. */
     suspend fun loadCached() {
+        offlineCollections.ensureLoaded()
         libraryRepository.loadCached()
         playlistsRepository.loadCached()
         albumsRepository.loadCached()
@@ -193,39 +218,87 @@ class AccountSessionManager @Inject constructor(
         }
     }
 
-    /** Refreshes account subscription status (hasPlus) and profile info from the server. */
-    suspend fun refreshAccountStatus() = withContext(Dispatchers.IO) {
-        if (authRepository.getToken().isNullOrEmpty()) return@withContext
-        val active = authRepository.getActiveAccount() ?: return@withContext
+    /** Refreshes account subscription status (hasPlus) and profile info from the server (single-flight). */
+    suspend fun refreshAccountStatus() {
+        val active = authRepository.getActiveAccount() ?: return
+        if (active.token.isBlank()) return
+        val running = statusMutex.withLock {
+            statusJob?.takeIf { it.isActive } ?: scope.async(Dispatchers.IO) {
+                doRefreshAccountStatus(active.uid, active.token)
+            }.also { statusJob = it }
+        }
+        try {
+            running.await()
+        } catch (e: CancellationException) {
+            if (authRepository.getActiveAccount()?.uid != active.uid) return
+            throw e
+        }
+    }
+
+    private suspend fun cancelStatusRefresh() {
+        statusMutex.withLock {
+            statusJob?.cancel()
+            statusJob = null
+        }
+    }
+
+    private suspend fun doRefreshAccountStatus(requestUid: String, requestToken: String) {
         _plusCheckInProgress.value = true
         try {
-            val status = api.getAccountStatus().result ?: return@withContext
+            val status = api.getAccountStatus().result ?: run {
+                _lastPlusOutcome.value = PlusCheckOutcome.NetworkOrServerError
+                return
+            }
             val avatar = status.avatarUrl ?: runCatching { api.getYandexLoginInfo().avatarUrl }.getOrNull()
-            val plusRes = status.resolvePlusStatus()
-            val checkedAt = if (plusRes.known) System.currentTimeMillis() else active.plusCheckedAt
-            val updated = active.copy(
-                // The server has just said who this is: a provisional id gives way to the real one
-                uid = status.uidString.takeIf { !active.hasRealUid && it.isNotEmpty() } ?: active.uid,
-                displayName = status.displayUserName.ifBlank { active.displayName },
-                login = status.account?.login?.ifBlank { active.login } ?: active.login,
-                avatarUrl = avatar ?: active.avatarUrl,
-                hasPlus = if (plusRes.known) plusRes.hasPlus else active.hasPlus,
-                plusCheckedAt = checkedAt,
-                plusExpiresAt = if (plusRes.known) plusRes.expiresAtMs else active.plusExpiresAt
-            )
-            authRepository.saveOrUpdateAccount(updated)
-            _startupPlusChecked.value = true
-            if (!updated.hasVerifiedActivePlus()) {
+            val nowMs = TimeSync.currentTimeMillis()
+            val plusRes = status.resolvePlusStatus(nowMs)
+            val updated = authRepository.updateAccountIfPresent(requestUid, requestToken) { current ->
+                val resolvedUid = status.uidString.takeIf { !current.hasRealUid && UserAccount.isRealUid(it) } ?: current.uid
+                current.copy(
+                    uid = resolvedUid,
+                    displayName = status.displayUserName.ifBlank { current.displayName },
+                    login = status.account?.login?.ifBlank { current.login } ?: current.login,
+                    avatarUrl = avatar ?: current.avatarUrl,
+                    hasPlus = if (plusRes.known) plusRes.hasPlus else current.hasPlus,
+                    plusCheckedAt = if (plusRes.known) nowMs else current.plusCheckedAt,
+                    plusExpiresAt = if (plusRes.known) plusRes.expiresAtMs else current.plusExpiresAt
+                )
+            } ?: return
+
+            if (requestUid != updated.uid && UserAccount.isRealUid(updated.uid)) {
+                migrateProvisionalProfile(requestUid, updated.uid)
+            }
+            val stillActive = authRepository.getActiveAccount()?.uid == updated.uid
+            if (plusRes.known) {
+                if (stillActive) _startupPlusChecked.value = true
+                _lastPlusOutcome.value = if (updated.hasVerifiedActivePlus(nowMs)) {
+                    PlusCheckOutcome.ConfirmedActive
+                } else {
+                    PlusCheckOutcome.ConfirmedMissing
+                }
+            } else {
+                _lastPlusOutcome.value = PlusCheckOutcome.NetworkOrServerError
+            }
+            if (stillActive && !updated.hasVerifiedActivePlus(nowMs)) {
                 withContext(Dispatchers.Main.immediate) { playbackController.stopForMissingPlus() }
             }
             Log.i(TAG, "Account status refreshed: hasPlus=${updated.hasPlus} (known=${plusRes.known}, expiresAt=${plusRes.expiresAtMs})")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            _lastPlusOutcome.value = PlusCheckOutcome.NetworkOrServerError
             Log.d(TAG, "Account status refresh: ${e.message}")
         } finally {
             _plusCheckInProgress.value = false
         }
+    }
+
+    private suspend fun migrateProvisionalProfile(oldUid: String, newUid: String) {
+        settingsRepository.migrateProfile(oldUid, newUid)
+        appEqualizer.migrateProfile(oldUid, newUid)
+        radioRepository.migrateProfile(oldUid, newUid)
+        waveTuningStore.migrateIfNeeded(oldUid, newUid)
+        waveHistoryStore.migrateIfNeeded(oldUid, newUid)
     }
 
     /** Verifies Plus on startup / foreground; runs without throttling until confirmed in this process session. */
@@ -251,69 +324,101 @@ class AccountSessionManager @Inject constructor(
         refreshAccountStatus()
     }
 
+    /** Unified sign-in / add-account flow: isolates the new session and evicts HTTP cache before syncing. */
+    suspend fun onSignedInWithToken(token: String) {
+        if (token.isBlank()) return
+        cancelStatusRefresh()
+        withContext(Dispatchers.Main.immediate) { playbackController.stopAndClear() }
+        authRepository.saveToken(token)
+        val folder = authRepository.getActiveAccount()?.folderName ?: "default"
+        withContext(Dispatchers.Main.immediate) { playbackController.resetForAccount(folder) }
+        resetUserData(clearBaselineFile = false)
+        offlineCollections.reload()
+        loadCached()
+        syncAll()
+    }
+
     suspend fun switchAccount(uid: String) {
+        cancelStatusRefresh()
         playbackController.stopAndClear()
         if (!authRepository.switchAccount(uid)) return
         // Wave queue, listening history, likes and playlists are per user
         playbackController.resetForAccount(authRepository.getActiveAccount()?.folderName ?: "default")
-        resetUserData()
-        libraryRepository.loadCached()
-        _startupPlusChecked.value = false
+        resetUserData(clearBaselineFile = false)
+        offlineCollections.reload()
+        loadCached()
         syncAll()
     }
 
     /** Signs out of the active account (its cache and profile settings go too) and moves to the next saved one, if any. */
     suspend fun logoutCurrent() {
+        cancelStatusRefresh()
         val current = authRepository.getActiveAccount()
         playbackController.resetForAccount(null)
         withContext(Dispatchers.IO) { cacheManager.clearUserCache(current?.folderName ?: "default") }
-        current?.uid?.let { uid ->
-            clearProfileData(uid)
-            authRepository.removeAccount(uid)
+        current?.let { acc ->
+            clearProfileData(acc.uid, acc.folderName)
+            authRepository.removeAccount(acc.uid)
         }
 
         val next = authRepository.getActiveAccount()
-        if (next != null) switchAccount(next.uid) else resetUserData()
+        if (next != null) switchAccount(next.uid) else resetUserData(clearBaselineFile = false)
     }
 
     suspend fun logoutAll() {
-        val allUids = authRepository.getAllAccounts().map { it.uid }
+        cancelStatusRefresh()
+        val all = authRepository.getAllAccounts()
         playbackController.resetForAccount(null)
         withContext(Dispatchers.IO) { cacheManager.clearAllUserCaches() }
-        allUids.forEach { clearProfileData(it) }
+        all.forEach { clearProfileData(it.uid, it.folderName) }
         authRepository.clearAllAccounts()
-        resetUserData()
+        resetUserData(clearBaselineFile = true)
     }
 
     suspend fun removeAccount(uid: String) {
+        cancelStatusRefresh()
         val target = authRepository.getAllAccounts().firstOrNull { it.uid == uid }
         if (target != null) withContext(Dispatchers.IO) { cacheManager.clearUserCache(target.folderName) }
         if (authRepository.getActiveAccount()?.uid == uid) {
             logoutCurrent()
         } else {
-            clearProfileData(uid)
+            clearProfileData(uid, target?.folderName)
             authRepository.removeAccount(uid)
         }
     }
 
-    private suspend fun clearProfileData(uid: String) {
+    private suspend fun clearProfileData(uid: String, folderName: String?) {
         settingsRepository.clearProfileSettings(uid)
         appEqualizer.clearProfile(uid)
         radioRepository.clearProfile(uid)
         waveTuningStore.clear(uid)
+        waveHistoryStore.clear(uid)
+        if (!folderName.isNullOrBlank()) {
+            if (folderName != uid) {
+                waveTuningStore.clear(folderName)
+                waveHistoryStore.clear(folderName)
+            }
+            searchHistoryRepository.clearProfile(folderName)
+            autoDownloadBaseline.clearForFolder(folderName)
+            offlineCollections.clearForFolder(folderName)
+        }
     }
 
     /**
      * Drops the active user's cached lists and downloaded tracks (kept playlists included) no other saved
-     * account has liked, then reloads.
+     * account has liked or kept, then reloads.
      */
     suspend fun clearMusicCache() {
         withContext(Dispatchers.IO) {
-            val activeUid = authRepository.getActiveAccount()?.uid
-            cacheManager.clearUserCache(activeFolder)
-            val protectedTrackIds = authRepository.getAllAccounts()
+            val active = authRepository.getActiveAccount()
+            val activeUid = active?.uid
+            val folder = active?.folderName ?: "default"
+            cacheManager.clearUserCache(folder)
+            val otherLikes = authRepository.getAllAccounts()
                 .filter { it.uid != activeUid }
                 .flatMapTo(mutableSetOf()) { other -> cacheManager.loadLikedTracks(other.folderName).map { it.idString } }
+            val otherKept = offlineCollections.allKeptTrackIdsExcept(folder)
+            val protectedTrackIds = otherLikes + otherKept
             val kept = offline.keptTrackIds()
             offline.forgetAll()
             (libraryRepository.likedTracks.value.map { it.idString } + kept)
@@ -325,14 +430,17 @@ class AccountSessionManager @Inject constructor(
     }
 
     private suspend fun reloadAfterCacheClear() {
-        resetUserData()
+        resetUserData(clearBaselineFile = true)
         playbackController.clearWaveKeepHistory()
         scope.launch { syncLikes() }
     }
 
-    private fun resetUserData() {
-        // Answers kept by the network cache belong to the account that asked: another one never gets them
-        scope.launch(Dispatchers.IO) {
+    private suspend fun resetUserData(clearBaselineFile: Boolean) {
+        cancelStatusRefresh()
+        _startupPlusChecked.value = false
+        _lastPlusOutcome.value = null
+        // Evict OkHttp cache synchronously on IO before any sync starts for the new account.
+        withContext(Dispatchers.IO) {
             runCatching { httpClient.get().cache?.evictAll() }.onFailure { Log.w(TAG, "Network cache not cleared", it) }
         }
         libraryRepository.resetForAccountChange()
@@ -340,17 +448,13 @@ class AccountSessionManager @Inject constructor(
         playlistsRepository.resetForAccountChange()
         albumsRepository.resetForAccountChange()
         artistsRepository.resetForAccountChange()
-        // "Only the new likes" counts from the likes of this account: another account's whole collection is not new
-        autoDownloadBaseline.clear()
+        if (clearBaselineFile) autoDownloadBaseline.clear() else autoDownloadBaseline.invalidateCache()
         // A sync of the account just left must not stand in for the new one's
         libraryJob?.cancel()
         libraryJob = null
         librarySyncedAt = null
         artistsSyncedAt = null
     }
-
-    private val activeFolder: String
-        get() = authRepository.getActiveAccount()?.folderName ?: "default"
 
     private companion object {
         const val TAG = "AccountSession"

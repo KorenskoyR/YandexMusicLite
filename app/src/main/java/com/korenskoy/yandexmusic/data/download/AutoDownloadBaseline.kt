@@ -95,6 +95,24 @@ class AutoDownloadBaseline internal constructor(
         cached = null
     }
 
+    /** Drops the in-memory pointer without deleting another account's baseline file on account switch. */
+    @Synchronized
+    fun invalidateCache() {
+        cachedFolder = UNSET_FOLDER
+        cached = null
+    }
+
+    /** Deletes the baseline file belonging to [folder] when that account signs out or is removed. */
+    @Synchronized
+    fun clearForFolder(folder: String?) {
+        if (folder.isNullOrBlank()) return
+        currentFile(folder).delete()
+        if (cachedFolder == folder) {
+            cachedFolder = UNSET_FOLDER
+            cached = null
+        }
+    }
+
     private companion object {
         const val FILE = "auto_download_baseline.txt"
         const val HEADER_V2 = "#v2"

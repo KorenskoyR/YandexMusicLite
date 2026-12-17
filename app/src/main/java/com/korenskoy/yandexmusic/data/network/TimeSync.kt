@@ -13,6 +13,10 @@ object TimeSync {
     var serverTimeOffsetSec: Long = 0L
         private set
 
+    @Volatile
+    var hasSynced: Boolean = false
+        private set
+
     private val httpDateFormats = object : ThreadLocal<List<SimpleDateFormat>>() {
         override fun initialValue(): List<SimpleDateFormat> {
             val gmt = TimeZone.getTimeZone("GMT")
@@ -27,6 +31,9 @@ object TimeSync {
     fun currentTimestampSec(nowMs: Long = System.currentTimeMillis()): Long =
         (nowMs / 1000L) + serverTimeOffsetSec
 
+    fun currentTimeMillis(nowMs: Long = System.currentTimeMillis()): Long =
+        nowMs + serverTimeOffsetSec * 1000L
+
     fun updateFromHttpDate(dateHeader: String?, localNowMs: Long = System.currentTimeMillis()) {
         if (dateHeader.isNullOrBlank()) return
         val trimmed = dateHeader.trim()
@@ -35,6 +42,7 @@ object TimeSync {
             val parsedMs = runCatching { fmt.parse(trimmed)?.time }.getOrNull()
             if (parsedMs != null) {
                 serverTimeOffsetSec = (parsedMs - localNowMs) / 1000L
+                hasSynced = true
                 return
             }
         }
@@ -43,5 +51,6 @@ object TimeSync {
     @androidx.annotation.VisibleForTesting
     internal fun resetForTest() {
         serverTimeOffsetSec = 0L
+        hasSynced = false
     }
 }

@@ -403,8 +403,6 @@ class MainViewModel @Inject constructor(
         // The controller outlives this ViewModel; give it the library for "play liked" fallbacks.
         tracks.onEach { playbackController.updateLibrary(it) }.launchIn(viewModelScope)
 
-        viewModelScope.launch { session.refreshProfileIfIncomplete() }
-
         // Cached library instantly, then exactly one network sync per authorization
         viewModelScope.launch {
             session.loadCached()
@@ -449,6 +447,7 @@ class MainViewModel @Inject constructor(
 
     /** Strict Plus gate (#23): requires active subscription verified <= 24h ago and not expired. */
     val plusBlocked: StateFlow<Boolean> = playbackController.plusBlocked
+    val plusCheckOutcome = session.lastPlusOutcome
 
     private val _plusChecking = MutableStateFlow(false)
     val plusChecking: StateFlow<Boolean> = combine(_plusChecking, session.plusCheckInProgress) { local, sessionBusy ->

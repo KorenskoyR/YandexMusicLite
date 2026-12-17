@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import retrofit2.HttpException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -224,12 +225,19 @@ class UserPlaylistsRepository @Inject constructor(
         val known = _playlists.value.takeIf { it.isNotEmpty() } ?: return@withLock
         var left = queue
         for (add in queue) {
+            if (activeFolder != folder) break
             try {
                 // A playlist deleted meanwhile takes its queued tracks with it
                 known.firstOrNull { it.kindString == add.kind }?.let { addTrack(it, add.track) }
             } catch (e: IOException) {
                 Log.w(TAG, "Still no connection for the queued playlist tracks", e)
                 break
+            } catch (e: HttpException) {
+                if (LibraryRepository.isRetryableHttpCode(e.code())) {
+                    Log.w(TAG, "Transient HTTP ${e.code()} for queued playlist tracks, keeping for retry")
+                    break
+                }
+                Log.e(TAG, "Queued track ${add.trackId} refused (HTTP ${e.code()}) for playlist ${add.kind}", e)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -333,6 +341,7 @@ class UserPlaylistsRepository @Inject constructor(
         loadedFolder = null
         _playlists.value = emptyList()
         _saved.value = emptyList()
+        _pendingAdds.value = emptyList()
     }
 
     enum class AddTrackResult { ADDED, ALREADY_THERE }

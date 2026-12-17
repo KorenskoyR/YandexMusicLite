@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import com.korenskoy.yandexmusic.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,35 +94,43 @@ object AppIntegrity {
 
     fun probeBoot(context: Context) {
         if (BuildConfig.DEBUG) return
-        val report = runCatching { inspectContext(context) }.getOrNull()
-        if (report == null || !report.isValid) _tampered.value = true
+        val appContext = context.applicationContext
+        probeScope.launch { evaluateAndRecord(appContext) }
     }
 
     fun probePlayback(context: Context) {
         if (BuildConfig.DEBUG) return
-        val expected = expectedSha256()
-        val signers = runCatching { readSignerSha256(context) }.getOrNull().orEmpty()
-        val pkgOk = context.packageName == expectedPackageName()
-        if (!pkgOk || signers.none { MessageDigest.isEqual(it, expected) }) {
-            _tampered.value = true
-        }
+        val appContext = context.applicationContext
+        probeScope.launch { evaluateAndRecord(appContext) }
     }
 
     fun probeUi(context: Context) {
         if (BuildConfig.DEBUG || cachedProbeDone) return
         cachedProbeDone = true
         val appContext = context.applicationContext
-        probeScope.launch {
-            val report = runCatching { inspectContext(appContext) }.getOrNull()
-            if (report == null || !report.isValid) {
-                _tampered.value = true
-            }
+        probeScope.launch { evaluateAndRecord(appContext) }
+    }
+
+    private fun evaluateAndRecord(context: Context) {
+        val result = runCatching { inspectContext(context) }
+        val report = result.getOrElse { err ->
+            // Transient PackageManager/Binder failures (e.g. DeadObjectException) must never set irreversible tampered state.
+            Log.w("AppIntegrity", "Integrity probe failed transiently", err)
+            return
+        }
+        if (report != null && !report.isValid) {
+            _tampered.value = true
         }
     }
 
-    private fun inspectContext(context: Context): IntegrityReport {
+    internal fun shouldMarkTampered(probeResult: Result<IntegrityReport?>): Boolean {
+        val report = probeResult.getOrNull() ?: return false
+        return !report.isValid
+    }
+
+    private fun inspectContext(context: Context): IntegrityReport? {
         val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        val signers = readSignerSha256(context)
+        val signers = readSignerSha256(context) ?: return null
         return evaluateSnapshot(
             packageName = context.packageName,
             isDebuggableFlag = debuggable,
@@ -130,15 +139,19 @@ object AppIntegrity {
     }
 
     @Suppress("DEPRECATION")
-    private fun readSignerSha256(context: Context): List<ByteArray> {
+    private fun readSignerSha256(context: Context): List<ByteArray>? {
         val pm = context.packageManager
         val pkg = context.packageName
         val md = MessageDigest.getInstance("SHA-256")
         val rawSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
-            val signingInfo = info.signingInfo
-            val certs = signingInfo?.apkContentsSigners ?: signingInfo?.signingCertificateHistory
-            certs?.toList().orEmpty()
+            val signingInfo = info.signingInfo ?: return null
+            if (signingInfo.hasMultipleSigners()) {
+                // Multi-signer APK: never accept our key paired with a foreign signer.
+                signingInfo.apkContentsSigners?.toList().orEmpty().takeIf { it.size == 1 } ?: emptyList()
+            } else {
+                (signingInfo.signingCertificateHistory ?: signingInfo.apkContentsSigners)?.toList().orEmpty()
+            }
         } else {
             val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
             info.signatures?.toList().orEmpty()

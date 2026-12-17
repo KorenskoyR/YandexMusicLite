@@ -1,11 +1,13 @@
 package com.korenskoy.yandexmusic.data.dto
 
 import android.os.Build
-import kotlinx.serialization.Transient
-import kotlinx.serialization.json.JsonPrimitive
+import com.korenskoy.yandexmusic.data.network.TimeSync
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -27,8 +29,8 @@ data class InvocationInfoDto(
 
 @Serializable
 data class ErrorDto(
-    @SerialName("name") val name: String,
-    @SerialName("message") val message: String
+    @SerialName("name") val name: String = "",
+    @SerialName("message") val message: String = ""
 )
 
 @Serializable
@@ -40,7 +42,7 @@ data class AccountStatusResponseDto(
     @SerialName("subscription") val subscription: SubscriptionDto? = null
 ) {
     /** Result of evaluating Yandex Plus status and expiry from `/account/status`. */
-    fun resolvePlusStatus(nowMs: Long = System.currentTimeMillis()): PlusStatusResult {
+    fun resolvePlusStatus(nowMs: Long = TimeSync.currentTimeMillis()): PlusStatusResult {
         val autoExpires = (subscription?.autoRenewable.orEmpty() + subscription?.familyAutoRenewable.orEmpty())
             .filter { !it.finished }
             .mapNotNull { entry ->
@@ -68,13 +70,10 @@ data class AccountStatusResponseDto(
         get() = resolvePlusStatus().known
 
     val uidLong: Long?
-        get() = account?.uidLong ?: when (directUid) {
-            is JsonPrimitive -> directUid.content.toLongOrNull()
-            else -> null
-        }
+        get() = account?.uidLong ?: (directUid as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
     val uidString: String
         get() = account?.uidString?.takeIf { it.isNotEmpty() } ?: when (directUid) {
-            is JsonPrimitive -> directUid.content
+            is JsonPrimitive -> directUid.contentOrNull.orEmpty()
             null -> ""
             else -> directUid.toString()
         }
@@ -100,13 +99,10 @@ data class AccountDto(
     @SerialName("avatarUrl") val directAvatarUrl: String? = null
 ) {
     val uidLong: Long?
-        get() = when (uid) {
-            is JsonPrimitive -> uid.content.toLongOrNull()
-            else -> null
-        }
+        get() = (uid as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
     val uidString: String
         get() = when (uid) {
-            is JsonPrimitive -> uid.content
+            is JsonPrimitive -> uid.contentOrNull.orEmpty()
             null -> ""
             else -> uid.toString()
         }
@@ -185,11 +181,11 @@ data class TrackDetailsDto(
         get() = contentWarning.equals("explicit", ignoreCase = true)
 
     val idString: String
-        get() = if (id is JsonPrimitive) id.content else id.toString()
+        get() = if (id is JsonPrimitive) id.contentOrNull.orEmpty() else id.toString()
 
     /** Playlist edits address a track by the id + album pair. */
     val albumId: String?
-        get() = (albums.firstOrNull()?.id as? JsonPrimitive)?.content
+        get() = (albums.firstOrNull()?.id as? JsonPrimitive)?.contentOrNull
 }
 
 /** A track's credits: lines like "Исполнитель — Кино", "Использование ИИ — Трек полностью создан с использованием ИИ". */
@@ -259,11 +255,11 @@ data class UserPlaylistDto(
         get() = visibility == "public"
 
     val kindString: String
-        get() = (kind as? JsonPrimitive)?.content.orEmpty()
+        get() = (kind as? JsonPrimitive)?.contentOrNull.orEmpty()
 
     /** Whose playlist this is, as the server said; null for lists cached before 1.11. */
     val ownerUid: String?
-        get() = (uid as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "0" }
+        get() = (uid as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "0" }
 
     /** Cover template ("avatars.yandex.net/...%%"): the custom/first-track cover, else the mosaic's first tile. */
     val coverUri: String?
@@ -296,10 +292,10 @@ data class PlaylistTrackDto(
     @SerialName("chart") val chart: ChartPositionDto? = null
 ) {
     val trackId: String?
-        get() = track?.idString ?: (id as? JsonPrimitive)?.content
+        get() = track?.idString ?: (id as? JsonPrimitive)?.contentOrNull
 
     val albumIdString: String?
-        get() = (albumId as? JsonPrimitive)?.content ?: track?.albumId
+        get() = (albumId as? JsonPrimitive)?.contentOrNull ?: track?.albumId
 }
 
 @Serializable
@@ -310,7 +306,7 @@ data class ArtistDto(
     @SerialName("ogImage") val ogImage: String? = null
 ) {
     val idString: String?
-        get() = (id as? JsonPrimitive)?.content?.takeIf { it.isNotEmpty() && it != "0" }
+        get() = (id as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() && it != "0" }
 
     val coverUri: String?
         get() = cover?.uri ?: ogImage
@@ -328,7 +324,7 @@ data class AlbumDto(
     @SerialName("volumes") val volumes: List<List<TrackDetailsDto>> = emptyList()
 ) {
     val idString: String?
-        get() = (id as? JsonPrimitive)?.content
+        get() = (id as? JsonPrimitive)?.contentOrNull
 
     val tracks: List<TrackDetailsDto>
         get() = volumes.flatten()
@@ -342,7 +338,7 @@ data class LikedAlbumDto(
     @SerialName("album") val album: AlbumDto? = null
 ) {
     val idString: String?
-        get() = (id as? JsonPrimitive)?.content ?: album?.idString
+        get() = (id as? JsonPrimitive)?.contentOrNull ?: album?.idString
 }
 
 /** `users/{uid}/likes/playlists`: someone else's playlist saved to the collection. */
@@ -391,7 +387,7 @@ data class LibraryTrackDto(
             if (track != null) return track.idString
             val element = id ?: trackId
             return when (element) {
-                is JsonPrimitive -> element.content
+                is JsonPrimitive -> element.contentOrNull.orEmpty()
                 null -> ""
                 else -> element.toString().trim('"')
             }
@@ -400,11 +396,11 @@ data class LibraryTrackDto(
 
 @Serializable
 data class DownloadInfoResponseDto(
-    @SerialName("codec") val codec: String,
-    @SerialName("bitrateInKbps") val bitrateInKbps: Int,
+    @SerialName("codec") val codec: String = "",
+    @SerialName("bitrateInKbps") val bitrateInKbps: Int = 0,
     @SerialName("gain") val gain: Boolean = false,
     @SerialName("preview") val preview: Boolean = false,
-    @SerialName("downloadInfoUrl") val downloadInfoUrl: String,
+    @SerialName("downloadInfoUrl") val downloadInfoUrl: String = "",
     @SerialName("direct") val direct: Boolean = false
 )
 

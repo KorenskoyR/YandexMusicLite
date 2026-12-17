@@ -28,8 +28,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -112,6 +114,9 @@ class MainActivity : ComponentActivity() {
     /** A widget asked for a page: its route, with a count so the same page asked again opens again. */
     private var tabSignal by mutableStateOf<Pair<Int, String>?>(null)
 
+    /** Incremented when the user taps an update notification ([EXTRA_OPEN_UPDATE]). */
+    private var openUpdateSignal by mutableIntStateOf(0)
+
     private fun takeWidgetAsks(intent: Intent?) {
         if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_START_WAVE, false)) waveSignal++
@@ -120,9 +125,10 @@ class MainActivity : ComponentActivity() {
 
     /**
      * This opening of the app: new when the activity is created afresh (from the launcher, after Back, after the
-     * system closed it), the same when it is only recreated. «Музыка при запуске» plays once for each.
+     * system closed it, or when woken by [DeviceStartReceiver] with [EXTRA_AUTO_LAUNCH]), the same when it is
+     * only recreated. «Музыка при запуске» plays once for each.
      */
-    private var launch = 0L
+    private var launch by mutableLongStateOf(0L)
 
     /** Recreated with a session on screen: the splash is skipped. */
     private var restored = false
@@ -215,6 +221,7 @@ class MainActivity : ComponentActivity() {
         launch = savedInstanceState?.getLong(KEY_LAUNCH) ?: android.os.SystemClock.elapsedRealtimeNanos()
         restored = savedInstanceState != null
         if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true && savedInstanceState == null) openPlayerSignal++
+        if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true && savedInstanceState == null) openUpdateSignal++
         if (savedInstanceState == null) intent?.let { playFromSearch(it) }
         if (savedInstanceState == null && intent?.action == ACTION_START_VOICE) voiceSignal++
         if (savedInstanceState == null) takeWidgetAsks(intent)
@@ -334,7 +341,15 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Box(Modifier.fillMaxSize().extraSafeInsetsPadding()) {
                         // Skip the splash when the app is re-entered with a session already on screen
-                        AppNavigation(skipSplash = restored, openPlayerSignal = openPlayerSignal, voiceSignal = voiceSignal, launch = launch, waveSignal = waveSignal, tabSignal = tabSignal)
+                        AppNavigation(
+                            skipSplash = restored,
+                            openPlayerSignal = openPlayerSignal,
+                            voiceSignal = voiceSignal,
+                            launch = launch,
+                            waveSignal = waveSignal,
+                            tabSignal = tabSignal,
+                            openUpdateSignal = openUpdateSignal
+                        )
                         if (tampered) {
                             TamperBannerOverlay()
                         }
@@ -425,7 +440,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_LAUNCH, false)) {
+            launch = android.os.SystemClock.elapsedRealtimeNanos()
+        }
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) openPlayerSignal++
+        if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE, false)) openUpdateSignal++
         if (intent.action == ACTION_START_VOICE) voiceSignal++
         takeWidgetAsks(intent)
         playFromSearch(intent)
@@ -459,6 +479,12 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_PLAYER = "open_player"
 
+        /** From [com.korenskoy.yandexmusic.data.updater.UpdateCheckWorker]: open the update dialog right away. */
+        const val EXTRA_OPEN_UPDATE = "open_update"
+
+        /** From [com.korenskoy.yandexmusic.data.start.DeviceStartReceiver]: treat wake as a fresh launch for startMusic. */
+        const val EXTRA_AUTO_LAUNCH = "auto_launch"
+
         /** From a widget with nothing playing: the app opens and «Моя волна» starts. */
         const val EXTRA_START_WAVE = "start_wave"
 
@@ -488,7 +514,8 @@ fun AppNavigation(
     voiceSignal: Int = 0,
     launch: Long = 0L,
     waveSignal: Int = 0,
-    tabSignal: Pair<Int, String>? = null
+    tabSignal: Pair<Int, String>? = null,
+    openUpdateSignal: Int = 0
 ) {
     val navController = rememberNavController()
     val mainViewModel: MainViewModel = hiltViewModel()
@@ -526,7 +553,7 @@ fun AppNavigation(
             AuthScreen(
                 onAuthSuccess = {
                     navController.navigate("main") {
-                        popUpTo("auth") { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                     }
                 }
             )
@@ -534,50 +561,73 @@ fun AppNavigation(
         composable("main") {
             val plusBlocked by mainViewModel.plusBlocked.collectAsStateWithLifecycle()
             val checking by mainViewModel.plusChecking.collectAsStateWithLifecycle()
+            val plusOutcome by mainViewModel.plusCheckOutcome.collectAsStateWithLifecycle()
             val activeAccount by mainViewModel.activeAccount.collectAsStateWithLifecycle()
             val isOnline by mainViewModel.isOnline.collectAsStateWithLifecycle()
-            when {
-                plusBlocked && activeAccount?.isPlusUnverified == true && checking -> {
-                    val palette = HiFi.palette
-                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop()
-                        androidx.compose.foundation.layout.Column(
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)
-                        ) {
-                            com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator(size = 32.dp)
-                            androidx.compose.material3.Text(
-                                text = androidx.compose.ui.res.stringResource(R.string.plus_checking_startup),
-                                color = palette.textSecondary
-                            )
+            val accountVm: AccountViewModel = hiltViewModel()
+            val allAccounts by accountVm.allAccounts.collectAsStateWithLifecycle()
+            var showAccountDialog by remember { mutableStateOf(false) }
+            var startupPickerHandled by rememberSaveable { mutableStateOf(false) }
+            Box(Modifier.fillMaxSize()) {
+                when {
+                    plusBlocked && activeAccount?.isPlusUnverified == true && checking -> {
+                        val palette = HiFi.palette
+                        Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                            com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop()
+                            androidx.compose.foundation.layout.Column(
+                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)
+                            ) {
+                                com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator(size = 32.dp)
+                                androidx.compose.material3.Text(
+                                    text = androidx.compose.ui.res.stringResource(R.string.plus_checking_startup),
+                                    color = palette.textSecondary
+                                )
+                            }
                         }
                     }
+                    plusBlocked -> {
+                        val account by accountVm.accountName.collectAsStateWithLifecycle()
+                        NoPlusScreen(
+                            account = account,
+                            checking = checking,
+                            onCheck = mainViewModel::recheckPlus,
+                            onOtherAccount = {
+                                if (allAccounts.size > 1) showAccountDialog = true else navController.navigate("auth")
+                            },
+                            onSignOut = accountVm::logoutCurrentAccount,
+                            offlineExpired = !isOnline && (activeAccount?.isPlusGraceExpired() != false),
+                            checkOutcome = plusOutcome
+                        )
+                    }
+                    else -> {
+                        MainScreen(
+                            viewModel = mainViewModel,
+                            openPlayerSignal = openPlayerSignal,
+                            voiceSignal = voiceSignal,
+                            launch = launch,
+                            waveSignal = waveSignal,
+                            tabSignal = tabSignal,
+                            openUpdateSignal = openUpdateSignal,
+                            accountVm = accountVm,
+                            onOpenAccounts = { showAccountDialog = true },
+                            onNavigateToAuth = {
+                                navController.navigate("auth")
+                            }
+                        )
+                    }
                 }
-                plusBlocked -> {
-                    val accountVm: AccountViewModel = hiltViewModel()
-                    val account by accountVm.accountName.collectAsStateWithLifecycle()
-                    NoPlusScreen(
-                        account = account,
-                        checking = checking,
-                        onCheck = mainViewModel::recheckPlus,
-                        onOtherAccount = { navController.navigate("auth") },
-                        onSignOut = accountVm::logoutCurrentAccount,
-                        offlineExpired = !isOnline && (activeAccount?.isPlusGraceExpired() != false)
-                    )
-                }
-                else -> {
-                    MainScreen(
-                        viewModel = mainViewModel,
-                        openPlayerSignal = openPlayerSignal,
-                        voiceSignal = voiceSignal,
-                        launch = launch,
-                        waveSignal = waveSignal,
-                        tabSignal = tabSignal,
-                        onNavigateToAuth = {
-                            navController.navigate("auth")
-                        }
-                    )
-                }
+                com.korenskoy.yandexmusic.presentation.main.AccountHost(
+                    accountVm = accountVm,
+                    showManagement = showAccountDialog,
+                    onCloseManagement = { showAccountDialog = false },
+                    startupPickerHandled = startupPickerHandled,
+                    onStartupPickerHandled = { startupPickerHandled = true },
+                    onAddAccount = {
+                        showAccountDialog = false
+                        navController.navigate("auth")
+                    }
+                )
             }
         }
     }

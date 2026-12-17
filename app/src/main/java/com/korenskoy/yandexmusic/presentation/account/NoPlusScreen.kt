@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.korenskoy.yandexmusic.R
+import com.korenskoy.yandexmusic.data.account.PlusCheckOutcome
 import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator
@@ -75,7 +76,8 @@ fun NoPlusScreen(
     onCheck: () -> Unit,
     onOtherAccount: () -> Unit,
     onSignOut: () -> Unit,
-    offlineExpired: Boolean = false
+    offlineExpired: Boolean = false,
+    checkOutcome: PlusCheckOutcome? = null
 ) {
     // Back on the screen (bought on the phone meanwhile): asked again by itself
     LifecycleResumeEffect(Unit) {
@@ -100,7 +102,7 @@ fun NoPlusScreen(
                     horizontalArrangement = Arrangement.spacedBy(56.dp)
                 ) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = false, offlineExpired = offlineExpired)
+                        Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = false, offlineExpired = offlineExpired, checkOutcome = checkOutcome)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         HiFiQrCode(PLUS_URL, 232.dp, stringResource(R.string.plus_qr_cd))
@@ -119,7 +121,7 @@ fun NoPlusScreen(
                         .widthIn(max = 560.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = true, offlineExpired = offlineExpired)
+                    Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = true, offlineExpired = offlineExpired, checkOutcome = checkOutcome)
                 }
             }
         }
@@ -135,7 +137,8 @@ private fun ColumnScope.Body(
     onOtherAccount: () -> Unit,
     onSignOut: () -> Unit,
     showBuy: Boolean,
-    offlineExpired: Boolean
+    offlineExpired: Boolean,
+    checkOutcome: PlusCheckOutcome? = null
 ) {
     val context = LocalContext.current
     val palette = HiFi.palette
@@ -173,7 +176,12 @@ private fun ColumnScope.Body(
             Spacer(Modifier.width(10.dp))
             Text(stringResource(R.string.plus_checking), color = palette.textSecondary, fontSize = 14.sp)
         } else if (checkedOnce) {
-            Text(stringResource(R.string.plus_still_none), color = palette.warning, fontSize = 14.sp, lineHeight = 20.sp)
+            val msgRes = if (checkOutcome == PlusCheckOutcome.NetworkOrServerError) {
+                R.string.plus_check_network_error
+            } else {
+                R.string.plus_still_none
+            }
+            Text(stringResource(msgRes), color = palette.warning, fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
     Text(stringResource(R.string.plus_hint), color = palette.textTertiary, fontSize = 13.sp, lineHeight = 19.sp)

@@ -736,6 +736,7 @@
     <string name="plus_checking">Проверяем…</string>
     <string name="plus_other_account">Другой аккаунт</string>
     <string name="plus_still_none">Подписки пока нет. Если только что оформили — проверьте через минуту.</string>
+    <string name="plus_check_network_error">Не удалось связаться с Яндексом. Проверьте подключение и попробуйте снова.</string>
     <string name="plus_hint">Без интернета приложение работает по последней проверке. Подписка оформляется и оплачивается только на сайте Яндекса.</string>
     <string name="plus_sign_out">Выйти из аккаунта</string>
     <string name="plus_disclaimer">Неофициальный клиент. Не связан с ООО «Яндекс». Все права на контент и товарные знаки принадлежат правообладателям.</string>

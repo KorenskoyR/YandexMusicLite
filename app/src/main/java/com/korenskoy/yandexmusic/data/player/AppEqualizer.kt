@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.korenskoy.yandexmusic.data.player.eq.EqDesign
 import com.korenskoy.yandexmusic.data.player.eq.EqSettings
+import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -30,15 +31,15 @@ import javax.inject.Singleton
 class AppEqualizer private constructor(
     context: Context,
     private val authRepository: AuthRepository?,
-    @Suppress("UNUSED_PARAMETER") internalTag: Byte
+    private val lazyLoad: Boolean
 ) {
     @Inject
     constructor(
         @ApplicationContext context: Context,
         authRepository: AuthRepository
-    ) : this(context, authRepository, 0)
+    ) : this(context, authRepository, lazyLoad = true)
 
-    constructor(context: Context) : this(context, null, 0)
+    constructor(context: Context) : this(context, null, lazyLoad = false)
 
     @Serializable
     data class Preset(
@@ -77,14 +78,18 @@ class AppEqualizer private constructor(
         val custom: List<Preset> = emptyList()
     )
 
-    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private val json = Json { ignoreUnknownKeys = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var loadedUid: String = activeUid()
 
-    private val _state = MutableStateFlow(loadFor(loadedUid))
+    @Volatile
+    private var initialLoaded = false
+
+    private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
     /**
@@ -96,6 +101,7 @@ class AppEqualizer private constructor(
         private set
 
     init {
+        if (lazyLoad) scope.launch { ensureLoadedOnInit() } else ensureLoadedOnInit()
         authRepository?.activeAccount
             ?.map { it?.uid?.takeIf { uid -> uid.isNotBlank() } ?: DEFAULT_UID }
             ?.distinctUntilChanged()
@@ -108,6 +114,15 @@ class AppEqualizer private constructor(
             }
     }
 
+    @Synchronized
+    private fun ensureLoadedOnInit() {
+        if (initialLoaded) return
+        initialLoaded = true
+        val uid = activeUid()
+        loadedUid = uid
+        publish(loadFor(uid))
+    }
+
     private fun activeUid(): String =
         authRepository?.getActiveAccount()?.uid?.takeIf { it.isNotBlank() } ?: DEFAULT_UID
 
@@ -115,7 +130,8 @@ class AppEqualizer private constructor(
 
     @Synchronized
     private fun switchProfile(uid: String) {
-        if (uid == loadedUid) return
+        if (initialLoaded && uid == loadedUid) return
+        initialLoaded = true
         loadedUid = uid
         publish(loadFor(uid))
     }
@@ -123,14 +139,15 @@ class AppEqualizer private constructor(
     @Synchronized
     private fun ensureCurrentProfile() {
         val uid = activeUid()
-        if (uid != loadedUid) {
+        if (!initialLoaded || uid != loadedUid) {
+            initialLoaded = true
             loadedUid = uid
             publish(loadFor(uid))
         }
     }
 
     private fun migrateLegacyIfNeeded(uid: String) {
-        if (uid == DEFAULT_UID) return
+        if (!UserAccount.isRealUid(uid)) return
         if (prefs.getBoolean(KEY_MIGRATED, false)) return
         val legacyRaw = prefs.getString(KEY, null)
         if (legacyRaw != null && prefs.getString(keyFor(uid), null) == null) {
@@ -170,8 +187,29 @@ class AppEqualizer private constructor(
         if (uid.isBlank()) return
         prefs.edit { remove(keyFor(uid)) }
         if (uid == activeUid()) {
+            initialLoaded = true
             loadedUid = uid
             publish(State())
+        }
+    }
+
+    /** Moves equalizer settings saved under provisional [oldUid] to resolved [newUid]. */
+    @Synchronized
+    fun migrateProfile(oldUid: String, newUid: String) {
+        val invalid = oldUid.isBlank() || newUid.isBlank() || oldUid == newUid
+        if (invalid || !UserAccount.isRealUid(newUid)) return
+        migrateLegacyIfNeeded(newUid)
+        val oldRaw = prefs.getString(keyFor(oldUid), null)
+        if (oldRaw != null) {
+            prefs.edit {
+                if (prefs.getString(keyFor(newUid), null) == null) putString(keyFor(newUid), oldRaw)
+                remove(keyFor(oldUid))
+            }
+        }
+        if (activeUid() == newUid) {
+            initialLoaded = true
+            loadedUid = newUid
+            publish(loadFor(newUid))
         }
     }
 

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.RadioStation
+import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,7 +59,7 @@ class RadioRepository private constructor(
     private fun lastKey(uid: String) = stringPreferencesKey("u_${uid}__last_station_id")
 
     private suspend fun ensureMigrated(uid: String) {
-        if (uid == DEFAULT_UID) return
+        if (!UserAccount.isRealUid(uid)) return
         val snapshot = context.radioDataStore.data
             .catch { exception -> if (exception is IOException) emit(emptyPreferences()) else throw exception }
             .first()
@@ -113,6 +114,24 @@ class RadioRepository private constructor(
         context.radioDataStore.edit { prefs ->
             prefs.remove(favoritesKey(uid))
             prefs.remove(lastKey(uid))
+        }
+    }
+
+    suspend fun migrateProfile(oldUid: String, newUid: String) {
+        val invalid = oldUid.isBlank() || newUid.isBlank() || oldUid == newUid
+        if (invalid || !UserAccount.isRealUid(newUid)) return
+        ensureMigrated(newUid)
+        context.radioDataStore.edit { prefs ->
+            prefs[favoritesKey(oldUid)]?.let { favs ->
+                val target = favoritesKey(newUid)
+                if (prefs[target] == null) prefs[target] = favs
+                prefs.remove(favoritesKey(oldUid))
+            }
+            prefs[lastKey(oldUid)]?.let { last ->
+                val target = lastKey(newUid)
+                if (prefs[target] == null) prefs[target] = last
+                prefs.remove(lastKey(oldUid))
+            }
         }
     }
 
