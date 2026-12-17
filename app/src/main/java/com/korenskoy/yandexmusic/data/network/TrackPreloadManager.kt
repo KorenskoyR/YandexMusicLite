@@ -92,7 +92,7 @@ class TrackPreloadManager(
         return exact ?: trackId?.let { qualities[it] }
     }
 
-    private fun rememberQuality(trackId: String?, urls: List<String>, quality: StreamQuality, updateTrackMap: Boolean = true) {
+    internal fun rememberQuality(trackId: String?, urls: List<String>, quality: StreamQuality, updateTrackMap: Boolean = true) {
         synchronized(urlQualitiesLock) {
             for (u in urls) {
                 urlQualities[u] = quality

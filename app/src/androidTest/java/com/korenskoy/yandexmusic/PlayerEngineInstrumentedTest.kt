@@ -59,7 +59,7 @@ class PlayerEngineInstrumentedTest {
         onMain {
             playerA = newPlayer()
             playerB = newPlayer()
-            repo = PlayerRepositoryImpl(playerA, playerB, downloads, preload, PlaybackWakeLockHelper(context))
+            repo = PlayerRepositoryImpl(playerA, playerB, preload, PlaybackWakeLockHelper(context))
         }
     }
 

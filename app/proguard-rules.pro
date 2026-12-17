@@ -1,26 +1,22 @@
 # ==============================================================================
-# YaMusic ProGuard / R8 Release Rules
+# YaMusic ProGuard / R8 Release Rules (R8 Full Mode, AGP 9.x)
 # ==============================================================================
 
-# General Optimization & Code Integrity
--keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
--keepclassmembers enum * { *; }
--dontnote **
+# General Attributes (deduplicated)
+-keepattributes *Annotation*, Signature, Exceptions, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
 
 # ------------------------------------------------------------------------------
-# 1. Strip Debug Logging in Release
+# 1. Strip Verbose / Debug Logging in Release (keep Log.i/w/e telemetry)
 # ------------------------------------------------------------------------------
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
     public static int d(...);
-    public static int i(...);
 }
 
 # ------------------------------------------------------------------------------
 # 2. KotlinX Serialization
 # ------------------------------------------------------------------------------
--keepattributes *Annotation*
 -keepclassmembers class * {
     @kotlinx.serialization.SerialName <fields>;
 }
@@ -40,66 +36,45 @@
     public static ** valueOf(java.lang.String);
 }
 
-# Keep all DTO, Domain Models and Updater
+# Keep DTOs, Domain Models and Updater payloads
 -keep class com.korenskoy.yandexmusic.data.dto.** { *; }
--keep class com.korenskoy.yandexmusic.data.cache.PlaybackSnapshot { *; }
 -keep class com.korenskoy.yandexmusic.data.updater.** { *; }
 -keep class com.korenskoy.yandexmusic.domain.model.** { *; }
--keep class com.korenskoy.yandexmusic.data.radio.** { *; }
+
+# Explicitly keep @Serializable models persisted outside data.dto / domain.model
+-keep class com.korenskoy.yandexmusic.data.ai.AiMarks$Entry { *; }
+-keep class com.korenskoy.yandexmusic.data.ai.AiMarks$Entry$** { *; }
+-keep class com.korenskoy.yandexmusic.data.ai.AiMarks$Store { *; }
+-keep class com.korenskoy.yandexmusic.data.ai.AiMarks$Store$** { *; }
+-keep class com.korenskoy.yandexmusic.data.cache.PlaybackSnapshot { *; }
+-keep class com.korenskoy.yandexmusic.data.cache.PlaybackSnapshot$** { *; }
+-keep class com.korenskoy.yandexmusic.data.download.OfflineCollection { *; }
+-keep class com.korenskoy.yandexmusic.data.download.OfflineCollection$** { *; }
+-keep class com.korenskoy.yandexmusic.data.local.LocalFolderScan$Tags { *; }
+-keep class com.korenskoy.yandexmusic.data.local.LocalFolderScan$Tags$** { *; }
+-keep class com.korenskoy.yandexmusic.data.local.LocalFolderScan$TagCache { *; }
+-keep class com.korenskoy.yandexmusic.data.local.LocalFolderScan$TagCache$** { *; }
+-keep class com.korenskoy.yandexmusic.data.player.AppEqualizer$Preset { *; }
+-keep class com.korenskoy.yandexmusic.data.player.AppEqualizer$Preset$** { *; }
+-keep class com.korenskoy.yandexmusic.data.player.AppEqualizer$Saved { *; }
+-keep class com.korenskoy.yandexmusic.data.player.AppEqualizer$Saved$** { *; }
+-keep class com.korenskoy.yandexmusic.data.reserve.ReserveEntry { *; }
+-keep class com.korenskoy.yandexmusic.data.reserve.ReserveEntry$** { *; }
 
 # ------------------------------------------------------------------------------
-# 3. Hilt & Dagger
+# 3. Hilt, Retrofit, Coroutines (Media3, OkHttp, Coil 3, Room, WorkManager,
+#    Glance, Palette, DataStore and Security Crypto ship consumer rules)
 # ------------------------------------------------------------------------------
 -keep class * extends dagger.hilt.internal.GeneratedComponent { *; }
 -keep class * implements dagger.hilt.internal.GeneratedComponent { *; }
--keep class androidx.hilt.navigation.compose.** { *; }
 -keepclassmembers class * {
     @javax.inject.Inject <init>(...);
     @dagger.Provides <methods>;
 }
-
-# ------------------------------------------------------------------------------
-# 4. Retrofit & OkHttp
-# ------------------------------------------------------------------------------
--keepattributes Signature
--keepattributes Exceptions
--dontwarn javax.annotation.**
--dontwarn kotlin.Unit
--keep class retrofit2.** { *; }
--keepclasseswithmembers class * {
+-keepclasseswithmembers interface * {
     @retrofit2.http.* <methods>;
 }
--keep class okhttp3.** { *; }
--dontwarn okhttp3.**
--dontwarn okio.**
-
-# ------------------------------------------------------------------------------
-# 5. Media3 & ExoPlayer
-# ------------------------------------------------------------------------------
--keep class androidx.media3.exoplayer.** { *; }
--keep class androidx.media3.session.** { *; }
--keep class androidx.media3.common.** { *; }
--keep class androidx.media3.datasource.** { *; }
--keep class androidx.media3.extractor.** { *; }
--keep class androidx.media3.exoplayer.hls.** { *; }
--keep class com.korenskoy.yandexmusic.data.player.** { *; }
-
-# ------------------------------------------------------------------------------
-# 6. Coil & Palette
-# ------------------------------------------------------------------------------
--keep class coil.** { *; }
--dontwarn coil.**
--keep class androidx.palette.graphics.** { *; }
-
-# ------------------------------------------------------------------------------
-# 7. AndroidX Security Crypto & Preferences
-# ------------------------------------------------------------------------------
--keep class androidx.security.crypto.** { *; }
--keep class androidx.datastore.preferences.** { *; }
-
-# ------------------------------------------------------------------------------
-# 8. Coroutines
-# ------------------------------------------------------------------------------
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory { *; }
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler { *; }
--dontwarn kotlinx.coroutines.**
+-dontwarn javax.annotation.**
+-dontwarn kotlin.Unit

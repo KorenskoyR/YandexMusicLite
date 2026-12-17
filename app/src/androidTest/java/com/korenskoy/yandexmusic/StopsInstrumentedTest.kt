@@ -156,7 +156,7 @@ class StopsInstrumentedTest {
         val downloads = TrackDownloadManager(context, okHttp)
         val preload = TrackPreloadManager(api, downloads, okHttp, NoAuth(), SoundMode(flowOf(false), {}, { true }))
         return onMain {
-            PlayerRepositoryImpl(newPlayer(renewing), newPlayer(renewing), downloads, preload, PlaybackWakeLockHelper(context), journal)
+            PlayerRepositoryImpl(newPlayer(renewing), newPlayer(renewing), preload, PlaybackWakeLockHelper(context), journal)
         }.also { repo = it }
     }
 
