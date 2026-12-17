@@ -37,6 +37,8 @@ sealed interface NextAction {
     data class PlayIndex(val index: Int) : NextAction
     /** End of My Wave: fetch more tracks and continue. */
     data object FetchMoreWave : NextAction
+    /** End of a finite playlist under [RepeatMode.OFF] on natural completion: stop instead of wrapping. */
+    data object Stop : NextAction
     /** Nothing to continue from: fall back to the liked tracks. */
     data object FallbackLibrary : NextAction
 }
@@ -97,7 +99,8 @@ object PlaybackQueue {
     /**
      * Resolves next track under [repeatMode]:
      * - [RepeatMode.ONE] repeats the current track on natural completion ([isAuto] = true); manual skip advances normally.
-     * - [RepeatMode.OFF] and [RepeatMode.ALL] preserve playlist wrap-around to index 0 so music never stops unexpectedly.
+     * - [RepeatMode.OFF] stops at the end of a finite playlist on natural completion ([NextAction.Stop]).
+     * - [RepeatMode.ALL] loops finite playlists back to the first playable track.
      */
     fun <T> nextActionForRepeat(
         queue: List<T>,
@@ -110,21 +113,38 @@ object PlaybackQueue {
         if (isAuto && repeatMode == RepeatMode.ONE && currentIndex in queue.indices) {
             return NextAction.PlayIndex(currentIndex)
         }
+        val stopAtEnd = isAuto && repeatMode == RepeatMode.OFF && source != PlaylistSource.VIBE
+        if (stopAtEnd && currentIndex in queue.indices) {
+            val allSkipped = queue.none { !skip(it) }
+            if (allSkipped) {
+                return if (currentIndex + 1 < queue.size) NextAction.PlayIndex(currentIndex + 1) else NextAction.Stop
+            }
+            val nextIdx = nextMatching(queue, currentIndex) { !skip(it) }
+            return if (nextIdx != null) NextAction.PlayIndex(nextIdx) else NextAction.Stop
+        }
         return nextAction(queue, currentIndex, source, skip)
     }
 
     /**
      * What will really play after [currentIndex], by the same rule as "next": tracks [skip] rejects are
-     * passed over, a playlist goes on from its start, the wave stops at what it has fetched. At most
-     * [limit] tracks, never the current one, never one twice.
+     * passed over, [RepeatMode.OFF] stops at the end of a finite playlist, [RepeatMode.ALL] wraps to start,
+     * and the wave stops at what it has fetched. At most [limit] tracks, never the current one, never one twice.
      */
-    fun <T> upcoming(queue: List<T>, currentIndex: Int, source: PlaylistSource, limit: Int, skip: (T) -> Boolean): List<T> {
+    fun <T> upcoming(
+        queue: List<T>,
+        currentIndex: Int,
+        source: PlaylistSource,
+        limit: Int,
+        repeatMode: RepeatMode = RepeatMode.ALL,
+        skip: (T) -> Boolean
+    ): List<T> {
         if (currentIndex !in queue.indices) return emptyList()
         val result = mutableListOf<T>()
         val seen = mutableSetOf(currentIndex)
         var index = currentIndex
+        val effectiveMode = if (repeatMode == RepeatMode.ONE) RepeatMode.ALL else repeatMode
         while (result.size < limit) {
-            val next = nextAction(queue, index, source, skip) as? NextAction.PlayIndex ?: break
+            val next = nextActionForRepeat(queue, index, source, effectiveMode, isAuto = true, skip = skip) as? NextAction.PlayIndex ?: break
             if (!seen.add(next.index)) break
             result += queue[next.index]
             index = next.index

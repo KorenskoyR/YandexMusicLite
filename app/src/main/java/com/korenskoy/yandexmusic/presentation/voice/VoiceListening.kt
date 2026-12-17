@@ -1,7 +1,10 @@
 package com.korenskoy.yandexmusic.presentation.voice
 
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -51,29 +54,49 @@ sealed interface Listening {
  * One listening at a time through the device's speech recognition service. Used on the main thread, as the
  * service asks; [stop] lets the microphone go.
  */
-internal class RecognizerSession(private val context: Context) {
+internal class RecognizerSession(context: Context) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var held = false
+    private var finished = true
+    private var timeoutTask: Runnable? = null
 
     fun start(onState: (Listening) -> Unit) {
         stop()
-        VoiceListeningState.active = true
-        val r = runCatching {
-            val chosen = VoiceInput.chosen(VoiceInput.recognizers(context), VoiceInput.savedRecognizer(context))?.component()
-            if (chosen != null) SpeechRecognizer.createSpeechRecognizer(context, chosen) else SpeechRecognizer.createSpeechRecognizer(context)
-        }
-            .onFailure { Log.w(TAG, "No speech recognizer", it) }
-            .getOrNull()
+        VoiceListeningState.begin()
+        held = true
+        finished = false
+        val r = createRecognizer()
         if (r == null) {
+            finished = true
+            release()
             onState(Listening.Failed(Listening.Why.OTHER))
             return
         }
         recognizer = r
         var partial = ""
         var level = 0f
+        fun finish(state: Listening) {
+            if (finished) return
+            finished = true
+            release()
+            onState(state)
+        }
+        val timeout = Runnable {
+            if (finished) return@Runnable
+            val spoken = partial.trim()
+            finish(if (spoken.isNotEmpty()) Listening.Heard(spoken) else Listening.Missed)
+        }
+        timeoutTask = timeout
+        mainHandler.postDelayed(timeout, HEARING_TIMEOUT_MS)
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = onState(Listening.Hearing(partial, level))
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (!finished) onState(Listening.Hearing(partial, level))
+            }
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) {
+                if (finished) return
                 level = Listening.levelOf(rmsdB)
                 onState(Listening.Hearing(partial, level))
             }
@@ -81,39 +104,57 @@ internal class RecognizerSession(private val context: Context) {
             override fun onEndOfSpeech() = Unit
             override fun onError(error: Int) {
                 Log.i(TAG, "Recognition error $error")
-                release()
-                onState(Listening.ofError(error))
+                finish(Listening.ofError(error))
             }
             override fun onResults(results: Bundle?) {
                 val text = firstOf(results)
-                release()
-                onState(if (text.isNullOrBlank()) Listening.Missed else Listening.Heard(text))
+                finish(if (text.isNullOrBlank()) Listening.Missed else Listening.Heard(text))
             }
             override fun onPartialResults(partialResults: Bundle?) {
+                if (finished) return
                 firstOf(partialResults)?.takeIf { it.isNotBlank() }?.let { partial = it }
                 onState(Listening.Hearing(partial, level))
             }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
-        runCatching { r.startListening(VoiceInput.listeningIntent(context)) }.onFailure {
+        runCatching { r.startListening(VoiceInput.listeningIntent(appContext)) }.onFailure {
             Log.w(TAG, "Listening did not start", it)
-            release()
-            onState(Listening.Failed(Listening.Why.OTHER))
+            finish(Listening.Failed(Listening.Why.OTHER))
         }
     }
 
+    private fun createRecognizer(): SpeechRecognizer? = runCatching {
+        val saved = VoiceInput.savedRecognizer(appContext)
+        val explicit = if (saved != null) VoiceInput.recognizers(appContext).firstOrNull { it.id == saved }?.component() else null
+        when {
+            explicit != null -> SpeechRecognizer.createSpeechRecognizer(appContext, explicit)
+            else -> runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull()
+                ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+                } else {
+                    null
+                }
+        }
+    }.onFailure { Log.w(TAG, "No speech recognizer", it) }.getOrNull()
+
     /** Stops listening and lets the microphone go; nothing more is told. */
     fun stop() {
-        recognizer?.let { r ->
-            runCatching { r.cancel() }
-            r.setRecognitionListener(null)
-        }
+        finished = true
+        recognizer?.let { r -> runCatching { r.cancel() } }
         release()
     }
 
     private fun release() {
-        VoiceListeningState.active = false
-        recognizer?.let { runCatching { it.destroy() } }
+        timeoutTask?.let { mainHandler.removeCallbacks(it) }
+        timeoutTask = null
+        if (held) {
+            held = false
+            VoiceListeningState.end()
+        }
+        recognizer?.let { r ->
+            runCatching { r.setRecognitionListener(null) }
+            runCatching { r.destroy() }
+        }
         recognizer = null
     }
 
@@ -121,5 +162,6 @@ internal class RecognizerSession(private val context: Context) {
 
     private companion object {
         const val TAG = "VoiceListening"
+        const val HEARING_TIMEOUT_MS = 14_000L
     }
 }

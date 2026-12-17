@@ -245,7 +245,19 @@ object PlayerModule {
         playerB.addAnalyticsListener(analyticsListenerFor { playerB })
         return PlayerRepositoryImpl(
             playerA, playerB, downloadManager, preloadManager, wakeLockHelper, journal,
-            readArtwork = { uri -> context.contentResolver.openInputStream(uri.toUri())?.use { it.readBytes() } },
+            readArtwork = { uri ->
+                context.contentResolver.openInputStream(uri.toUri())?.use { input ->
+                    val maxBytes = 256 * 1024
+                    val buf = ByteArray(maxBytes + 1)
+                    var total = 0
+                    while (total < buf.size) {
+                        val n = input.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                    if (total in 1..maxBytes) buf.copyOf(total) else null
+                }
+            },
             flows = flows,
             outputRoute = { AudioOutputs.current(context) },
             fetchArtwork = { coverUrl ->

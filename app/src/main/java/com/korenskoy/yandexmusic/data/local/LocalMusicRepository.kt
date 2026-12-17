@@ -21,14 +21,17 @@ import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,30 +80,37 @@ class LocalMusicRepository internal constructor(
     private val _library = MutableStateFlow(Library())
     val library: StateFlow<Library> = _library.asStateFlow()
 
-    private val requests = Channel<Unit>(Channel.CONFLATED)
+    private val requests = MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     @Volatile
     private var byId: Map<String, LocalTrack> = emptyMap()
 
     init {
         scope.launch {
-            while (true) {
-                requests.receive()
-                // A storage that misbehaves must not take the list (or the app) down: what is known stays
-                runCatching { readAll() }.onFailure { e ->
+            var first = true
+            requests.collectLatest {
+                // Changes come in bursts (a drive mounting reports every file): cancel superseded scans and settle
+                if (!first) delay(SETTLE_MS)
+                first = false
+                try {
+                    readAll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                    // A storage that misbehaves must not take the list (or the app) down: what is known stays
                     Log.w(TAG, "Reading the music failed", e)
-                    if (!_library.value.scanned) _library.value = _library.value.copy(scanned = true)
+                    if (!_library.value.scanned || _library.value.readingFolders) {
+                        _library.value = _library.value.copy(scanned = true, readingFolders = false)
+                    }
                 }
-                // Changes come in bursts (a drive mounting reports every file): one reading per burst
-                delay(SETTLE_MS)
             }
         }
         refresh()
         if (observe) watchTheDevice()
     }
 
-    /** Reads the music again (soon, and once for any number of calls). */
+    /** Reads the music again (soon, cancelling any in-flight scan for stale folders/drives). */
     fun refresh() {
-        requests.trySend(Unit)
+        requests.tryEmit(Unit)
     }
 
     /** The access was granted or taken away in the system's settings: read again if it changed. */
@@ -129,7 +139,9 @@ class LocalMusicRepository internal constructor(
         val listed = if (allowed) {
             try {
                 catalogue()
-            } catch (e: SecurityException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
                 Log.w(TAG, "The music cannot be read", e)
                 emptyList()
             }
@@ -145,15 +157,25 @@ class LocalMusicRepository internal constructor(
             _library.value = Library(LocalRules.sorted(tracks, LocalSort.RECENT), allowed, folders, scanned = true, readingFolders = reading)
         }
         publish(reading = folders.isNotEmpty())
-        val scan = folderScan ?: return
-        for (folder in folders) {
-            val tree = folder.uri.toUri()
-            fromFolders[folder.uri] = scan.scan(tree) { soFar ->
-                fromFolders[folder.uri] = soFar
-                publish(reading = true)
-            }
+        val scan = folderScan
+        if (scan == null || folders.isEmpty()) {
+            if (_library.value.readingFolders) _library.value = _library.value.copy(readingFolders = false)
+            return
         }
-        if (folders.isNotEmpty()) publish(reading = false)
+        var completed = false
+        try {
+            for (folder in folders) {
+                val tree = folder.uri.toUri()
+                fromFolders[folder.uri] = scan.scan(tree) { soFar ->
+                    fromFolders[folder.uri] = soFar
+                    publish(reading = true)
+                }
+            }
+            completed = true
+        } finally {
+            if (completed) publish(reading = false)
+            else if (_library.value.readingFolders) _library.value = _library.value.copy(readingFolders = false)
+        }
     }
 
     // region Added folders
@@ -189,7 +211,7 @@ class LocalMusicRepository internal constructor(
     }
 
     /** "Rock" for ".../tree/1234-5678%3AMusic%2FRock". */
-    private fun folderName(tree: Uri): String {
+    fun folderName(tree: Uri): String {
         val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return tree.lastPathSegment.orEmpty()
         val path = LocalRules.placeOfDocument(id).second.trimEnd('/')
         return path.substringAfterLast('/').ifEmpty { context.getString(R.string.local_folder_root) }

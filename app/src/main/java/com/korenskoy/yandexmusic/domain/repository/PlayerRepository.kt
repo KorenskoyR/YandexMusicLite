@@ -44,6 +44,10 @@ interface PlayerRepository {
     val playbackErrorEvent: Flow<PlaybackFailure>
     val activePlayerState: StateFlow<ExoPlayer>
     val detectedAudioFormat: StateFlow<DetectedAudioFormat?> get() = MutableStateFlow(null)
+    /** Live ICY stream title decoded from radio metadata (null when absent or playing non-radio). */
+    val radioNowPlaying: StateFlow<String?> get() = MutableStateFlow(null)
+    /** True while a crossfade's incoming player is buffered silently before taking over. */
+    val isAwaitingIncoming: Boolean get() = false
 
     /**
      * Starts [trackId]. With [crossfade] the currently audible track keeps playing until the new one
@@ -90,6 +94,8 @@ interface PlayerRepository {
     fun pauseImmediatelySilent() = pause()
     /** Lowers the volume to silence over [durationMs], then pauses (sleep timer). */
     fun fadeOutAndPause(durationMs: Long)
+    /** Cancels an active sleep-timer fade-out and restores the active player's volume to full. */
+    fun cancelFadeAndRestoreVolume() = Unit
     /** Resumes the loaded item. Returns false when nothing is loaded and the caller must start the track itself. */
     fun resume(): Boolean
     fun seekTo(position: Long)

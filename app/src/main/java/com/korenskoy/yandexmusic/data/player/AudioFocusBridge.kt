@@ -23,24 +23,31 @@ class AudioFocusBridge @Inject constructor(
     @Volatile
     private var audioTrackReadyHook: (() -> Unit)? = null
 
+    @Volatile
+    private var scoActiveHook: (() -> Boolean)? = null
+
     fun attach(
         requestBeforePlay: () -> Boolean,
         releaseNow: () -> Unit,
-        onAudioTrackReady: () -> Unit
+        onAudioTrackReady: () -> Unit,
+        isScoActive: (() -> Boolean)? = null
     ) {
         requestBeforePlayHook = requestBeforePlay
         releaseNowHook = releaseNow
         audioTrackReadyHook = onAudioTrackReady
+        scoActiveHook = isScoActive
     }
 
     fun detach() {
         requestBeforePlayHook = null
         releaseNowHook = null
         audioTrackReadyHook = null
+        scoActiveHook = null
     }
 
-    /** True when the device is actively in a phone call, ringtone, or VoIP call. */
+    /** True when the device is actively in a phone call, ringtone, VoIP call, or HFP SCO call audio. */
     fun isCallActive(): Boolean {
+        if (scoActiveHook?.invoke() == true) return true
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
         return isCallAudioMode(am.mode)
     }

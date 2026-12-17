@@ -34,8 +34,10 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import androidx.compose.foundation.layout.ColumnScope
 import android.Manifest
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,10 +79,14 @@ internal fun ColumnScope.VoiceSearchGroup() {
         mic = VoiceInput.micGranted(context)
         onPauseOrDispose { }
     }
+    val activity = LocalActivity.current
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         mic = granted
-        // Refused for good: Android asks no more, the switch is on the app's page of the settings
-        if (!granted) VoiceInput.openAppSettings(context)
+        // Open app settings only when Android refuses to prompt again (permanently denied)
+        val permanentlyDenied = !granted && activity?.let {
+            !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.RECORD_AUDIO)
+        } == true
+        if (permanentlyDenied) VoiceInput.openAppSettings(context)
     }
     SettingsGroup(stringResource(R.string.settings_g_voice)) {
         // Play on the device: the way to the "Google" app; without it there is none (RuStore has no such app)
@@ -91,9 +97,11 @@ internal fun ColumnScope.VoiceSearchGroup() {
             onInstall = if (play) ({ VoiceInput.installGoogle(context) }) else null,
             onAllowMic = { ask.launch(Manifest.permission.RECORD_AUDIO) }
         )
-        // The steering wheel: only where the device can hear at all
-        if (route == VoiceRoute.RECOGNIZER) RecognizerPickRow()
-        if (route != VoiceRoute.NONE) WheelVoiceRows()
+        // Engine selector & steering wheel: available whenever voice input is present
+        if (route != VoiceRoute.NONE) {
+            RecognizerPickRow()
+            WheelVoiceRows()
+        }
     }
 }
 
@@ -101,9 +109,15 @@ internal fun ColumnScope.VoiceSearchGroup() {
 @Composable
 private fun RecognizerPickRow() {
     val context = LocalContext.current
-    val all = remember { VoiceInput.recognizers(context) }
-    if (all.size < 2) return
+    var all by remember { mutableStateOf(VoiceInput.recognizers(context)) }
     var current by remember { mutableStateOf(VoiceInput.chosen(all, VoiceInput.savedRecognizer(context))) }
+    LifecycleResumeEffect(Unit) {
+        val refreshed = VoiceInput.recognizers(context)
+        all = refreshed
+        current = VoiceInput.chosen(refreshed, VoiceInput.savedRecognizer(context))
+        onPauseOrDispose { }
+    }
+    if (all.size < 2) return
     SettingsRow(
         icon = Icons.Rounded.Mic,
         title = stringResource(R.string.settings_voice_engine),

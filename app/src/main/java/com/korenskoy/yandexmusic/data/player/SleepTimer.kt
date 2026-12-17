@@ -16,21 +16,34 @@ import kotlinx.coroutines.launch
 internal class SleepTimer(
     private val scope: CoroutineScope,
     private val fadeOutAndPause: (Long) -> Unit,
-    private val onFinished: suspend () -> Unit
+    private val onFinished: suspend () -> Unit,
+    private val onCancelFade: () -> Unit = {},
+    private val elapsedMs: () -> Long = SystemClock::elapsedRealtime
 ) {
     private val _state = MutableStateFlow<SleepTimerState?>(null)
     val state: StateFlow<SleepTimerState?> = _state.asStateFlow()
     private var job: Job? = null
+    private var endFadeJob: Job? = null
 
-    /** Pause after [minutes] with a gentle fade, like the sleep timer in Apple Music. */
+    /** Pause after [minutes] with a gentle fade, tracking [elapsedMs] so Doze pauses do not stretch the deadline. */
     fun start(minutes: Int) {
+        val safeMinutes = minutes.coerceAtLeast(1)
         job?.cancel()
-        val durationMs = minutes * 60_000L
-        _state.value = SleepTimerState(SystemClock.elapsedRealtime() + durationMs, atEndOfTrack = false)
+        endFadeJob?.cancel()
+        onCancelFade()
+        val durationMs = safeMinutes * 60_000L
+        val endsAt = elapsedMs() + durationMs
+        val fadeAt = endsAt - minOf(durationMs, FADE_MS)
+        val fadeMs = (endsAt - fadeAt).coerceAtLeast(0L)
+        _state.value = SleepTimerState(endsAt, atEndOfTrack = false)
         job = scope.launch {
-            delay((durationMs - FADE_MS).coerceAtLeast(0L))
-            fadeOutAndPause(FADE_MS)
-            delay(FADE_MS)
+            while (true) {
+                val remaining = fadeAt - elapsedMs()
+                if (remaining <= 0L) break
+                delay(minOf(remaining, POLL_SLICE_MS))
+            }
+            fadeOutAndPause(fadeMs)
+            if (fadeMs > 0L) delay(fadeMs)
             _state.value = null
             onFinished()
         }
@@ -39,11 +52,17 @@ internal class SleepTimer(
     /** Pause when the current track finishes instead of moving on. */
     fun atEndOfTrack() {
         job?.cancel()
+        endFadeJob?.cancel()
+        onCancelFade()
         _state.value = SleepTimerState(endsAtElapsedMs = null, atEndOfTrack = true)
     }
 
     fun cancel() {
         job?.cancel()
+        job = null
+        endFadeJob?.cancel()
+        endFadeJob = null
+        onCancelFade()
         _state.value = null
     }
 
@@ -54,12 +73,18 @@ internal class SleepTimer(
     fun takeEndOfTrack(tailMs: Long): Boolean {
         if (_state.value?.atEndOfTrack != true) return false
         _state.value = null
-        fadeOutAndPause(minOf(tailMs, FADE_MS))
-        scope.launch { onFinished() }
+        val fade = tailMs.coerceIn(0L, FADE_MS)
+        endFadeJob?.cancel()
+        endFadeJob = scope.launch {
+            fadeOutAndPause(fade)
+            if (fade > 0L) delay(fade)
+            onFinished()
+        }
         return true
     }
 
     companion object {
         const val FADE_MS = 8_000L
+        private const val POLL_SLICE_MS = 15_000L
     }
 }

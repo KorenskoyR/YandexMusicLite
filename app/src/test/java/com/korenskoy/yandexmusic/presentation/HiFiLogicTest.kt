@@ -170,8 +170,8 @@ class HiFiLogicTest {
 
     @Test
     fun dialFractionCoversTheBand() {
-        assertEquals(0f, RadioDial.fraction(88f), 0.0001f)
-        assertEquals(0.5f, RadioDial.fraction(98f), 0.0001f)
+        assertEquals(0f, RadioDial.fraction(87.5f), 0.0001f)
+        assertEquals(0.5f, RadioDial.fraction(97.75f), 0.0001f)
         assertEquals(1f, RadioDial.fraction(108f), 0.0001f)
         assertEquals(1f, RadioDial.fraction(200f), 0.0001f)
     }

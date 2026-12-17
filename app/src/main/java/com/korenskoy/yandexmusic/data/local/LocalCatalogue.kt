@@ -10,6 +10,7 @@ import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.MediaStore
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import java.io.File
 
 /**
@@ -58,12 +59,7 @@ internal class LocalCatalogue(private val context: Context) {
             append(" AND ${MediaStore.Audio.Media.IS_PODCAST} = 0")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) append(" AND ${MediaStore.Audio.Media.IS_RECORDING} = 0")
         }
-        val cursor = try {
-            context.contentResolver.query(collection, columns, selection, null, null)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "No access to the music", e)
-            null
-        } ?: return emptyList()
+        val cursor = queryMediaStore(collection, columns, selection) ?: return emptyList()
         val volumes = VolumeKinds()
         val pictures = FolderPictures()
         return cursor.use { c -> buildList { while (c.moveToNext()) row(c, volumes, pictures)?.let(::add) } }
@@ -99,8 +95,8 @@ internal class LocalCatalogue(private val context: Context) {
             format = LocalRules.formatOf(c.string(MediaStore.Audio.Media.MIME_TYPE), fileName),
             bitrateKbps = c.long("bitrate")?.takeIf { it > 0 }?.let { (it / 1000).toInt() },
             art = LocalArtProvider.uriFor(uri, modified, pictures.of(path)),
-            // "1003": disc 1, track 3
-            trackNumber = c.long(MediaStore.Audio.Media.TRACK)?.takeIf { it > 0 }?.let { (it % 1000).toInt() }
+            // Keep full disc*1000 + track value so multi-disc albums sort disc 1 before disc 2
+            trackNumber = c.long(MediaStore.Audio.Media.TRACK)?.takeIf { it > 0 }?.toInt()
         )
         return Found(track, LocalRules.placeKey(volume ?: "primary", relative, fileName))
     }
@@ -175,6 +171,29 @@ internal class LocalCatalogue(private val context: Context) {
             return byFolder.getOrPut(folder.absolutePath) {
                 val names = runCatching { folder.list()?.toList() }.getOrNull().orEmpty()
                 LocalRules.folderPicture(names)?.let { Uri.fromFile(File(folder, it)).toString() }
+            }
+        }
+    }
+
+    private fun queryMediaStore(collection: Uri, columns: Array<String>, selection: String): Cursor? {
+        return try {
+            context.contentResolver.query(collection, columns, selection, null, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            Log.w(TAG, "No access to the music", e)
+            null
+        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            Log.w(TAG, "MediaStore query failed, retrying without optional columns", e)
+            val fallbackColumns = columns.filterNot { it == "bitrate" }.toTypedArray()
+            val fallbackSelection = selection.replace(" AND is_recording = 0", "")
+            try {
+                context.contentResolver.query(collection, fallbackColumns, fallbackSelection, null, null)
+            } catch (e2: CancellationException) {
+                throw e2
+            } catch (@Suppress("TooGenericExceptionCaught") e2: Exception) {
+                Log.w(TAG, "Fallback MediaStore query failed", e2)
+                null
             }
         }
     }

@@ -18,7 +18,7 @@ object RadioRules {
         val presets = stations.filter { it.id in favourites }
         val ring = if (currentId in favourites && presets.size >= 2) presets else stations
         val index = ring.indexOfFirst { it.id == currentId }
-        if (index == -1 || ring.isEmpty()) return null
+        if (index == -1 || ring.size <= 1) return null
         return ring[Math.floorMod(index + step, ring.size)]
     }
 }

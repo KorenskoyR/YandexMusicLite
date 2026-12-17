@@ -6,13 +6,17 @@ import com.korenskoy.yandexmusic.data.dto.CreditDto
 import com.korenskoy.yandexmusic.data.network.NetworkMonitor
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,10 +96,15 @@ class AiMarks internal constructor(
     @Serializable
     private data class Store(val tracks: Map<String, Entry> = emptyMap())
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val scope = CoroutineScope(
+        SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Unhandled AiMarks error", e)
+        }
+    )
     private val json = Json { ignoreUnknownKeys = true }
     private val entries = ConcurrentHashMap<String, Entry>()
     private val lock = Any()
+    private val saveMutex = Mutex()
     /** Tracks to ask about, the newest wish last (and first to go). */
     private val wanted = LinkedHashSet<String>()
     private val asking = HashSet<String>()
@@ -146,10 +155,17 @@ class AiMarks internal constructor(
     private suspend fun work() {
         while (true) {
             val id = synchronized(lock) {
-                wanted.lastOrNull()?.also {
-                    wanted.remove(it)
-                    asking += it
+                var picked: String? = null
+                while (wanted.isNotEmpty()) {
+                    val candidate = wanted.last()
+                    wanted.remove(candidate)
+                    if (needsAsking(candidate)) {
+                        asking += candidate
+                        picked = candidate
+                        break
+                    }
                 }
+                picked
             }
             if (id == null) {
                 wake.receive()
@@ -204,16 +220,31 @@ class AiMarks internal constructor(
             saveJob?.cancel()
             saveJob = scope.launch {
                 delay(SAVE_DELAY_MS)
-                if (target.parentFile?.exists() != true) return@launch
-                val kept = entries.entries.sortedByDescending { it.value.at }.take(MAX_TRACKS).associate { it.key to it.value }
-                val part = File(target.parentFile, target.name + ".part")
-                try {
-                    part.writeText(json.encodeToString(Store.serializer(), Store(kept)))
-                    part.renameTo(target)
-                } catch (e: IOException) {
-                    runCatching { Log.w(TAG, "Cannot keep the marks", e) }
-                }
+                saveMutex.withLock { writeStore(target) }
             }
+        }
+    }
+
+    private fun writeStore(target: File) {
+        val parent = target.parentFile ?: return
+        if (!parent.exists()) return
+        val kept = entries.entries.sortedByDescending { it.value.at }.take(MAX_TRACKS).associate { it.key to it.value }
+        if (entries.size > MAX_TRACKS) entries.keys.retainAll(kept.keys)
+        val part = try {
+            File.createTempFile("${target.name}.", ".part", parent)
+        } catch (e: IOException) {
+            runCatching { Log.w(TAG, "Cannot keep the marks", e) }
+            return
+        }
+        try {
+            part.writeText(json.encodeToString(Store.serializer(), Store(kept)))
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
+        } catch (e: IOException) {
+            part.delete()
+            runCatching { Log.w(TAG, "Cannot keep the marks", e) }
         }
     }
 
@@ -224,18 +255,25 @@ class AiMarks internal constructor(
         const val KEEP_MS = 30L * 24 * 60 * 60 * 1000
         private const val SAVE_DELAY_MS = 2_000L
         private const val MAX_TRACKS = 30_000
+        private val PERMANENT_MISSING_HTTP = setOf(400, 404, 410, 451)
 
-        private suspend fun ask(api: YandexMusicApi, id: String): Answer = try {
+        @Suppress("TooGenericExceptionCaught")
+        internal suspend fun ask(api: YandexMusicApi, id: String): Answer = try {
             Answer.Credits(api.getTrackCredits(id).result?.credits.orEmpty())
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: HttpException) {
             Log.d(TAG, "Credits of $id: HTTP ${e.code()}")
-            if (e.code() in 400..499) Answer.None else Answer.Failed
+            if (e.code() in PERMANENT_MISSING_HTTP) Answer.None else Answer.Failed
         } catch (e: IOException) {
             Log.d(TAG, "Credits of $id: ${e.message}")
             Answer.Failed
         } catch (e: SerializationException) {
             Log.d(TAG, "Credits of $id unreadable: ${e.message}")
             Answer.None
+        } catch (e: Exception) {
+            Log.w(TAG, "Credits of $id unexpected failure", e)
+            Answer.Failed
         }
     }
 }

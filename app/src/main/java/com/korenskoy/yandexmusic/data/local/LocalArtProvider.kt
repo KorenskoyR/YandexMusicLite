@@ -15,6 +15,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.Semaphore
 
 /**
  * The covers of the user's own music: the picture inside the file, or the folder's "cover.jpg". A file's cover
@@ -33,21 +34,44 @@ class LocalArtProvider : ContentProvider() {
         val kept = File(dir, "$key.jpg")
         val none = File(dir, "$key.none")
         val alt = uri.getQueryParameter(ALT)?.let(Uri::parse)
-        if (kept.length() > 0) return ParcelFileDescriptor.open(kept, ParcelFileDescriptor.MODE_READ_ONLY)
-        if (!none.exists()) {
-            val source = uri.getQueryParameter(SRC)?.let(Uri::parse) ?: throw FileNotFoundException("No source")
-            // A file Android has just listed may refuse to open for a moment: once more before giving up
-            val read = embeddedPicture(context, source) ?: run {
-                Thread.sleep(RETRY_MS)
-                embeddedPicture(context, source)
-            }
-            val picture = read?.getOrNull()
-            if (picture != null && keep(picture, kept)) return ParcelFileDescriptor.open(kept, ParcelFileDescriptor.MODE_READ_ONLY)
-            // Only a file that opened and has no picture is remembered as such; one that did not open is asked again
-            if (read != null) runCatching { none.createNewFile() }
+        if (kept.length() > 0) {
+            kept.setLastModified(System.currentTimeMillis())
+            return ParcelFileDescriptor.open(kept, ParcelFileDescriptor.MODE_READ_ONLY)
         }
-        if (alt != null) {
-            return context.contentResolver.openFileDescriptor(alt, "r") ?: throw FileNotFoundException("No folder picture")
+        decodeSemaphore.acquireUninterruptibly()
+        try {
+            if (kept.length() > 0) {
+                kept.setLastModified(System.currentTimeMillis())
+                return ParcelFileDescriptor.open(kept, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            if (!none.exists()) {
+                val source = uri.getQueryParameter(SRC)?.let(Uri::parse) ?: throw FileNotFoundException("No source")
+                // A file Android has just listed may refuse to open for a moment: once more before giving up
+                val read = embeddedPicture(context, source) ?: run {
+                    Thread.sleep(RETRY_MS)
+                    embeddedPicture(context, source)
+                }
+                val picture = read?.getOrNull()
+                if (picture != null && keep(picture, kept)) {
+                    pruneCache(dir)
+                    return ParcelFileDescriptor.open(kept, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+                // Only a file that opened and has no picture is remembered as such; one that did not open is asked again
+                if (read != null) runCatching { none.createNewFile() }
+            }
+            if (alt != null) {
+                val altKept = File(dir, "${key}_alt.jpg")
+                if (altKept.length() > 0) {
+                    altKept.setLastModified(System.currentTimeMillis())
+                    return ParcelFileDescriptor.open(altKept, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+                if (keepStream(context, alt, altKept)) {
+                    pruneCache(dir)
+                    return ParcelFileDescriptor.open(altKept, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+            }
+        } finally {
+            decodeSemaphore.release()
         }
         throw FileNotFoundException("No cover")
     }
@@ -68,23 +92,74 @@ class LocalArtProvider : ContentProvider() {
     }
 
     /** Scaled to at most [MAX_SIDE] and kept as JPEG; a picture that does not decode is no cover. */
-    private fun keep(picture: ByteArray, target: File): Boolean {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(picture, 0, picture.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
-        val bitmap = BitmapFactory.decodeByteArray(picture, 0, picture.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
-        val part = File(target.parentFile, target.name + ".part")
+    private fun keep(picture: ByteArray, target: File): Boolean =
+        decodeAndSave(target,
+            decodeBounds = { opts -> BitmapFactory.decodeByteArray(picture, 0, picture.size, opts) },
+            decodeBitmap = { opts -> BitmapFactory.decodeByteArray(picture, 0, picture.size, opts) }
+        )
+
+    private fun keepStream(context: Context, alt: Uri, target: File): Boolean =
+        decodeAndSave(target,
+            decodeBounds = { opts -> context.contentResolver.openInputStream(alt)?.use { BitmapFactory.decodeStream(it, null, opts) } },
+            decodeBitmap = { opts -> context.contentResolver.openInputStream(alt)?.use { BitmapFactory.decodeStream(it, null, opts) } }
+        )
+
+    private fun decodeAndSave(
+        target: File,
+        decodeBounds: (BitmapFactory.Options) -> Unit,
+        decodeBitmap: (BitmapFactory.Options) -> Bitmap?
+    ): Boolean {
+        val bitmap = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            decodeBounds(bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_SIDE) sample *= 2
+            decodeBitmap(BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "OOM decoding local cover", e)
+            null
+        } catch (e: IOException) {
+            Log.w(TAG, "Cannot read local cover", e)
+            null
+        } catch (e: SecurityException) {
+            Log.w(TAG, "No permission for local cover", e)
+            null
+        } ?: return false
+        val parent = target.parentFile ?: run { bitmap.recycle(); return false }
+        val part = runCatching { File.createTempFile(target.nameWithoutExtension, ".part", parent) }.getOrNull()
+            ?: run { bitmap.recycle(); return false }
         return try {
             part.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
-            part.renameTo(target)
+            if (part.renameTo(target)) {
+                true
+            } else {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+                true
+            }
         } catch (e: IOException) {
             Log.w(TAG, "Cannot keep a cover", e)
             part.delete()
             false
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    private fun pruneCache(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") } ?: return
+        var totalBytes = files.sumOf { it.length() }
+        if (files.size <= MAX_CACHE_FILES && totalBytes <= MAX_CACHE_BYTES) return
+        val sorted = files.sortedBy { it.lastModified() }
+        var remaining = sorted.size
+        for (file in sorted) {
+            if (remaining <= MAX_CACHE_FILES && totalBytes <= MAX_CACHE_BYTES) break
+            val len = file.length()
+            if (file.delete()) {
+                totalBytes -= len
+                remaining--
+            }
         }
     }
 
@@ -102,6 +177,9 @@ class LocalArtProvider : ContentProvider() {
         private const val MAX_SIDE = 600
         private const val JPEG_QUALITY = 88
         private const val RETRY_MS = 300L
+        private const val MAX_CACHE_BYTES = 32L * 1024L * 1024L
+        private const val MAX_CACHE_FILES = 400
+        private val decodeSemaphore = Semaphore(2)
 
         /** A cover of the user's own music: this app's only, never to be handed to other apps by its address. */
         fun isOurs(uri: String?): Boolean = uri != null && uri.startsWith("content://$AUTHORITY/")

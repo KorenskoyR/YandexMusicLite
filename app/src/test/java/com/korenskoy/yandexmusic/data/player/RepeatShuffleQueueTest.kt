@@ -46,7 +46,7 @@ class RepeatShuffleQueueTest {
     }
 
     @Test
-    fun playlistWrapsAroundAtEndUnderOffAndAll() {
+    fun playlistStopsAtEndUnderOffAndWrapsUnderAll() {
         val queue = listOf("a", "b", "c")
         val offAtEnd = PlaybackQueue.nextActionForRepeat(
             queue = queue,
@@ -64,7 +64,7 @@ class RepeatShuffleQueueTest {
             isAuto = true,
             skip = { false }
         )
-        assertEquals(NextAction.PlayIndex(0), offAtEnd)
+        assertEquals(NextAction.Stop, offAtEnd)
         assertEquals(NextAction.PlayIndex(0), allAtEnd)
     }
 }

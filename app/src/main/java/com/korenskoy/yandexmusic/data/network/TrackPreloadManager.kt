@@ -127,22 +127,44 @@ class TrackPreloadManager(
         return cached.url
     }
 
-    /** Returns the next unused CDN mirror URL from previously resolved [streamUrls], or null if exhausted. */
-    fun nextMirrorUrl(trackId: String, triedUrls: Set<String>): String? {
+    /** Peeks the next unused CDN mirror URL without mutating [resolvedUrls]. */
+    fun peekNextMirrorUrl(trackId: String, triedUrls: Set<String>): String? {
         val cached = resolvedMirrors[trackId] ?: return null
         if (System.currentTimeMillis() - cached.fetchedAtMs > URL_TTL_MS) {
             resolvedMirrors.remove(trackId)
             return null
         }
-        val next = cached.urls.firstOrNull { it !in triedUrls } ?: return null
-        val compatible = resolvedUrls[trackId]?.compatibleMode ?: soundMode.compatible.value
-        resolvedUrls[trackId] = CachedTrackUrl(next, cached.fetchedAtMs, compatible)
-        return next
+        return cached.urls.firstOrNull { it !in triedUrls }
     }
 
+    /** Marks [url] as the active resolved URL for [trackId] preserving its cached TTL/mode. */
+    fun selectMirrorUrl(trackId: String, url: String) {
+        val cached = resolvedMirrors[trackId]
+        val fetchedAt = cached?.fetchedAtMs ?: System.currentTimeMillis()
+        val compatible = resolvedUrls[trackId]?.compatibleMode ?: soundMode.compatible.value
+        resolvedUrls[trackId] = CachedTrackUrl(url, fetchedAt, compatible)
+    }
+
+    /** Returns the next unused CDN mirror URL from previously resolved [streamUrls], or null if exhausted. */
+    fun nextMirrorUrl(trackId: String, triedUrls: Set<String>): String? =
+        peekNextMirrorUrl(trackId, triedUrls)?.also { selectMirrorUrl(trackId, it) }
+
     /** Resolves a track stream for Unified Read-Through / Reserve caching in user's chosen quality (incl. FLAC). */
-    suspend fun resolveForCache(trackId: String, track: TrackDetailsDto? = null): ResolvedStream? =
-        resolveForDownload(trackId, track)
+    suspend fun resolveForCache(trackId: String, track: TrackDetailsDto? = null): ResolvedStream? {
+        val compatible = soundMode.isCompatible()
+        val cached = resolvedUrls[trackId]
+        val hasBypass = censorBypass?.nextPreferredFallbackUrl(track ?: TrackDetailsDto(id = kotlinx.serialization.json.JsonPrimitive(trackId)), emptySet()) != null
+        if (cached != null && cached.compatibleMode == compatible && !hasBypass) {
+            val url = getResolvedUrl(trackId)
+            val quality = url?.let { qualityForUrl(it, trackId) }
+            if (url != null && quality != null) {
+                val encKey = url.substringAfter("#encraw_key=", "").ifEmpty { null }
+                val mirrors = resolvedMirrors[trackId]?.urls?.filter { it != url }.orEmpty()
+                return ResolvedStream(url, quality, null, encKey, mirrors)
+            }
+        }
+        return resolveForDownload(trackId, track)
+    }
 
     /** Quality degradation step: attempts HQ 320 kbps MP3 via get-file-info when FLAC stream fails or stalls. */
     suspend fun resolveHqFallback(trackId: String): ResolvedStream? = withContext(Dispatchers.IO) {

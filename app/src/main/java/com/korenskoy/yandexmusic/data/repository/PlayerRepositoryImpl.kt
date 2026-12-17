@@ -25,8 +25,11 @@ import android.util.Log
 import android.util.LruCache
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
+import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.exoplayer.ExoPlayer
+import com.korenskoy.yandexmusic.data.local.LocalRules
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
@@ -140,6 +143,9 @@ class PlayerRepositoryImpl(
     private val _detectedAudioFormat = MutableStateFlow<DetectedAudioFormat?>(null)
     override val detectedAudioFormat: StateFlow<DetectedAudioFormat?> = _detectedAudioFormat.asStateFlow()
 
+    private val _radioNowPlaying = MutableStateFlow<String?>(null)
+    override val radioNowPlaying: StateFlow<String?> = _radioNowPlaying.asStateFlow()
+
     /** Player fading out during a crossfade; null when no crossfade is running. */
     private var outgoingPlayer: ExoPlayer? = null
 
@@ -147,7 +153,9 @@ class PlayerRepositoryImpl(
      * The incoming track of a crossfade is held silent until it has enough to sound without a stop; it still
      * counts as playing, so nothing on the screen flickers to "paused" meanwhile.
      */
+    @Volatile
     private var awaitingIncoming = false
+    override val isAwaitingIncoming: Boolean get() = awaitingIncoming
 
     @Volatile
     private var bufferedAhead = Long.MAX_VALUE
@@ -301,6 +309,10 @@ class PlayerRepositoryImpl(
                 isAwaitingIncoming = { awaitingIncoming },
                 hasEmittedTrackEnded = { hasEmittedTrackEndedForCurrent },
                 onMediaTransition = {
+                    if (playerIdx == activePlayerIndex) {
+                        outputMonitor.flushAndReset(player)
+                        _radioNowPlaying.value = null
+                    }
                     applyVolume(player)
                     wakeLockHelper.refreshPlaybackLock()
                 },
@@ -351,7 +363,11 @@ class PlayerRepositoryImpl(
                         if (player.playbackState == Player.STATE_READY) waitingAfterSeek = false
                     }
                 },
-                onSuppressionChanged = { reason -> recordSuppression(journal, player.mediaMetadata.title?.toString(), reason) }
+                onSuppressionChanged = { reason -> recordSuppression(journal, player.mediaMetadata.title?.toString(), reason) },
+                onIcyTitle = { rawTitle ->
+                    val cleaned = LocalRules.fixEncoding(rawTitle).trim().takeIf { it.isNotEmpty() }
+                    _radioNowPlaying.value = cleaned
+                }
             )
         )
     }
@@ -702,6 +718,8 @@ class PlayerRepositoryImpl(
 
     override fun pause() {
         fadeJob?.cancel()
+        fadeJob = null
+        outputMonitor.flushAndReset(activePlayer)
         finishCrossfadeNow(restoreActiveVolume = true)
         activePlayer.pause()
         refreshPlaybackState()
@@ -709,6 +727,8 @@ class PlayerRepositoryImpl(
 
     override fun pauseImmediatelySilent() {
         fadeJob?.cancel()
+        fadeJob = null
+        outputMonitor.flushAndReset(activePlayer)
         logicalVolume[0] = 0f
         logicalVolume[1] = 0f
         playerA.volume = 0f
@@ -723,19 +743,43 @@ class PlayerRepositoryImpl(
     override fun fadeOutAndPause(durationMs: Long) {
         fadeJob?.cancel()
         fadeJob = scope.launch {
-            finishCrossfadeNow(restoreActiveVolume = false)
-            val start = logicalVolume[indexOf(activePlayer)]
-            val steps = (durationMs / FADE_STEP_MS).toInt().coerceAtLeast(1)
-            for (step in 1..steps) {
-                setVolume(activePlayer, start * (1f - step.toFloat() / steps))
-                delay(FADE_STEP_MS)
-            }
-            journal.expectPause(StopCause.SLEEP_TIMER)
+            val outgoing = outgoingPlayer
+            val outStart = outgoing?.let { logicalVolume[indexOf(it)] } ?: 0f
             val current = activePlayer
-            current.pause()
-            setVolume(current, 1f)
-            refreshPlaybackState()
+            val start = logicalVolume[indexOf(current)]
+            val steps = (durationMs / FADE_STEP_MS).toInt().coerceAtLeast(1)
+            var completed = false
+            try {
+                if (durationMs > 0L) stepFadeVolumes(start, outgoing, outStart, steps)
+                completed = true
+            } finally {
+                if (completed) {
+                    journal.expectPause(StopCause.SLEEP_TIMER)
+                    outputMonitor.flushAndReset(activePlayer)
+                    finishCrossfadeNow(restoreActiveVolume = false)
+                    val target = activePlayer
+                    target.pause()
+                    setVolume(target, 1f)
+                    refreshPlaybackState()
+                }
+            }
         }
+    }
+
+    private suspend fun stepFadeVolumes(start: Float, outgoing: ExoPlayer?, outStart: Float, steps: Int) {
+        for (step in 1..steps) {
+            val factor = 1f - step.toFloat() / steps
+            setVolume(activePlayer, start * factor)
+            if (outgoing != null && outgoingPlayer === outgoing) setVolume(outgoing, outStart * factor)
+            delay(FADE_STEP_MS)
+        }
+    }
+
+    override fun cancelFadeAndRestoreVolume() {
+        val hadFade = fadeJob?.isActive == true
+        fadeJob?.cancel()
+        fadeJob = null
+        if (hadFade) setVolume(activePlayer, 1f)
     }
 
     override fun resume(): Boolean {
@@ -767,6 +811,7 @@ class PlayerRepositoryImpl(
         switchJob = null
         fadeJob?.cancel()
         fadeJob = null
+        outputMonitor.flushAndReset(activePlayer)
         finishCrossfadeNow(restoreActiveVolume = true)
         for (p in listOf(playerA, playerB)) {
             p.stop()
@@ -781,6 +826,7 @@ class PlayerRepositoryImpl(
         wakeLockHelper.release()
         _currentTrackId.value = null
         _detectedAudioFormat.value = null
+        _radioNowPlaying.value = null
         _progress.value = 0L
         refreshPlaybackState()
     }
@@ -1128,7 +1174,8 @@ private fun buildPlayerEventListener(
     onActiveError: (PlaybackException) -> Unit,
     onStandbyError: () -> Unit,
     onActiveDiscontinuity: (isSeek: Boolean, posMs: Long) -> Unit,
-    onSuppressionChanged: (Int) -> Unit = {}
+    onSuppressionChanged: (Int) -> Unit = {},
+    onIcyTitle: (String) -> Unit = {}
 ): Player.Listener = object : Player.Listener {
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = onMediaTransition()
 
@@ -1174,6 +1221,18 @@ private fun buildPlayerEventListener(
     override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
         if (isActive() && playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
             onSuppressionChanged(playbackSuppressionReason)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onMetadata(metadata: Metadata) {
+        if (!isActive()) return
+        for (i in 0 until metadata.length()) {
+            val title = (metadata[i] as? IcyInfo)?.title
+            if (!title.isNullOrBlank()) {
+                onIcyTitle(title)
+                break
+            }
         }
     }
 }

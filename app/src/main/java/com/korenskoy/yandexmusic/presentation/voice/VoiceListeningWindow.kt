@@ -143,7 +143,15 @@ private fun Content(state: Listening, sizes: Sizes, onRetry: () -> Unit, onOpenS
         color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.6.sp
     )
     Spacer(Modifier.height(sizes.gap))
-    Microphone(state, sizes, onTap = if (state is Listening.Hearing) onClose else onRetry)
+    Microphone(
+        state,
+        sizes,
+        onTap = when (state) {
+            is Listening.Hearing -> onClose
+            is Listening.NoMic -> onOpenSettings
+            else -> onRetry
+        }
+    )
     Spacer(Modifier.height(sizes.gap))
     val (title, body) = words(state)
     Text(

@@ -6,6 +6,8 @@ import kotlinx.coroutines.CancellationException
 import android.content.Context
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -23,7 +25,9 @@ data class PlaybackSnapshot(
     val positionMs: Long,
     /** The track a "wave by track" was started from; null for My Wave and everything else. */
     val waveSeed: TrackDetailsDto? = null,
-    val shuffled: Boolean = false
+    val shuffled: Boolean = false,
+    val repeatMode: String? = null,
+    val originalOrderIds: List<String>? = null
 )
 
 @Singleton
@@ -31,38 +35,45 @@ class PlaybackStateStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val json: Json
 ) {
+    private val ioMutex = Mutex()
     private val file: File
         get() = File(context.filesDir, "playback_state.json")
 
     suspend fun save(snapshot: PlaybackSnapshot) = withContext(Dispatchers.IO) {
-        try {
-            // Write-then-rename so a crash mid-write never leaves a corrupt session file.
-            val tmp = File(context.filesDir, "playback_state.json.tmp")
-            tmp.writeText(json.encodeToString(PlaybackSnapshot.serializer(), snapshot))
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
+        ioMutex.withLock {
+            try {
+                // Write-then-rename so a crash mid-write never leaves a corrupt session file.
+                val tmp = File(context.filesDir, "playback_state.json.tmp")
+                tmp.writeText(json.encodeToString(PlaybackSnapshot.serializer(), snapshot))
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PlaybackStateStore", "Could not save the session", e)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("PlaybackStateStore", "Could not save the session", e)
         }
     }
 
     suspend fun load(): PlaybackSnapshot? = withContext(Dispatchers.IO) {
-        try {
-            if (file.exists()) json.decodeFromString(PlaybackSnapshot.serializer(), file.readText()) else null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("PlaybackStateStore", "Could not read the saved session", e)
-            null
+        ioMutex.withLock {
+            try {
+                if (file.exists()) json.decodeFromString(PlaybackSnapshot.serializer(), file.readText()) else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PlaybackStateStore", "Could not read the saved session", e)
+                null
+            }
         }
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
-        file.delete()
-        Unit
+        ioMutex.withLock {
+            file.delete()
+            Unit
+        }
     }
 }

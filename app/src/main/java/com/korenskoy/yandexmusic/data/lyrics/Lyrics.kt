@@ -10,10 +10,18 @@ import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
 import com.korenskoy.yandexmusic.di.UpdateClient
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,7 +49,8 @@ sealed interface LyricsAnswer {
 
 /** Which tracks can have words, and the words out of the server's answer. Pure; unit-tested. */
 object LyricsRules {
-    private val timeTag = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
+    private val timeTag = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d+))?]""")
+    private val offsetTag = Regex("""^\[offset:\s*([+-]?\d+)\s*]$""", RegexOption.IGNORE_CASE)
     private val inlineTag = Regex("""<[^>]+>""")
 
     /** A catalogue track Yandex did not say "no words" about: not a station, not the user's own file. */
@@ -59,11 +68,17 @@ object LyricsRules {
         return kept.joinToString("\n").trim().ifEmpty { null }
     }
 
-    /** Parses standard LRC format into timed lines, sorted by timestamp. Pure; unit-tested. */
+    /** Parses standard LRC format into timed lines, sorted by timestamp (honouring `[offset:]`). Pure; unit-tested. */
     fun parseLrc(raw: String): List<LyricLine> {
         val result = ArrayList<LyricLine>()
+        var offsetMs = 0L
         for (rawLine in raw.removePrefix("\uFEFF").lineSequence()) {
             var rest = rawLine.trim()
+            val offsetMatch = offsetTag.matchEntire(rest)
+            if (offsetMatch != null) {
+                offsetMs = offsetMatch.groupValues[1].toLongOrNull() ?: offsetMs
+                continue
+            }
             val times = ArrayList<Long>()
             while (true) {
                 val match = timeTag.matchAt(rest, 0) ?: break
@@ -75,11 +90,11 @@ object LyricsRules {
                     else -> frac.take(3).toLong()
                 }
                 times += min.toLong() * 60_000L + sec.toLong() * 1_000L + fracMs
-                rest = rest.substring(match.range.last + 1)
+                rest = rest.substring(match.range.last + 1).trimStart()
             }
             if (times.isEmpty()) continue
             val text = rest.replace(inlineTag, "").trim()
-            times.forEach { result += LyricLine(it, text) }
+            times.forEach { result += LyricLine((it + offsetMs).coerceAtLeast(0L), text) }
         }
         if (result.none { it.text.isNotBlank() }) return emptyList()
         return result.sortedBy { it.timeMs }
@@ -147,6 +162,9 @@ class Lyrics internal constructor(
 
     fun hasOverride(trackId: String): Boolean = hasOverrideCheck(trackId)
 
+    private val fetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = ConcurrentHashMap<String, Deferred<LyricsAnswer>>()
+
     private val known = object : LinkedHashMap<String, LyricsAnswer>(KEEP, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsAnswer>?) = size > KEEP
     }
@@ -158,22 +176,52 @@ class Lyrics internal constructor(
         val cacheKey = if (hasOverride) "$cleanId#override" else cleanId
         synchronized(known) { known[cacheKey] }?.let { return@withContext it }
 
+        val existing = inFlight[cacheKey]
+        val deferred = existing ?: run {
+            var self: Deferred<LyricsAnswer>? = null
+            val created = fetchScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                try {
+                    loadLyrics(cleanId, hasOverride, cacheKey)
+                } finally {
+                    self?.let { inFlight.remove(cacheKey, it) }
+                }
+            }
+            self = created
+            val winner = inFlight.putIfAbsent(cacheKey, created)
+            if (winner != null) {
+                created.cancel()
+                winner
+            } else {
+                created.start()
+                created
+            }
+        }
+        deferred.await()
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun loadLyrics(cleanId: String, hasOverride: Boolean, cacheKey: String): LyricsAnswer {
         if (hasOverride) {
-            val overrideRaw = runCatching { fetchOverrideLrc(cleanId) }.getOrNull()
+            val overrideRaw = try {
+                fetchOverrideLrc(cleanId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "Override lyrics failed for $cleanId: ${e.message}")
+                null
+            }
             if (!overrideRaw.isNullOrBlank()) {
                 val lines = LyricsRules.parseLrc(overrideRaw)
                 if (lines.isNotEmpty()) {
-                    return@withContext LyricsAnswer.Synced(lines).also { synchronized(known) { known[cacheKey] = it } }
+                    return LyricsAnswer.Synced(lines).also { synchronized(known) { known[cacheKey] = it } }
                 }
             }
-        }
-        if (hasOverride) {
-            synchronized(known) { known[cleanId] }?.let { return@withContext it }
+            synchronized(known) { known[cleanId] }?.let { return it }
         }
 
         readDisk(cleanId)?.let { diskAnswer ->
             synchronized(known) { known[cleanId] = diskAnswer }
-            return@withContext diskAnswer
+            return diskAnswer
         }
 
         val answer = fetch(cleanId)
@@ -181,13 +229,14 @@ class Lyrics internal constructor(
             synchronized(known) { known[cleanId] = answer }
             writeDisk(cleanId, answer)
         }
-        answer
+        return answer
     }
 
     /** Already known, without asking: the player opens with the words at once. */
     fun known(trackId: String): LyricsAnswer? {
         val cleanId = trackId.substringBefore(':').trim()
-        return synchronized(known) { known[cleanId] }
+        val cacheKey = if (hasOverrideCheck(cleanId)) "$cleanId#override" else cleanId
+        return synchronized(known) { known[cacheKey] }
     }
 
     private fun readDisk(cleanId: String): LyricsAnswer? {
@@ -225,17 +274,49 @@ class Lyrics internal constructor(
                         val cs = (line.timeMs % 1000L) / 10L
                         String.format(Locale.US, "[%02d:%02d.%02d]%s", min, sec, cs, line.text)
                     }
-                    File(dir, "$cleanId.lrc").writeText(content)
+                    writeAtomically(dir, "$cleanId.lrc", content)
                     File(dir, "$cleanId.none").delete()
                 }
                 is LyricsAnswer.Text -> {
-                    File(dir, "$cleanId.txt").writeText(answer.text)
+                    writeAtomically(dir, "$cleanId.txt", answer.text)
                     File(dir, "$cleanId.none").delete()
                 }
                 LyricsAnswer.None -> {
-                    File(dir, "$cleanId.none").writeText("0")
+                    writeAtomically(dir, "$cleanId.none", "0")
                 }
                 LyricsAnswer.Failed -> Unit
+            }
+            pruneDiskCache(dir)
+        }
+    }
+
+    private fun writeAtomically(dir: File, name: String, content: String) {
+        val target = File(dir, name)
+        val tmp = File.createTempFile("$name.", ".tmp", dir)
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: IOException) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun pruneDiskCache(dir: File) {
+        val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") } ?: return
+        var totalBytes = files.sumOf { it.length() }
+        if (files.size <= MAX_DISK_FILES && totalBytes <= MAX_DISK_BYTES) return
+        val oldestFirst = files.sortedBy { it.lastModified() }
+        var remaining = files.size
+        for (file in oldestFirst) {
+            if (remaining <= MAX_DISK_FILES && totalBytes <= MAX_DISK_BYTES) break
+            val len = file.length()
+            if (file.delete()) {
+                remaining--
+                totalBytes -= len
             }
         }
     }
@@ -244,6 +325,9 @@ class Lyrics internal constructor(
         private const val TAG = "Lyrics"
         private const val KEEP = 64
         private const val NONE_TTL_MS = 7L * 24 * 3_600_000L
+        private const val MAX_DISK_FILES = 500
+        private const val MAX_DISK_BYTES = 8L * 1024L * 1024L
+        private val PERMANENT_MISSING_HTTP = setOf(400, 404, 410, 451)
 
         private sealed interface FetchOutcome {
             data class Success(val answer: LyricsAnswer) : FetchOutcome
@@ -294,8 +378,9 @@ class Lyrics internal constructor(
             if (url == null) FetchOutcome.Missing
             else parseDownloaded(downloadFile(downloadClient, url)?.trim(), format)
         } catch (e: HttpException) {
-            if (e.code() in 400..499) FetchOutcome.Missing else { Log.d(TAG, "$format of $cleanId: HTTP ${e.code()}"); FetchOutcome.NetworkError }
+            if (e.code() in PERMANENT_MISSING_HTTP) FetchOutcome.Missing else { Log.d(TAG, "$format of $cleanId: HTTP ${e.code()}"); FetchOutcome.NetworkError }
         } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
             Log.d(TAG, "$format of $cleanId: ${e.message}")
             FetchOutcome.NetworkError
         } catch (e: SerializationException) {
@@ -322,8 +407,9 @@ class Lyrics internal constructor(
             val text = LyricsRules.textOf(supplement.result)
             if (text != null) FetchOutcome.Success(LyricsAnswer.Text(text)) else FetchOutcome.Missing
         } catch (e: HttpException) {
-            if (e.code() in 400..499) FetchOutcome.Missing else { Log.d(TAG, "Supplement of $cleanId: HTTP ${e.code()}"); FetchOutcome.NetworkError }
+            if (e.code() in PERMANENT_MISSING_HTTP) FetchOutcome.Missing else { Log.d(TAG, "Supplement of $cleanId: HTTP ${e.code()}"); FetchOutcome.NetworkError }
         } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
             Log.d(TAG, "Supplement of $cleanId: ${e.message}")
             FetchOutcome.NetworkError
         } catch (e: SerializationException) {

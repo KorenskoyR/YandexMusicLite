@@ -364,6 +364,7 @@ internal fun PlayerCover(
                 RadioCoverCard(
                     coverUrl = track.coverUri.toCoverUrl(CoverSize.Large) ?: "",
                     stationName = track.title.orEmpty(),
+                    showLiveBadge = isPlaying,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {

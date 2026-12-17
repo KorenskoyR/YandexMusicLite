@@ -2,6 +2,12 @@ package com.korenskoy.yandexmusic.data.repository
 
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import java.util.concurrent.ConcurrentHashMap
 import android.util.Log
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
@@ -41,6 +47,8 @@ class UserPlaylistsRepository @Inject constructor(
     private val mutex = Mutex()
 
     private val pendingMutex = Mutex()
+    private val fetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightTracks = ConcurrentHashMap<String, Deferred<List<TrackDetailsDto>>>()
     private val _pendingAdds = MutableStateFlow<List<PendingPlaylistAdd>>(emptyList())
 
     /** Tracks added to playlists without a connection, still to go to the server. */
@@ -118,19 +126,28 @@ class UserPlaylistsRepository @Inject constructor(
         val kind = cacheKind(playlist)
         cacheManager.loadPlaylistTracks(folder, kind, playlist.revision).takeIf { it.isNotEmpty() }?.let { return it }
 
-        return try {
-            val full = api.getUserPlaylist(playlist.ownerUid ?: libraryRepository.resolveUid(), playlist.kindString).result ?: return emptyList()
-            val tracks = resolveTracks(folder, full, kind)
-            if (tracks.isNotEmpty()) cacheManager.savePlaylistTracks(folder, kind, full.revision, tracks)
-            tracks
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val last = cacheManager.loadLastPlaylistTracks(folder, kind)
-            if (last.isEmpty()) throw e
-            Log.w(TAG, "Playlist $kind failed, showing the copy saved last", e)
-            last
+        val key = "$folder|$kind"
+        val existing = inFlightTracks[key]
+        val deferred = existing ?: fetchScope.async {
+            try {
+                val full = api.getUserPlaylist(playlist.ownerUid ?: libraryRepository.resolveUid(), playlist.kindString).result ?: return@async emptyList()
+                val tracks = resolveTracks(folder, full, kind)
+                if (tracks.isNotEmpty()) cacheManager.savePlaylistTracks(folder, kind, full.revision, tracks)
+                tracks
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val last = cacheManager.loadLastPlaylistTracks(folder, kind)
+                if (last.isEmpty()) throw e
+                Log.w(TAG, "Playlist $kind failed, showing the copy saved last", e)
+                last
+            } finally {
+                inFlightTracks.remove(key)
+            }
+        }.let { created ->
+            inFlightTracks.putIfAbsent(key, created)?.also { created.cancel() } ?: created
         }
+        return deferred.await()
     }
 
     /** Track metadata of a playlist fetched with its track list: cached for that revision, else embedded + fetched. */
@@ -338,6 +355,8 @@ class UserPlaylistsRepository @Inject constructor(
     // endregion
 
     fun resetForAccountChange() {
+        inFlightTracks.values.forEach { it.cancel() }
+        inFlightTracks.clear()
         loadedFolder = null
         _playlists.value = emptyList()
         _saved.value = emptyList()

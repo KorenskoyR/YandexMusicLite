@@ -114,7 +114,8 @@ class CallAndAssistantWatch(
     private val isOwnVoiceListening: () -> Boolean,
     private val shouldWatch: () -> Boolean,
     private val onInterruptStarted: (isAssistantOnly: Boolean) -> Unit,
-    private val onInterruptEnded: (isAssistantOnly: Boolean, durationMs: Long) -> Unit
+    private val onInterruptEnded: (isAssistantOnly: Boolean, durationMs: Long) -> Unit,
+    private val shouldWatchRecentlyPaused: () -> Boolean = { false }
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val micDetector = AssistantMicDetector()
@@ -170,6 +171,8 @@ class CallAndAssistantWatch(
 
     fun isCallActive(): Boolean = modeInCall || scoConnected
 
+    fun isScoConnected(): Boolean = scoConnected
+
     fun isStrictAssistantInterrupt(nowMs: Long = safeElapsedMs()): Boolean = evaluateStrictAssistant(
         hasNavigationPlayback = hasNavigationPlayback,
         hasAssistantPlayback = playbackAssistantActive,
@@ -219,7 +222,7 @@ class CallAndAssistantWatch(
         } else {
             legacyModePollJob = scope.launch {
                 while (isActive) {
-                    if (shouldWatch() || interruptActive) {
+                    if (shouldWatch() || interruptActive || shouldWatchRecentlyPaused()) {
                         updateAudioMode(audioManager?.mode ?: AudioManager.MODE_NORMAL)
                     }
                     delay(LEGACY_MODE_POLL_MS)

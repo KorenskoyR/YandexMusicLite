@@ -23,49 +23,86 @@ import kotlinx.coroutines.withContext
 
 /** The tracks heard lately (most recent last), so the wave and the hits do not repeat them. */
 internal class RecentlyPlayed(private val limit: Int) {
-    private val ids = ArrayDeque<String>(limit)
-    private val realIds = HashSet<String>()
+    private val entries = ArrayDeque<Pair<String, String?>>(limit.coerceAtLeast(0))
+    private val idSet = HashSet<String>()
+    private val realIdCounts = HashMap<String, Int>()
+    private val lock = Any()
 
-    operator fun contains(id: String): Boolean = id in ids || id in realIds
+    operator fun contains(id: String): Boolean = synchronized(lock) { id in idSet || realIdCounts.containsKey(id) }
 
-    fun containsTrack(track: TrackDetailsDto): Boolean {
-        if (track.idString in ids) return true
-        val canonical = track.realId?.takeIf { it.isNotBlank() } ?: return false
-        return canonical in ids || canonical in realIds
+    fun containsTrack(track: TrackDetailsDto): Boolean = synchronized(lock) {
+        if (track.idString in idSet || realIdCounts.containsKey(track.idString)) return@synchronized true
+        val canonical = track.realId?.takeIf { it.isNotBlank() } ?: return@synchronized false
+        canonical in idSet || realIdCounts.containsKey(canonical)
     }
 
     /**
      * Records [id] as the one heard last (heard before, it moves to the end: it is fresh again); returns the new
      * list to save, or null when nothing changed (radio, the last one already).
      */
-    fun record(id: String, realId: String? = null): List<String>? {
-        if (id.isEmpty() || id.startsWith("radio_") || ids.lastOrNull() == id) return null
-        ids.remove(id)
-        ids.addLast(id)
-        if (!realId.isNullOrBlank()) realIds.add(realId)
-        if (ids.size > limit) ids.removeFirst()
-        return ids.toList()
+    fun record(id: String, realId: String? = null): List<String>? = synchronized(lock) {
+        if (id.isEmpty() || id.startsWith("radio_") || entries.lastOrNull()?.first == id) return@synchronized null
+        val canonical = realId?.takeIf { it.isNotBlank() }
+        val existingIdx = entries.indexOfFirst { it.first == id }
+        val preservedReal = if (existingIdx >= 0) {
+            val old = entries.removeAt(existingIdx)
+            decrementReal(old.second)
+            canonical ?: old.second
+        } else {
+            canonical
+        }
+        entries.addLast(id to preservedReal)
+        idSet.add(id)
+        if (preservedReal != null) realIdCounts[preservedReal] = (realIdCounts[preservedReal] ?: 0) + 1
+        while (entries.size > limit && entries.isNotEmpty()) {
+            val evicted = entries.removeFirst()
+            idSet.remove(evicted.first)
+            decrementReal(evicted.second)
+        }
+        entries.map { it.first }
+    }
+
+    private fun decrementReal(realId: String?) {
+        if (realId == null) return
+        val next = (realIdCounts[realId] ?: 0) - 1
+        if (next <= 0) realIdCounts.remove(realId) else realIdCounts[realId] = next
     }
 
     /** How long ago [id] was heard, in tracks (0 — the last one); null — not lately. */
-    fun age(id: String): Int? = ids.lastIndexOf(id).takeIf { it >= 0 }?.let { ids.size - 1 - it }
-
-    fun ageTrack(track: TrackDetailsDto): Int? {
-        age(track.idString)?.let { return it }
-        val canonical = track.realId?.takeIf { it.isNotBlank() } ?: return null
-        return age(canonical)
+    fun age(id: String): Int? = synchronized(lock) {
+        for (i in entries.lastIndex downTo 0) {
+            val entry = entries[i]
+            if (entry.first == id || entry.second == id) return@synchronized entries.size - 1 - i
+        }
+        null
     }
 
-    fun snapshot(): List<String> = ids.toList()
-
-    fun restore(saved: List<String>) {
-        ids.clear()
-        ids.addAll(saved.takeLast(limit))
+    fun ageTrack(track: TrackDetailsDto): Int? = synchronized(lock) {
+        val canonical = track.realId?.takeIf { it.isNotBlank() }
+        for (i in entries.lastIndex downTo 0) {
+            val entry = entries[i]
+            val matchesId = entry.first == track.idString || entry.second == track.idString
+            val matchesReal = canonical != null && (entry.first == canonical || entry.second == canonical)
+            if (matchesId || matchesReal) return@synchronized entries.size - 1 - i
+        }
+        null
     }
 
-    fun clear() {
-        ids.clear()
-        realIds.clear()
+    fun snapshot(): List<String> = synchronized(lock) { entries.map { it.first } }
+
+    fun restore(saved: List<String>) = synchronized(lock) {
+        entries.clear()
+        idSet.clear()
+        realIdCounts.clear()
+        for (id in saved.takeLast(limit.coerceAtLeast(0))) {
+            if (id.isNotEmpty() && idSet.add(id)) entries.addLast(id to null)
+        }
+    }
+
+    fun clear() = synchronized(lock) {
+        entries.clear()
+        idSet.clear()
+        realIdCounts.clear()
     }
 }
 
@@ -89,8 +126,10 @@ internal class WaveQueue(
     private val tuningProvider: () -> WaveTuning = { WaveTuning() },
     private val historyStore: WaveHistoryStore? = null,
     private val accountKeyProvider: () -> String = userFolder,
+    private val preferredGenresProvider: () -> Set<String> = { emptySet() },
     private val onFresh: (List<TrackDetailsDto>) -> Unit
 ) {
+    private val stateLock = Any()
     private val _tracks = MutableStateFlow<List<TrackDetailsDto>>(emptyList())
     val tracks: StateFlow<List<TrackDetailsDto>> = _tracks.asStateFlow()
 
@@ -105,6 +144,7 @@ internal class WaveQueue(
     private val pending = mutableListOf<(Boolean) -> Unit>()
 
     /** The station the wave comes from: My Wave, or a wave by one track. */
+    @Volatile
     var station: String = MY_WAVE
         private set
 
@@ -118,18 +158,24 @@ internal class WaveQueue(
         private set
 
     fun resetSession() {
-        activeSessionId = null
+        synchronized(stateLock) { activeSessionId = null }
     }
 
     /** Starts over on [newStation] with [start] as the list (My Wave's saved list, or nothing). */
     fun switchTo(newStation: String, start: List<TrackDetailsDto> = emptyList()) {
-        generation++
-        station = newStation
-        activeSessionId = null
-        _tracks.value = start
+        val waiting = synchronized(stateLock) {
+            generation++
+            station = newStation
+            activeSessionId = null
+            startedGeneration = -1
+            _isFetching.value = false
+            fetchingGeneration = -1
+            _tracks.value = start.takeLast(MAX_TRACKS)
+            val copy = pending.toList()
+            pending.clear()
+            copy
+        }
         // Whoever waited for the old station's batch gets "nothing new" now rather than never
-        val waiting = pending.toList()
-        pending.clear()
         waiting.forEach { it(false) }
     }
 
@@ -141,20 +187,26 @@ internal class WaveQueue(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > BATCHES_KEPT
     }
 
-    fun batchOf(trackId: String): String? = batches[trackId]
+    private val batchSessions = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > BATCHES_KEPT
+    }
+
+    fun batchOf(trackId: String): String? = synchronized(stateLock) { batches[trackId] }
+
+    fun sessionIdOf(trackId: String): String? = synchronized(stateLock) { batchSessions[trackId] }
 
     /** The generation the service was told the station started for. */
     private var startedGeneration = -1
 
     /** True once for each start of the station: the first track the wave plays tells the service it started. */
-    fun takeStart(): Boolean {
-        if (startedGeneration == generation) return false
+    fun takeStart(): Boolean = synchronized(stateLock) {
+        if (startedGeneration == generation) return@synchronized false
         startedGeneration = generation
-        return true
+        true
     }
 
     /** The music went elsewhere: coming back to the wave starts the station again. */
-    fun leave() {
+    fun leave() = synchronized(stateLock) {
         startedGeneration = -1
     }
 
@@ -191,150 +243,204 @@ internal class WaveQueue(
             onFetched?.invoke(false)
             return
         }
-        onFetched?.let { pending += it }
-        if (_isFetching.value && fetchingGeneration == generation) return // the running fetch will call it back
-        _isFetching.value = true
-        val fetchingFor = generation
-        fetchingGeneration = fetchingFor
+        val fetchingFor = synchronized(stateLock) {
+            onFetched?.let { pending += it }
+            if (_isFetching.value && fetchingGeneration == generation) return // the running fetch will call it back
+            _isFetching.value = true
+            generation.also { fetchingGeneration = it }
+        }
         scope.launch {
             var hasNew = false
             try {
                 val from = station
-                val queued = _tracks.value.map { it.idString }.toSet()
+                val snapshot = _tracks.value
+                val queued = snapshot.map { it.idString }.toSet()
                 val tuning = tuningProvider()
+                val preferredGenres = preferredGenresProvider()
                 val accountKey = accountKeyProvider()
                 val nowMs = System.currentTimeMillis()
-                val heardAgeLookup: (String) -> Int? = { trackId ->
-                    recent.age(trackId) ?: if (historyStore?.isIdRecentlyPlayed(accountKey, trackId, nowMs) == true) 0 else null
+                val heardAgeLookup: (TrackDetailsDto) -> Int? = { track ->
+                    recent.ageTrack(track) ?: if (historyStore?.isRecentlyPlayed(accountKey, track, nowMs) == true) 0 else null
                 }
-                val gathered = gather(_tracks.value.lastOrNull()?.idString, queued, heardAgeLookup) { queue ->
-                    ask(from, queue, tuning, accountKey)
+                val gathered = gatherTracks(snapshot.lastOrNull()?.idString, queued, heardAgeLookup) { queue ->
+                    ask(from, queue, tuning, preferredGenres, accountKey, fetchingFor)
                 }
-                // The station changed meanwhile: these tracks belong to the old one
-                if (fetchingFor != generation) return@launch
-                batches.putAll(gathered.batches)
-                onGathered(gathered.offered, gathered.heard)
-                // Tracks that came in meanwhile (a restore) and canonical realId duplicates are filtered out
-                val nowTracks = _tracks.value
-                val nowIds = nowTracks.map { it.idString }.toSet()
-                val nowRealIds = nowTracks.mapNotNull { it.realId?.takeIf { r -> r.isNotBlank() } }.toSet()
-                val rawFresh = gathered.tracks.filter { track ->
-                    track.idString !in nowIds &&
-                        (track.realId.isNullOrBlank() || track.realId !in nowRealIds) &&
-                        !(tuning.isChildMode && track.isExplicit)
-                }
-                val lastArtist = nowTracks.lastOrNull()?.let(::primaryArtist)
-                val fresh = spreadArtists(rawFresh, lastArtist)
+                val fresh = commitGathered(fetchingFor, tuning, gathered) ?: return@launch
                 if (fresh.isNotEmpty()) {
-                    _tracks.value = nowTracks + fresh
                     hasNew = true
+                    onGathered(gathered.offered, gathered.heard)
                     onFresh(fresh)
                     // Only My Wave is kept between launches; a wave by a track is not
-                    if (station == MY_WAVE) cacheManager.saveWaveQueue(userFolder(), _tracks.value)
+                    if (station == MY_WAVE && fetchingFor == generation) {
+                        cacheManager.saveWaveQueue(userFolder(), _tracks.value)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error fetching more of the wave", e)
             } finally {
-                // An old station's fetch neither ends a newer one nor answers its callers
-                if (fetchingFor == generation) {
+                val callbacks = synchronized(stateLock) {
+                    if (fetchingFor != generation) return@synchronized emptyList()
                     _isFetching.value = false
-                    val callbacks = pending.toList()
+                    val copy = pending.toList()
                     pending.clear()
-                    callbacks.forEach { it(hasNew) }
+                    copy
                 }
+                callbacks.forEach { it(hasNew) }
             }
         }
     }
 
+    private fun commitGathered(fetchingFor: Int, tuning: WaveTuning, gathered: Gathered): List<TrackDetailsDto>? = synchronized(stateLock) {
+        if (fetchingFor != generation) return@synchronized null
+        batches.putAll(gathered.batches)
+        batchSessions.putAll(gathered.sessions)
+        val nowTracks = _tracks.value
+        val nowIds = nowTracks.mapTo(HashSet()) { it.idString }
+        val nowRealIds = nowTracks.mapNotNullTo(HashSet()) { it.realId?.takeIf(String::isNotBlank) }
+        val rawFresh = gathered.tracks.filter { track ->
+            val real = track.realId?.takeIf(String::isNotBlank)
+            val dup = track.idString in nowIds || (real != null && real in nowRealIds)
+            !dup && !(tuning.isChildMode && track.isExplicit)
+        }
+        val fresh = spreadArtists(rawFresh, nowTracks.lastOrNull()?.let(::primaryArtist))
+        if (fresh.isNotEmpty()) _tracks.value = trimTracks(nowTracks + fresh)
+        fresh
+    }
+
+    private fun trimTracks(combined: List<TrackDetailsDto>): List<TrackDetailsDto> {
+        if (combined.size <= MAX_TRACKS) return combined
+        val overflow = combined.size - MAX_TRACKS
+        var dropped = 0
+        val pruned = ArrayList<TrackDetailsDto>(combined.size)
+        for (track in combined) {
+            if (dropped < overflow && isHeardRecently(track)) {
+                dropped++
+            } else {
+                pruned.add(track)
+            }
+        }
+        return if (pruned.size > MAX_TRACKS) pruned.takeLast(MAX_TRACKS) else pruned
+    }
+
     /** [fetchMore] as a suspend call: true when new tracks were added. */
     suspend fun fetchMoreAwait(): Boolean = suspendCancellableCoroutine { cont ->
-        fetchMore { added -> if (cont.isActive) cont.resumeWith(Result.success(added)) }
+        val cb: (Boolean) -> Unit = { added -> if (cont.isActive) cont.resumeWith(Result.success(added)) }
+        cont.invokeOnCancellation { synchronized(stateLock) { pending.remove(cb) } }
+        fetchMore(cb)
     }
 
     /**
      * Fetches tracks via Yandex Rotor Sessions API (`rotor/session/new` & `rotor/session/{id}/tracks`) with
-     * automatic transparent re-creation on `unknownSession`/`terminated`, falling back safely to legacy GET
-     * `rotor/station/{station}/tracks` when needed.
+     * automatic transparent re-creation on `unknownSession`/`terminated`, safe fallback from `preferredGenres`
+     * to base `user:onyourwave` seeds, and fallback to legacy GET `rotor/station/{station}/tracks` when empty.
      */
     private suspend fun ask(
         from: String,
         queue: String?,
         tuning: WaveTuning,
-        accountKey: String
+        preferredGenres: Set<String>,
+        accountKey: String,
+        fetchingFor: Int
     ): Answer? {
         val trackFilter: (TrackDetailsDto) -> Boolean = { track ->
             keep(track) && !(tuning.isChildMode && track.isExplicit)
         }
-        val sessionAnswer = try {
-            withContext(Dispatchers.IO) {
-                val contextQueue = buildSessionQueue(queue, accountKey)
-                val existingId = activeSessionId
-                val response = if (existingId == null || queue == null) {
-                    api.createRotorSession(
-                        RotorSessionNewRequest(
-                            seeds = tuning.toRotorSeeds(from),
-                            queue = contextQueue,
-                            child = tuning.isChildMode,
-                            allowExplicit = tuning.allowExplicit
-                        )
-                    ).result
-                } else {
-                    val tracksResp = api.getRotorSessionTracks(existingId, RotorSessionTracksRequest(contextQueue)).result
-                    if (tracksResp == null || tracksResp.unknownSession || tracksResp.terminated) {
-                        activeSessionId = null
-                        api.createRotorSession(
-                            RotorSessionNewRequest(
-                                seeds = tuning.toRotorSeeds(from),
-                                queue = contextQueue,
-                                child = tuning.isChildMode,
-                                allowExplicit = tuning.allowExplicit
-                            )
-                        ).result
-                    } else {
-                        tracksResp
-                    }
-                }
-                if (response != null) {
-                    response.radioSessionId?.takeIf { it.isNotBlank() }?.let { activeSessionId = it }
-                    val tracks = response.sequence.mapNotNull { it.track }.filter(trackFilter)
-                    Answer(tracks, response.batchId)
-                } else {
-                    null
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Rotor session request failed, falling back to legacy station endpoint", e)
-            null
-        }
-        if (sessionAnswer != null) return sessionAnswer
+        val sessionAnswer = askRotorSession(from, queue, tuning, preferredGenres, accountKey, fetchingFor, trackFilter)
+        if (sessionAnswer != null && sessionAnswer.tracks.isNotEmpty()) return sessionAnswer
 
         return try {
             withContext(Dispatchers.IO) { api.getStationTracks(from, queue = queue) }.result?.let { answer ->
-                Answer(answer.sequence.mapNotNull { it.track }.filter(trackFilter), answer.batchId)
-            }
+                Answer(answer.sequence.mapNotNull { it.track }.filter(trackFilter), answer.batchId, sessionId = null)
+            } ?: sessionAnswer
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Wave request failed", e)
-            null
+            sessionAnswer
         }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun askRotorSession(
+        from: String,
+        queue: String?,
+        tuning: WaveTuning,
+        preferredGenres: Set<String>,
+        accountKey: String,
+        fetchingFor: Int,
+        trackFilter: (TrackDetailsDto) -> Boolean
+    ): Answer? = try {
+        withContext(Dispatchers.IO) {
+            val contextQueue = buildSessionQueue(queue, accountKey)
+            val existingId = synchronized(stateLock) { activeSessionId }
+            val response = if (existingId == null) {
+                createSessionWithFallback(from, tuning, preferredGenres, contextQueue)
+            } else {
+                val tracksResp = api.getRotorSessionTracks(existingId, RotorSessionTracksRequest(contextQueue)).result
+                if (tracksResp == null || tracksResp.unknownSession || tracksResp.terminated) {
+                    synchronized(stateLock) { if (fetchingFor == generation) activeSessionId = null }
+                    createSessionWithFallback(from, tuning, preferredGenres, contextQueue)
+                } else {
+                    tracksResp
+                }
+            } ?: return@withContext null
+            val sid = response.radioSessionId?.takeIf { it.isNotBlank() }
+                ?: synchronized(stateLock) { activeSessionId }
+            if (!sid.isNullOrBlank()) {
+                synchronized(stateLock) { if (fetchingFor == generation) activeSessionId = sid }
+            }
+            val tracks = response.sequence.mapNotNull { it.track }.filter(trackFilter)
+            Answer(tracks, response.batchId, sid)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "Rotor session request failed, falling back to legacy station endpoint", e)
+        null
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun createSessionWithFallback(
+        from: String,
+        tuning: WaveTuning,
+        preferredGenres: Set<String>,
+        contextQueue: List<String>
+    ): com.korenskoy.yandexmusic.data.dto.RotorSessionResponseDto? {
+        val baseSeeds = tuning.toRotorSeeds(from)
+        val seedsWithGenres = tuning.toRotorSeeds(from, preferredGenres)
+        if (seedsWithGenres != baseSeeds) {
+            val genreResp = try {
+                api.createRotorSession(RotorSessionNewRequest(seedsWithGenres, contextQueue, tuning.isChildMode, tuning.allowExplicit)).result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Rotor session with preferred genres failed, retrying base seeds", e)
+                null
+            }
+            if (genreResp != null && genreResp.sequence.isNotEmpty()) return genreResp
+        }
+        return api.createRotorSession(RotorSessionNewRequest(baseSeeds, contextQueue, tuning.isChildMode, tuning.allowExplicit)).result
     }
 
     private fun buildSessionQueue(lastQueued: String?, accountKey: String): List<String> {
         val currentIds = _tracks.value.takeLast(10).map { it.idString }
         val historyIds = historyStore?.recentQueueIds(accountKey, 10).orEmpty()
-        return (listOfNotNull(lastQueued) + currentIds + historyIds).distinct().takeLast(20)
+        return buildSessionQueueIds(historyIds, currentIds, lastQueued)
     }
 
-    /** One answer of the station: its tracks (the unwanted ones left out) and the batch they came in. */
-    internal data class Answer(val tracks: List<TrackDetailsDto>, val batchId: String?)
+    /** One answer of the station: its tracks (the unwanted ones left out), batch, and session ID. */
+    internal data class Answer(val tracks: List<TrackDetailsDto>, val batchId: String?, val sessionId: String? = null)
 
-    /** What a fetch brought: the tracks to add, the batch each offered track came in, the offered and heard counts. */
-    internal data class Gathered(val tracks: List<TrackDetailsDto>, val batches: Map<String, String>, val offered: Int, val heard: Int)
+    /** What a fetch brought: the tracks to add, batch/session maps per track, and offered/heard counts. */
+    internal data class Gathered(
+        val tracks: List<TrackDetailsDto>,
+        val batches: Map<String, String>,
+        val offered: Int,
+        val heard: Int,
+        val sessions: Map<String, String> = emptyMap()
+    )
 
     companion object {
         /** The first of [tracks] not [heard] lately; null when all were: never the first one again. Pure. */
@@ -357,6 +463,11 @@ internal class WaveQueue(
         const val FALLBACK_TAKE = 8
 
         private const val BATCHES_KEPT = 500
+        private const val MAX_TRACKS = 100
+
+        /** Orders session context queue chronologically (history -> current -> lastQueued), preserving uniqueness. */
+        internal fun buildSessionQueueIds(historyIds: List<String>, currentIds: List<String>, lastQueued: String?): List<String> =
+            (historyIds + currentIds + listOfNotNull(lastQueued)).distinct().takeLast(20)
 
         fun primaryArtist(track: TrackDetailsDto): String? =
             track.artists.firstOrNull()?.name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
@@ -388,9 +499,18 @@ internal class WaveQueue(
             queued: Set<String>,
             heardAge: (String) -> Int?,
             ask: suspend (queue: String?) -> Answer?
+        ): Gathered = gatherTracks(lastQueued, queued, { track -> heardAge(track.idString) }, ask)
+
+        /** Same as [gather], matching heard history and deduplication by canonical [TrackDetailsDto.realId] too. */
+        suspend fun gatherTracks(
+            lastQueued: String?,
+            queued: Set<String>,
+            heardAge: (TrackDetailsDto) -> Int?,
+            ask: suspend (queue: String?) -> Answer?
         ): Gathered {
             val offered = LinkedHashMap<String, TrackDetailsDto>()
             val batches = HashMap<String, String>()
+            val sessions = HashMap<String, String>()
             var next = lastQueued
             var askedFromStart = false
             var fresh = emptyList<TrackDetailsDto>()
@@ -404,18 +524,48 @@ internal class WaveQueue(
                 answer?.tracks?.forEach { track ->
                     offered.putIfAbsent(track.idString, track)
                     answer.batchId?.let { batches.putIfAbsent(track.idString, it) }
+                    answer.sessionId?.let { sessions.putIfAbsent(track.idString, it) }
                 }
-                fresh = answer?.tracks.orEmpty().filter { it.idString !in queued && heardAge(it.idString) == null }.distinctBy { it.idString }
+                fresh = selectFreshTracks(answer?.tracks.orEmpty(), queued, heardAge)
                 // Once more from the end of this answer, then from the station's start
                 next = if (step == 0) answer?.tracks?.lastOrNull()?.idString else null
                 step++
             }
             val tracks = fresh.ifEmpty {
-                offered.values.filter { it.idString !in queued }
-                    .sortedByDescending { heardAge(it.idString) ?: Int.MAX_VALUE }
-                    .take(FALLBACK_TAKE)
+                selectFallbackTracks(offered.values, queued, heardAge)
             }
-            return Gathered(tracks, batches, offered.size, offered.keys.count { heardAge(it) != null })
+            return Gathered(tracks, batches, offered.size, offered.values.count { heardAge(it) != null }, sessions)
+        }
+
+        private fun selectFreshTracks(
+            candidates: List<TrackDetailsDto>,
+            queued: Set<String>,
+            heardAge: (TrackDetailsDto) -> Int?
+        ): List<TrackDetailsDto> {
+            val seenIds = HashSet<String>()
+            val seenReal = HashSet<String>()
+            return candidates.filter { track ->
+                val real = track.realId?.takeIf(String::isNotBlank)
+                val unseen = seenIds.add(track.idString) && (real == null || seenReal.add(real))
+                val notQueued = track.idString !in queued && (real == null || real !in queued)
+                unseen && notQueued && heardAge(track) == null
+            }
+        }
+
+        private fun selectFallbackTracks(
+            offered: Collection<TrackDetailsDto>,
+            queued: Set<String>,
+            heardAge: (TrackDetailsDto) -> Int?
+        ): List<TrackDetailsDto> {
+            val seenReal = HashSet<String>()
+            return offered
+                .filter { track ->
+                    val real = track.realId?.takeIf(String::isNotBlank)
+                    val notQueued = track.idString !in queued && (real == null || real !in queued)
+                    notQueued && (real == null || seenReal.add(real))
+                }
+                .sortedByDescending { heardAge(it) ?: Int.MAX_VALUE }
+                .take(FALLBACK_TAKE)
         }
     }
 }

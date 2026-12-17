@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import com.korenskoy.yandexmusic.presentation.main.components.DockClearance
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.animation.fadeOut
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +91,7 @@ import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.RadioStation
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiEmptyState
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiKnob
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiLargeTitle
@@ -105,8 +109,9 @@ import kotlin.math.abs
 
 /** The FM scale of the dial; pure so the station picking is unit-tested. */
 object RadioDial {
-    const val MIN_MHZ = 88f
+    const val MIN_MHZ = 87.5f
     const val MAX_MHZ = 108f
+    private const val TIE_EPS = 1e-4f
 
     /** "106.2 FM", "106,2" → 106.2; null for online-only stations. */
     fun parseMhz(frequency: String): Float? =
@@ -115,10 +120,13 @@ object RadioDial {
 
     fun fraction(mhz: Float): Float = ((mhz - MIN_MHZ) / (MAX_MHZ - MIN_MHZ)).coerceIn(0f, 1f)
 
-    /** The tuned station: the one closest to [fraction] on the scale. */
-    fun nearest(stations: List<RadioStation>, fraction: Float): RadioStation? =
-        stations.mapNotNull { s -> parseMhz(s.frequency)?.let { s to fraction(it) } }
-            .minByOrNull { (_, f) -> abs(f - fraction) }?.first
+    /** The tuned station: the one closest to [fraction] on the scale, keeping [currentId] on ties. */
+    fun nearest(stations: List<RadioStation>, fraction: Float, currentId: String? = null): RadioStation? {
+        val candidates = stations.mapNotNull { s -> parseMhz(s.frequency)?.let { s to abs(fraction(it) - fraction) } }
+        val minDist = candidates.minOfOrNull { it.second } ?: return null
+        val tied = candidates.filter { it.second <= minDist + TIE_EPS }
+        return tied.firstOrNull { it.first.id == currentId }?.first ?: tied.first().first
+    }
 }
 
 private val RadioFadeStart = 72.dp
@@ -160,6 +168,7 @@ fun RadioScreen(
     val statusBar = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
     val density = LocalDensity.current
     val list = rememberLazyListState()
+    val genreListState = rememberLazyListState()
     val collapseState = rememberHeaderCollapse(list)
     val pinTopPx = with(density) { (statusBar + RadioPinnedGenresTop).toPx() }
     val genresTopInsidePx = with(density) { RadioGenresPadding.toPx() }
@@ -179,7 +188,7 @@ fun RadioScreen(
         }
     }
 
-    Box(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))) {
     LazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize().fadeUnderHeader(fadeStartPx, with(density) { RadioFadeLength.toPx() }),
@@ -202,7 +211,9 @@ fun RadioScreen(
             }
         }
         item(key = "genres") {
-            GenreRow(selectedCategory, onCategorySelect, contentStart, Modifier.padding(top = RadioGenresPadding))
+            Box(Modifier.padding(top = RadioGenresPadding).heightIn(min = 36.dp)) {
+                if (!genresPinned) GenreRow(selectedCategory, onCategorySelect, contentStart, genreListState)
+            }
         }
         if (favorites.isNotEmpty() && selectedCategory == RadioCategory.ALL) {
             item(key = "fav_title") {
@@ -231,7 +242,18 @@ fun RadioScreen(
             }
         }
         item(key = "all_title") {
-            HiFiSectionHeader(stringResource(R.string.radio_all_stations), Modifier.padding(start = contentStart + 4.dp, end = 20.dp, top = 22.dp, bottom = 4.dp))
+            val sectionTitle = if (selectedCategory == RadioCategory.ALL) stringResource(R.string.radio_all_stations) else selectedCategory.title
+            HiFiSectionHeader(sectionTitle, Modifier.padding(start = contentStart + 4.dp, end = 20.dp, top = 22.dp, bottom = 4.dp))
+        }
+        if (stations.isEmpty() && selectedCategory == RadioCategory.FAVORITES) {
+            item(key = "fav_empty") {
+                HiFiEmptyState(
+                    icon = Icons.Rounded.FavoriteBorder,
+                    title = stringResource(R.string.radio_favorites_empty_title),
+                    message = stringResource(R.string.radio_favorites_empty_message),
+                    modifier = Modifier.padding(horizontal = contentStart, vertical = 16.dp)
+                )
+            }
         }
         items(stations, key = { it.id }, contentType = { "station" }) { station ->
             StationRow(
@@ -302,14 +324,21 @@ fun RadioScreen(
         }
     }
     if (genresPinned) {
-        GenreRow(selectedCategory, onCategorySelect, contentStart, Modifier.padding(top = statusBar + RadioPinnedGenresTop))
+        GenreRow(selectedCategory, onCategorySelect, contentStart, genreListState, Modifier.padding(top = statusBar + RadioPinnedGenresTop))
     }
     }
 }
 
 @Composable
-private fun GenreRow(selected: RadioCategory, onSelect: (RadioCategory) -> Unit, contentStart: Dp, modifier: Modifier = Modifier) {
+private fun GenreRow(
+    selected: RadioCategory,
+    onSelect: (RadioCategory) -> Unit,
+    contentStart: Dp,
+    state: LazyListState,
+    modifier: Modifier = Modifier
+) {
     LazyRow(
+        state = state,
         modifier = modifier,
         contentPadding = PaddingValues(start = contentStart, end = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -416,6 +445,10 @@ private fun TuningWindow(selected: RadioStation, stations: List<RadioStation>, o
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         val widthPx = with(density) { maxWidth.toPx() }
+        val curSelected by rememberUpdatedState(selected)
+        val curSelectedFraction by rememberUpdatedState(selectedFraction)
+        val curWidth by rememberUpdatedState(widthPx)
+        val curOnTune by rememberUpdatedState(onTune)
         Box(
             Modifier
                 .fillMaxSize()
@@ -424,19 +457,20 @@ private fun TuningWindow(selected: RadioStation, stations: List<RadioStation>, o
                         onDragStart = { dragging = true },
                         onDragEnd = {
                             dragging = false
-                            val station = RadioDial.nearest(stations, needle.value)
-                            if (station != null && station.id != selected.id) onTune(station)
-                            else scope.launch { needle.animateTo(selectedFraction, HiFiMotion.spring()) }
+                            val station = RadioDial.nearest(stations, needle.value, curSelected.id)
+                            if (station != null && station.id != curSelected.id) curOnTune(station)
+                            else scope.launch { needle.animateTo(curSelectedFraction, HiFiMotion.spring()) }
                         },
                         onDragCancel = {
                             dragging = false
-                            scope.launch { needle.animateTo(selectedFraction, HiFiMotion.spring()) }
+                            scope.launch { needle.animateTo(curSelectedFraction, HiFiMotion.spring()) }
                         }
                     ) { change, delta ->
+                        if (curWidth <= 0f) return@detectHorizontalDragGestures
                         change.consume()
-                        val next = (needle.value + delta / widthPx).coerceIn(0f, 1f)
+                        val next = (needle.value + delta / curWidth).coerceIn(0f, 1f)
                         scope.launch { needle.snapTo(next) }
-                        val near = RadioDial.nearest(stations, next)
+                        val near = RadioDial.nearest(stations, next, curSelected.id)
                         val nearFraction = near?.let { RadioDial.parseMhz(it.frequency)?.let(RadioDial::fraction) }
                         if (near != null && near != lastTick && nearFraction != null && abs(nearFraction - next) < 0.012f) {
                             lastTick = near
@@ -447,13 +481,22 @@ private fun TuningWindow(selected: RadioStation, stations: List<RadioStation>, o
                 .drawBehind {
                     val tunerStroke = Color.White
                     val scaleTop = 12.dp.toPx()
-                    val minorStep = size.width / 40f
+                    val majorH = 20.dp.toPx()
+                    val minorH = 12.dp.toPx()
+                    val majorStroke = 1.5.dp.toPx()
+                    // 87.5..108.0 MHz in 0.5 MHz ticks (41 steps); major ticks align with the labels below.
                     var i = 0
-                    while (i <= 40) {
-                        val x = i * minorStep
-                        val major = i % 8 == 0
-                        val h = if (major) 20.dp.toPx() else 12.dp.toPx()
-                        drawLine(tunerStroke.copy(alpha = if (major) 0.75f else 0.32f), Offset(x, scaleTop + (20.dp.toPx() - h)), Offset(x, scaleTop + 20.dp.toPx()), if (major) 1.5.dp.toPx() else 1f)
+                    while (i <= 41) {
+                        val mhz = RadioDial.MIN_MHZ + i * 0.5f
+                        val x = RadioDial.fraction(mhz) * size.width
+                        val major = i == 0 || (i >= 9 && (i - 1) % 8 == 0)
+                        val h = if (major) majorH else minorH
+                        drawLine(
+                            tunerStroke.copy(alpha = if (major) 0.75f else 0.32f),
+                            Offset(x, scaleTop + (majorH - h)),
+                            Offset(x, scaleTop + majorH),
+                            if (major) majorStroke else 1f
+                        )
                         i++
                     }
                     marks.forEach { f -> drawCircle(tunerStroke.copy(alpha = 0.55f), 2.dp.toPx(), Offset(f * size.width, 3.dp.toPx())) }
@@ -463,9 +506,29 @@ private fun TuningWindow(selected: RadioStation, stations: List<RadioStation>, o
                 }
         )
         val dialSize = if (com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp < 240) 9.sp else 11.sp
-        Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).offset { IntOffset(0, 0) }, horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("88", "92", "96", "100", "104", "108").forEach {
-                Text(it, color = Color.White.copy(alpha = 0.70f), fontSize = dialSize, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+        val dialLabels = listOf(87.5f to "87.5", 92f to "92", 96f to "96", 100f to "100", 104f to "104", 108f to "108")
+        androidx.compose.ui.layout.Layout(
+            modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+            content = {
+                dialLabels.forEach { (_, text) ->
+                    Text(text, color = Color.White.copy(alpha = 0.70f), fontSize = dialSize, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        ) { measurables, constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val placeables = measurables.map { it.measure(loose) }
+            val h = placeables.maxOfOrNull { it.height } ?: 0
+            val w = constraints.maxWidth
+            layout(w, h) {
+                placeables.forEachIndexed { idx, p ->
+                    val frac = RadioDial.fraction(dialLabels[idx].first)
+                    val x = when (idx) {
+                        0 -> 0
+                        placeables.lastIndex -> (w - p.width).coerceAtLeast(0)
+                        else -> ((frac * w) - p.width / 2f).toInt().coerceIn(0, (w - p.width).coerceAtLeast(0))
+                    }
+                    p.placeRelative(x, 0)
+                }
             }
         }
     }

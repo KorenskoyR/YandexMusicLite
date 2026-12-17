@@ -1,8 +1,10 @@
 package com.korenskoy.yandexmusic.data.player
 
 import com.korenskoy.yandexmusic.data.download.OfflineDownloads
-import kotlinx.coroutines.withContext
+import com.korenskoy.yandexmusic.data.reserve.RoadReserve
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import android.util.Log
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.launchIn
@@ -36,9 +38,14 @@ class TrackReactions @Inject constructor(
     private val downloadManager: TrackDownloadManager,
     private val downloadScheduler: DownloadScheduler,
     private val settingsRepository: SettingsRepository,
-    private val offline: OfflineDownloads
+    private val offline: OfflineDownloads,
+    private val reserve: RoadReserve
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Unhandled reaction error", e)
+        }
+    )
 
     init {
         // What was liked and disliked without a connection goes out as soon as there is one
@@ -66,6 +73,7 @@ class TrackReactions @Inject constructor(
         val like = trackId !in likedTrackIds.value
         libraryRepository.setLiked(track, like) { ok ->
             if (!ok) return@setLiked
+            if (like) playbackController.onTrackLiked(track)
             scope.launch {
                 // A track of a kept playlist stays on the device without the like
                 if (!like) { if (!offline.keepsFile(trackId)) downloadManager.removeTrack(trackId) }
@@ -83,7 +91,10 @@ class TrackReactions @Inject constructor(
         }
         libraryRepository.dislike(track)
         playbackController.onTrackDisliked(track.idString)
-        scope.launch { if (!offline.keepsFile(track.idString)) downloadManager.removeTrack(track.idString) }
+        scope.launch {
+            reserve.remove(track.idString)
+            if (!offline.keepsFile(track.idString)) downloadManager.removeTrack(track.idString)
+        }
     }
 
     private suspend fun flushPendingReactions() {

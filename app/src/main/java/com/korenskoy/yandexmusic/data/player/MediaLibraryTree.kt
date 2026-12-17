@@ -1,9 +1,11 @@
 package com.korenskoy.yandexmusic.data.player
 
 import android.util.Log
+import com.korenskoy.yandexmusic.data.download.DownloadStorage
 import com.korenskoy.yandexmusic.data.download.OfflineCollections
 import com.korenskoy.yandexmusic.data.download.OfflineRules
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import com.korenskoy.yandexmusic.utils.CoverSize
 import android.content.Context
 import android.net.Uri
@@ -41,6 +43,7 @@ class MediaLibraryTree @Inject constructor(
     private val voiceSearch: VoiceSearch,
     private val playlistsRepository: UserPlaylistsRepository,
     private val offlineCollections: OfflineCollections,
+    private val downloadStorage: DownloadStorage,
     private val localMusic: LocalMusicRepository
 ) {
     fun root(): MediaItem = folder(ROOT_ID, context.getString(R.string.app_name), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
@@ -50,9 +53,13 @@ class MediaLibraryTree @Inject constructor(
             putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST)
         })
 
+    private suspend fun localLibrary(): LocalMusicRepository.Library =
+        withTimeoutOrNull(LOCAL_SCAN_TIMEOUT_MS) { localMusic.current() } ?: localMusic.library.value
+
     /** Children of [parentId], or null for an unknown node. Reads the cached library when nothing is loaded yet. */
     suspend fun children(parentId: String): List<MediaItem>? {
-        if (parentId == LIKED_ID || parentId == DOWNLOADED_ID) libraryRepository.loadCached()
+        if (playbackController.isPlusBlocked()) return null
+        if (parentId == LIKED_ID || parentId == DOWNLOADED_ID || parentId == DOWNLOADED_APP_ID) libraryRepository.loadCached()
         if (parentId == PLAYLISTS_ID) playlistsRepository.loadCached()
         if (parentId.startsWith(PLAYLIST_PREFIX)) {
             val kind = parentId.removePrefix(PLAYLIST_PREFIX)
@@ -76,7 +83,7 @@ class MediaLibraryTree @Inject constructor(
             )
             LIKED_ID -> libraryRepository.likedTracks.value.map { trackItem(LIKED_PREFIX, it) }
             // With music on the device: what the app downloaded and the device's own, side by side
-            DOWNLOADED_ID -> if (localMusic.current().tracks.isEmpty()) {
+            DOWNLOADED_ID -> if (localLibrary().tracks.isEmpty()) {
                 downloaded().map { trackItem(DOWNLOADED_PREFIX, it) }
             } else {
                 listOf(
@@ -87,7 +94,7 @@ class MediaLibraryTree @Inject constructor(
             DOWNLOADED_APP_ID -> downloaded().map { trackItem(DOWNLOADED_PREFIX, it) }
             // The device's folders, as on the drive; with one folder, its tracks at once
             LOCAL_ID -> {
-                val folders = LocalRules.folders(localMusic.current().tracks)
+                val folders = LocalRules.folders(localLibrary().tracks)
                 if (folders.size > 1) {
                     folders.map { f ->
                         folder(LOCAL_FOLDER_PREFIX + Uri.encode(f.key), f.name ?: sourceLabel(f.source), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
@@ -96,9 +103,16 @@ class MediaLibraryTree @Inject constructor(
                     deviceQueue(ALL_DEVICE)?.map { localItem(ALL_DEVICE, it) }
                 }
             }
-            PLAYLISTS_ID -> playlistsRepository.playlists.value.map { playlist ->
-                folder(PLAYLIST_PREFIX + playlist.kindString, playlist.title.orEmpty(), MediaMetadata.MEDIA_TYPE_PLAYLIST)
-                    .withArtwork(playlist.coverUri.toCoverUrl(CoverSize.Medium))
+            PLAYLISTS_ID -> {
+                val own = playlistsRepository.playlists.value.map { playlist ->
+                    folder(PLAYLIST_PREFIX + playlist.kindString, playlist.title.orEmpty(), MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                        .withArtwork(playlist.coverUri.toCoverUrl(CoverSize.Medium))
+                }
+                val saved = playlistsRepository.saved.value.map { playlist ->
+                    folder(PLAYLIST_PREFIX + SAVED_PLAYLIST_TAG + UserPlaylistsRepository.savedKey(playlist), playlist.title.orEmpty(), MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                        .withArtwork(playlist.coverUri.toCoverUrl(CoverSize.Medium))
+                }
+                own + saved
             }
             RADIO_ID -> radioRepository.getBuiltinStations().map { station ->
                 playable(
@@ -118,7 +132,7 @@ class MediaLibraryTree @Inject constructor(
                 PLAYLIST_PREFIX + mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).substringBefore('/')
             mediaId.startsWith(PLAYLIST_PREFIX) -> PLAYLISTS_ID
             mediaId.startsWith(LIKED_PREFIX) -> LIKED_ID
-            mediaId.startsWith(DOWNLOADED_PREFIX) -> if (localMusic.current().tracks.isEmpty()) DOWNLOADED_ID else DOWNLOADED_APP_ID
+            mediaId.startsWith(DOWNLOADED_PREFIX) -> if (localLibrary().tracks.isEmpty()) DOWNLOADED_ID else DOWNLOADED_APP_ID
             mediaId.startsWith(LOCAL_TRACK_PREFIX) -> mediaId.removePrefix(LOCAL_TRACK_PREFIX).substringBefore('|').let { key ->
                 if (key == Uri.encode(ALL_DEVICE)) LOCAL_ID else LOCAL_FOLDER_PREFIX + key
             }
@@ -137,6 +151,7 @@ class MediaLibraryTree @Inject constructor(
      * @return null for an id this tree does not know.
      */
     suspend fun startAction(mediaId: String, searchQuery: String? = null): (() -> Unit)? {
+        if (playbackController.isPlusBlocked()) return null
         libraryRepository.loadCached()
         val liked = libraryRepository.likedTracks.value
         return when {
@@ -177,6 +192,8 @@ class MediaLibraryTree @Inject constructor(
             is VoiceSearch.Pick.Station -> ({ playbackController.playRadioStation(pick.station) })
             is VoiceSearch.Pick.Tracks -> ({ playbackController.playTrack(pick.tracks.first().idString, pick.tracks, PlaylistSource.SEARCH) })
             is VoiceSearch.Pick.Offline -> offlineAction(pick.target)
+            is VoiceSearch.Pick.Wave -> ({ playbackController.playMyVibe() })
+            is VoiceSearch.Pick.Liked -> ({ playbackController.playAllLikedTracks() })
             is VoiceSearch.Pick.Nothing, null -> ({ playbackController.playMyVibe() })
         }
     }
@@ -194,7 +211,7 @@ class MediaLibraryTree @Inject constructor(
             VoicePhrase.Offline.FLASH -> LocalSource.FLASH
             else -> null
         }
-        val tracks = localMusic.current().tracks.filter { only == null || it.source == only }
+        val tracks = localLibrary().tracks.filter { only == null || it.source == only }
         val queue = localMusic.toDtos(LocalRules.folders(tracks).flatMap { it.tracks })
         val first = queue.firstOrNull() ?: return { playbackController.playMyVibe() }
         return { playbackController.playOnDevice(first.idString, queue) }
@@ -202,7 +219,7 @@ class MediaLibraryTree @Inject constructor(
 
     /** The device's music in folder order: all of it ([ALL_DEVICE]) or one folder; null for a folder that is gone. */
     private suspend fun deviceQueue(folderKey: String): List<TrackDetailsDto>? {
-        val folders = LocalRules.folders(localMusic.current().tracks)
+        val folders = LocalRules.folders(localLibrary().tracks)
         val tracks = if (folderKey == ALL_DEVICE) folders.flatMap { it.tracks } else folders.firstOrNull { it.key == folderKey }?.tracks ?: return null
         return localMusic.toDtos(tracks)
     }
@@ -235,21 +252,33 @@ class MediaLibraryTree @Inject constructor(
     /** Tracks of a playlist (cached per revision); null for an unknown playlist or a failed load. */
     private suspend fun playlistTracks(kind: String): List<TrackDetailsDto>? {
         playlistsRepository.loadCached()
-        val playlist = playlistsRepository.playlists.value.firstOrNull { it.kindString == kind } ?: return null
+        val playlist = if (kind.startsWith(SAVED_PLAYLIST_TAG)) {
+            val savedKey = kind.removePrefix(SAVED_PLAYLIST_TAG)
+            playlistsRepository.saved.value.firstOrNull { UserPlaylistsRepository.savedKey(it) == savedKey }
+        } else {
+            playlistsRepository.playlists.value.firstOrNull { it.kindString == kind }
+        } ?: return null
         return try {
             playlistsRepository.tracks(playlist)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
             Log.w("MediaLibraryTree", "Playlist $kind failed to load", e)
             null
         }
     }
 
     /** Everything on the device, as "Скачанные" in the app: liked tracks, then the kept playlists' and albums'. */
-    private fun downloaded(): List<TrackDetailsDto> = OfflineRules.downloadedTracks(
-        libraryRepository.likedTracks.value, offlineCollections.all.value, downloadManager.downloadedTrackIds.value
-    )
+    private suspend fun downloaded(): List<TrackDetailsDto> {
+        offlineCollections.ensureLoaded()
+        if (downloadManager.downloadedTrackIds.value.isEmpty()) {
+            downloadStorage.refresh()
+            downloadManager.refresh()
+        }
+        return OfflineRules.downloadedTracks(
+            libraryRepository.likedTracks.value, offlineCollections.all.value, downloadManager.downloadedTrackIds.value
+        )
+    }
 
     private fun trackItem(prefix: String, track: TrackDetailsDto): MediaItem = playable(
         prefix + track.idString,
@@ -309,6 +338,8 @@ class MediaLibraryTree @Inject constructor(
         const val PLAYLISTS_ID = "playlists"
         private const val PLAYLIST_PREFIX = "playlist/"
         private const val PLAYLIST_TRACK_PREFIX = "pltrack/"
+        private const val SAVED_PLAYLIST_TAG = "s:"
+        private const val LOCAL_SCAN_TIMEOUT_MS = 4_000L
         private const val LIKED_PREFIX = "liked/"
         private const val DOWNLOADED_PREFIX = "downloaded/"
         private const val RADIO_PREFIX = "radio/"
