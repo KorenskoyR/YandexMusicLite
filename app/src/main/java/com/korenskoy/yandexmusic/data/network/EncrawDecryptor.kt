@@ -1,9 +1,10 @@
 package com.korenskoy.yandexmusic.data.network
 
-import java.nio.ByteBuffer
+import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
 import javax.crypto.Cipher
-import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -50,11 +51,89 @@ object EncrawDecryptor {
     }
 
     /**
-     * Wraps an input stream with a streaming AES-CTR decrypting CipherInputStream.
+     * Wraps an input stream with a 32 KB buffered AES-CTR decrypting stream over [createCipher].
      */
     fun wrapInputStream(inputStream: InputStream, hexKey: String, byteOffset: Long = 0L): InputStream {
         val cipher = createCipher(hexKey, Cipher.DECRYPT_MODE, byteOffset)
-        return CipherInputStream(inputStream, cipher)
+        return BufferedCipherInputStream(inputStream, cipher, STREAM_BUFFER_BYTES)
+    }
+
+    private const val STREAM_BUFFER_BYTES = 32 * 1024
+
+    private class BufferedCipherInputStream(
+        private val upstream: InputStream,
+        private val cipher: Cipher,
+        bufferSize: Int
+    ) : InputStream() {
+        private val inBuf = ByteArray(bufferSize)
+        private var outBuf = ByteArray(bufferSize)
+        private var outPos = 0
+        private var outLen = 0
+        private var eof = false
+        private val single = ByteArray(1)
+
+        override fun read(): Int {
+            val n = read(single, 0, 1)
+            return if (n < 0) -1 else (single[0].toInt() and 0xFF)
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            while (outPos >= outLen) {
+                if (eof) return -1
+                refill()
+            }
+            val take = minOf(len, outLen - outPos)
+            System.arraycopy(outBuf, outPos, b, off, take)
+            outPos += take
+            return take
+        }
+
+        override fun available(): Int = outLen - outPos
+
+        override fun close() {
+            upstream.close()
+        }
+
+        private fun refill() {
+            outPos = 0
+            outLen = 0
+            while (!eof && outLen == 0) {
+                val read = upstream.read(inBuf, 0, inBuf.size)
+                if (read < 0) {
+                    finalizeCipher()
+                    return
+                }
+                if (read > 0) decryptChunk(read)
+            }
+        }
+
+        private fun finalizeCipher() {
+            eof = true
+            val tail = try {
+                cipher.doFinal()
+            } catch (e: GeneralSecurityException) {
+                throw IOException("Failed to finalize cipher stream", e)
+            } catch (e: IllegalStateException) {
+                throw IOException("Failed to finalize cipher stream", e)
+            }
+            if (tail != null && tail.isNotEmpty()) {
+                outBuf = tail
+                outLen = tail.size
+            }
+        }
+
+        private fun decryptChunk(read: Int) {
+            val needed = cipher.getOutputSize(read)
+            if (outBuf.size < needed) outBuf = ByteArray(needed)
+            outLen = try {
+                cipher.update(inBuf, 0, read, outBuf, 0)
+            } catch (e: GeneralSecurityException) {
+                throw IOException("Failed to decrypt cipher stream", e)
+            } catch (e: IllegalStateException) {
+                throw IOException("Failed to decrypt cipher stream", e)
+            }
+        }
     }
 
     /**

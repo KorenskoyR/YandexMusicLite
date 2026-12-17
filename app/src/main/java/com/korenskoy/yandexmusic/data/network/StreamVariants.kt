@@ -17,15 +17,22 @@ object StreamVariants {
         val ranked = full.sortedWith(
             compareByDescending<DownloadInfoResponseDto> { it.bitrateInKbps }.thenBy { SUPPORTED.indexOf(it.codec.lowercase()) }
         )
-        return ranked.ifEmpty { offered.filter { !it.preview }.ifEmpty { offered }.take(1) }
+        return ranked.ifEmpty {
+            offered.filter { !it.preview }.ifEmpty { offered }
+                .sortedByDescending { it.bitrateInKbps }
+                .take(1)
+        }
     }
 
     /** True when [candidate] is a better stream than [current] (what a downloaded file has). */
     fun isBetter(candidate: TrackPreloadManager.StreamQuality, current: TrackPreloadManager.StreamQuality): Boolean =
-        if (candidate.isLossless && !current.isLossless) true
-        else if (!candidate.isLossless && current.isLossless) false
-        else candidate.bitrateKbps > current.bitrateKbps ||
-            (candidate.bitrateKbps == current.bitrateKbps && rank(candidate.codec) < rank(current.codec))
+        when {
+            candidate.isLossless && current.isLossless -> false
+            candidate.isLossless -> true
+            current.isLossless -> false
+            else -> candidate.bitrateKbps > current.bitrateKbps ||
+                (candidate.bitrateKbps == current.bitrateKbps && rank(candidate.codec) < rank(current.codec))
+        }
 
     /** "AAC 192 · MP3 192 · MP3 128" — what the server offered, best first. */
     fun describe(offered: List<DownloadInfoResponseDto>): String =

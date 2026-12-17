@@ -23,7 +23,8 @@ import kotlinx.coroutines.launch
 /** Minimal platform-agnostic snapshot of an active recording configuration for unit tests. */
 data class RecordingSnapshot(
     val sessionId: Int,
-    val audioSource: Int
+    val audioSource: Int,
+    val isSilenced: Boolean = false
 )
 
 /**
@@ -47,6 +48,8 @@ class AssistantMicDetector {
     fun captureBaseline(activeSessionIds: Set<Int>) {
         baselineSessionIds.clear()
         baselineSessionIds.addAll(activeSessionIds)
+        activeExternalSessionIds = activeExternalSessionIds - activeSessionIds
+        if (activeExternalSessionIds.isEmpty()) activeStartedAtMs = null
     }
 
     @Synchronized
@@ -58,7 +61,7 @@ class AssistantMicDetector {
         if (ownVoiceSessionActive) return null
         val assistantSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         val currentIds = recordings.asSequence()
-            .filter { it.audioSource in assistantSources && it.sessionId !in baselineSessionIds }
+            .filter { !it.isSilenced && it.audioSource in assistantSources && it.sessionId !in baselineSessionIds }
             .map { it.sessionId }
             .toSet()
 
@@ -138,6 +141,7 @@ class CallAndAssistantWatch(
     private var lastCallEndedAtMs = 0L
 
     private var interruptActive = false
+    private var assistantInterruptActive = false
     private var endDebounceJob: Job? = null
     private var legacyModePollJob: Job? = null
 
@@ -172,9 +176,9 @@ class CallAndAssistantWatch(
         isFreshAssistantMic = micDetector.isFreshAssistantMic(nowMs, FRESH_MIC_WINDOW_MS)
     )
 
-    fun isAssistantActive(): Boolean = isStrictAssistantInterrupt()
+    fun isAssistantActive(): Boolean = isStrictAssistantInterrupt() || (playbackAssistantActive && micDetector.isAssistantMicActive)
 
-    fun isCallOrAssistantActive(): Boolean = isCallActive() || isStrictAssistantInterrupt()
+    fun isCallOrAssistantActive(): Boolean = isCallActive() || isStrictAssistantInterrupt() || playbackAssistantActive || micDetector.isAssistantMicActive
 
     fun isCallActiveOrCooldown(nowMs: Long = safeElapsedMs()): Boolean =
         modeInCall || scoConnected || (lastCallEndedAtMs > 0L && (nowMs - lastCallEndedAtMs) <= CALL_COOLDOWN_MS)
@@ -241,10 +245,30 @@ class CallAndAssistantWatch(
             override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
                 val snapshots = configs.orEmpty().map {
                     @Suppress("DEPRECATION")
-                    RecordingSnapshot(it.clientAudioSessionId, it.clientAudioSource)
+                    val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) it.isClientSilenced else false
+                    @Suppress("DEPRECATION")
+                    RecordingSnapshot(it.clientAudioSessionId, it.clientAudioSource, silenced)
                 }
                 activeMicSourcesSnapshot = snapshots.map { it.audioSource }.distinct()
-                micDetector.onRecordingsChanged(snapshots, isOwnVoiceListening())
+                val event = micDetector.onRecordingsChanged(snapshots, isOwnVoiceListening())
+                when (event) {
+                    AssistantMicDetector.Event.AssistantStarted -> {
+                        val canInterrupt = !interruptActive && !isCallActive() && !assistantInterruptActive
+                        if (canInterrupt && shouldWatch()) {
+                            assistantInterruptActive = true
+                            onInterruptStarted(true)
+                        }
+                    }
+                    is AssistantMicDetector.Event.AssistantEnded -> {
+                        if (assistantInterruptActive) {
+                            assistantInterruptActive = false
+                            if (!interruptActive && !isCallActive()) {
+                                onInterruptEnded(true, event.durationMs)
+                            }
+                        }
+                    }
+                    null -> Unit
+                }
             }
         }
         recordingCallback = recCb
@@ -271,6 +295,15 @@ class CallAndAssistantWatch(
             runCatching { audioManager?.unregisterAudioRecordingCallback(it) }
         }
         micDetector.reset()
+        scoConnected = false
+        modeInCall = false
+        hasNavigationPlayback = false
+        playbackAssistantActive = false
+        interruptActive = false
+        assistantInterruptActive = false
+        lastCallEndedAtMs = 0L
+        activeUsagesSnapshot = emptyList()
+        activeMicSourcesSnapshot = emptyList()
     }
 
     private fun updateAudioMode(mode: Int) {
@@ -306,7 +339,7 @@ class CallAndAssistantWatch(
     companion object {
         private const val END_DEBOUNCE_MS = 700L
         private const val LEGACY_MODE_POLL_MS = 500L
-        private const val CALL_COOLDOWN_MS = 2_000L
+        private const val CALL_COOLDOWN_MS = 4_500L
         internal const val FRESH_MIC_WINDOW_MS = 3_000L
         /** AudioAttributes.USAGE_ASSISTANT (API 26+): kept as a constant for minSdk 25 lint safety. */
         private const val USAGE_ASSISTANT = 16
@@ -315,15 +348,13 @@ class CallAndAssistantWatch(
             scoState == AudioManager.SCO_AUDIO_STATE_CONNECTED
 
         internal fun shouldTreatPlaybackAsAssistant(usages: Collection<Int>, ownSessionId: Int): Boolean =
-            ownSessionId >= 0 &&
-                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE !in usages &&
-                USAGE_ASSISTANT in usages
+            ownSessionId >= 0 && USAGE_ASSISTANT in usages
 
         internal fun evaluateStrictAssistant(
             hasNavigationPlayback: Boolean,
-            @Suppress("UNUSED_PARAMETER") hasAssistantPlayback: Boolean = false,
+            hasAssistantPlayback: Boolean = false,
             isFreshAssistantMic: Boolean
-        ): Boolean = !hasNavigationPlayback && isFreshAssistantMic
+        ): Boolean = isFreshAssistantMic && (!hasNavigationPlayback || hasAssistantPlayback)
 
         internal fun audioModeName(mode: Int): String = when (mode) {
             AudioManager.MODE_NORMAL -> "NORMAL"

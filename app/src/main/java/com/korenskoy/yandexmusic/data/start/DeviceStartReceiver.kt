@@ -23,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * «Запускать вместе с устройством»: the head unit (or the phone) has started, the app opens by itself. What then
@@ -48,19 +49,28 @@ class DeviceStartReceiver : BroadcastReceiver() {
         private const val TAG = "DeviceStartReceiver"
         private const val CHANNEL_ID = "yandex_music_lite_start"
         private const val NOTIFICATION_ID = 7302
-        private const val READ_TIMEOUT_MS = 5_000L
+        private const val READ_TIMEOUT_MS = 3_000L
 
         /** How long after asking to open the app its window must be up, or the notification shows instead. */
         private const val OPEN_CHECK_MS = 3_000L
 
-        @Volatile
-        private var lastOpenedAt = 0L
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val lastOpenedAt = AtomicLong(0L)
+
+        private fun tryClaimOpen(now: Long): Boolean {
+            while (true) {
+                val prev = lastOpenedAt.get()
+                if (!WakeRules.opens(now, prev)) return false
+                if (lastOpenedAt.compareAndSet(prev, now)) return true
+            }
+        }
 
         /** A start or a waking heard by the app's living process ([DeviceWake]). */
         fun onStart(context: Context, signal: String) = handle(context.applicationContext, signal) {}
 
         private fun handle(app: Context, signal: String, done: () -> Unit) {
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            receiverScope.launch {
+                var pendingOpen: Pair<Intent, com.korenskoy.yandexmusic.data.player.PlaybackJournal>? = null
                 try {
                     val deps = EntryPointAccessors.fromApplication(app, Dependencies::class.java)
                     val on = withTimeoutOrNull(READ_TIMEOUT_MS) { deps.settings().autoStartWithDevice.first() } == true
@@ -70,21 +80,34 @@ class DeviceStartReceiver : BroadcastReceiver() {
                         // Already on the screen (a waking with the app in front): nothing to open
                         com.korenskoy.yandexmusic.data.player.AppPresence.visibleActivities > 0 ->
                             journal.record(com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(R.string.journal_autostart_shown)}")
-                        !WakeRules.opens(android.os.SystemClock.elapsedRealtime(), lastOpenedAt) -> Unit
+                        !tryClaimOpen(android.os.SystemClock.elapsedRealtime()) -> Unit
                         else -> {
-                            lastOpenedAt = android.os.SystemClock.elapsedRealtime()
-                            val result = open(app)
-                            journal.record(com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(result)}")
+                            requestOpen(app, signal, journal)?.let { pendingOpen = it to journal }
                         }
                     }
                 } finally {
                     done()
                 }
+                pendingOpen?.let { (checkIntent, journal) ->
+                    // Wait after pending.finish() so BroadcastReceiver.onReceive stays well under Android's 5s/10s ANR window.
+                    kotlinx.coroutines.delay(OPEN_CHECK_MS)
+                    val result = if (com.korenskoy.yandexmusic.data.player.AppPresence.visibleActivities > 0) {
+                        R.string.journal_autostart_opened
+                    } else {
+                        notifyToOpen(app, checkIntent)
+                        R.string.journal_autostart_refused
+                    }
+                    journal.record(com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(result)}")
+                }
             }
         }
 
-        /** Opens the app, or tells with a notification; the words of what happened, for the journal. */
-        private suspend fun open(context: Context): Int {
+        /** Starts the activity (returning the intent to verify visibility after delay) or posts a fallback notification. */
+        private fun requestOpen(
+            context: Context,
+            signal: String,
+            journal: com.korenskoy.yandexmusic.data.player.PlaybackJournal
+        ): Intent? {
             val open = Intent(context, MainActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -100,14 +123,14 @@ class DeviceStartReceiver : BroadcastReceiver() {
                         Log.w(TAG, "Not let to open the app at start", e)
                     }
                 }
-                // The system may refuse with no error at all: only the window on the screen tells
-                kotlinx.coroutines.delay(OPEN_CHECK_MS)
-                if (com.korenskoy.yandexmusic.data.player.AppPresence.visibleActivities > 0) return R.string.journal_autostart_opened
-                notifyToOpen(context, open)
-                return R.string.journal_autostart_refused
+                return open
             }
             notifyToOpen(context, open)
-            return R.string.journal_autostart_no_overlay
+            journal.record(
+                com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.AUTOSTART,
+                detail = "$signal · ${context.getString(R.string.journal_autostart_no_overlay)}"
+            )
+            return null
         }
 
         private fun notifyToOpen(context: Context, open: Intent) {

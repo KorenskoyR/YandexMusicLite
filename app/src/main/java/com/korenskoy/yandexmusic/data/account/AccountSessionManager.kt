@@ -131,6 +131,7 @@ class AccountSessionManager @Inject constructor(
 
     private var libraryJob: Job? = null
     private var librarySyncedAt: Long? = null
+    private var artistsSyncedAt: Long? = null
 
     /**
      * Likes, playlists (own and saved) and albums from the server, all at once; kept playlists follow.
@@ -144,7 +145,15 @@ class AccountSessionManager @Inject constructor(
             coroutineScope {
                 launch { syncLikes() }
                 launch { albumsRepository.loadCached(); albumsRepository.refresh() }
-                launch { artistsRepository.loadCached(); artistsRepository.refresh() }
+                launch {
+                    artistsRepository.loadCached()
+                    val now = clock()
+                    val shouldRefreshArtists = artistsRepository.artists.value.isEmpty() ||
+                        LibrarySyncPolicy.due(artistsSyncedAt, now, ARTISTS_SYNC_INTERVAL_MS)
+                    if (shouldRefreshArtists && artistsRepository.refresh()) {
+                        artistsSyncedAt = clock()
+                    }
+                }
                 launch {
                     playlistsRepository.loadCached()
                     // First what was added without a connection, so the refreshed list already has it
@@ -337,6 +346,7 @@ class AccountSessionManager @Inject constructor(
         libraryJob?.cancel()
         libraryJob = null
         librarySyncedAt = null
+        artistsSyncedAt = null
     }
 
     private val activeFolder: String
@@ -345,6 +355,7 @@ class AccountSessionManager @Inject constructor(
     private companion object {
         const val TAG = "AccountSession"
         const val BACKGROUND_PLUS_CHECK_MS = 15 * 60_000L
+        const val ARTISTS_SYNC_INTERVAL_MS = 15 * 60_000L
     }
 }
 

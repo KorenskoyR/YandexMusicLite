@@ -3,6 +3,8 @@ package com.korenskoy.yandexmusic.data.player
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,6 +24,8 @@ class PlaybackWakeLockHelper @Inject constructor(
 
     private val wakeLock: PowerManager.WakeLock? = createWakeLock("YandexMusicLite:PlaybackWakeLock")
     private val playbackWakeLock: PowerManager.WakeLock? = createWakeLock("YandexMusicLite:Playback")
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val wifiLockTimeout = Runnable { releaseWifiLockSafely() }
 
     @Volatile
     private var playingLockLogical = false
@@ -86,6 +90,7 @@ class PlaybackWakeLockHelper @Inject constructor(
      * Acquire locks during track switching or buffering so CPU and Wi-Fi chip don't sleep.
      * Automatically times out after [timeoutMs] to prevent accidental battery drain.
      */
+    @Synchronized
     fun acquireTransitionLock(timeoutMs: Long = 30_000L) {
         try {
             wakeLock?.let {
@@ -94,9 +99,11 @@ class PlaybackWakeLockHelper @Inject constructor(
                 }
             }
             wifiLock?.let {
+                mainHandler.removeCallbacks(wifiLockTimeout)
                 if (!it.isHeld) {
                     it.acquire()
                 }
+                mainHandler.postDelayed(wifiLockTimeout, timeoutMs.coerceAtLeast(1_000L))
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error acquiring transition lock", e)
@@ -106,8 +113,10 @@ class PlaybackWakeLockHelper @Inject constructor(
     /**
      * Release transition locks once playback has successfully started or failed.
      */
+    @Synchronized
     fun releaseTransitionLock() {
         try {
+            mainHandler.removeCallbacks(wifiLockTimeout)
             wakeLock?.let {
                 if (it.isHeld) {
                     it.release()
@@ -123,7 +132,17 @@ class PlaybackWakeLockHelper @Inject constructor(
         }
     }
 
+    @Synchronized
+    private fun releaseWifiLockSafely() {
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error auto-releasing timed-out wifi lock", e)
+        }
+    }
+
     /** Releases all wake and wifi locks immediately. */
+    @Synchronized
     fun release() {
         setPlaying(false)
         releaseTransitionLock()

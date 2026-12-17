@@ -119,24 +119,33 @@ class LibraryRepository @Inject constructor(
             flushPendingReactions()
             val folder = activeFolder
             val uid = resolveUid()
+            val metaCurrent = cacheManager.likesMetaIsCurrent(folder)
+            val cachedRevision = cacheManager.loadLikesRevision(folder)
+            val ifModifiedSince = if (metaCurrent && _likedTracks.value.isNotEmpty()) cachedRevision else null
             val response = try {
-                api.getLikedTracks(uid, richTracks = false)
+                api.getLikedTracks(uid, richTracks = false, ifModifiedSinceRevision = ifModifiedSince)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (uid != "me") api.getLikedTracks("me", richTracks = false) else throw e
+                if (uid != "me") api.getLikedTracks("me", richTracks = false, ifModifiedSinceRevision = ifModifiedSince) else throw e
             }
-            val result = response.result ?: return false
+            val result = response.result
+            if (result == null) {
+                if (ifModifiedSince != null) _likesSyncFailed.value = false
+                return false
+            }
             _likesSyncFailed.value = false
             val revision = result.library?.revision ?: result.revision
             var ids = result.allTracks.map { it.idString }.filter { it.isNotEmpty() }.distinct()
+            if (ifModifiedSince != null && revision == ifModifiedSince && ids.isEmpty()) {
+                Log.d(TAG, "Likes unchanged via if-modified-since-revision ($ifModifiedSince)")
+                return false
+            }
 
-            // Tracks saved before 1.12 lack loudness and the explicit mark: fetched again once
-            val metaCurrent = cacheManager.likesMetaIsCurrent(folder)
             // Likes unchanged since the last sync and everything is cached: nothing else to do
-            if (metaCurrent && revision != null && revision == cacheManager.loadLikesRevision(folder) &&
-                ids.toSet() == _likedIds.value && _likedTracks.value.size == ids.size
-            ) {
+            val revisionMatches = metaCurrent && revision != null && revision == cachedRevision
+            val idsMatch = _likedTracks.value.size == ids.size && ids.toSet() == _likedIds.value
+            if (revisionMatches && idsMatch) {
                 Log.d(TAG, "Likes unchanged (revision $revision), ${ids.size} tracks")
                 return false
             }
@@ -305,7 +314,15 @@ class LibraryRepository @Inject constructor(
 
     /** Charts for the search screen. Loaded once per app session unless [force]d (pull to refresh). */
     suspend fun refreshCharts(force: Boolean = false) {
-        if (chartsLoadedThisSession && !force) return
+        if (!force) {
+            if (chartsLoadedThisSession) return
+            val hasCached = _weeklyHits.value.isNotEmpty() || _trendTracks.value.isNotEmpty() || _topChart.value.isNotEmpty()
+            val updatedAt = if (hasCached) cacheManager.loadChartsUpdatedAt() else null
+            if (updatedAt != null && (System.currentTimeMillis() - updatedAt) in 0L..CHARTS_TTL_MS) {
+                chartsLoadedThisSession = true
+                return
+            }
+        }
         val running = likesMutex.withLock {
             chartsLoad?.takeIf { it.isActive } ?: scope.async { doRefreshCharts() }.also { chartsLoad = it }
         }
@@ -337,6 +354,7 @@ class LibraryRepository @Inject constructor(
         hitsPage = 1
         trendsPage = 1
         chartsLoadedThisSession = hits.isNotEmpty() || trends.isNotEmpty() || chart.isNotEmpty()
+        if (chartsLoadedThisSession) cacheManager.saveChartsUpdatedAt(System.currentTimeMillis())
     }
 
     private suspend fun fetchTopChart(): List<TrackDetailsDto> = runCatching {
@@ -346,7 +364,7 @@ class LibraryRepository @Inject constructor(
     }.getOrDefault(emptyList())
 
     private suspend fun searchTracks(query: String, page: Int): List<TrackDetailsDto> =
-        runCatching { api.search(query, page = page).result?.tracks?.results.orEmpty() }.getOrDefault(emptyList())
+        runCatching { api.search(query, type = "track", page = page).result?.tracks?.results.orEmpty() }.getOrDefault(emptyList())
 
     fun loadMoreHits() = loadMore(loadingMoreHits, HITS_QUERIES, { ++hitsPage }) { more ->
         _weeklyHits.value = (_weeklyHits.value + more).distinctBy { it.idString }
@@ -416,6 +434,7 @@ class LibraryRepository @Inject constructor(
     private companion object {
         const val TAG = "LibraryRepository"
         const val METADATA_CHUNK = 100
+        const val CHARTS_TTL_MS = 6L * 3_600_000L
         val HITS_QUERIES = listOf("чарт", "топ 100", "главные хиты", "суперхиты")
         val TRENDS_QUERIES = listOf("новинки", "в тренде", "горячие новинки", "премьеры")
     }

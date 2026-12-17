@@ -268,10 +268,10 @@ fun CarScreen(
     BackHandler(enabled = tuneOpen) { tuneOpen = false }
     BackHandler(enabled = queueOpen) { queueOpen = false }
     BackHandler(enabled = downloadsOpen) { downloadsOpen = false }
-    // The words of the track, over the cover column; a new track closes them
-    val lyrics = rememberLyrics(currentTrack)
     // Open words stay open on the next track and show its words; a track without any closes them
     var lyricsOpen by rememberSaveable { mutableStateOf(initialLyricsOpen) }
+    // The words of the track, over the cover column; auto-retry only while the panel is open
+    val lyrics = rememberLyrics(currentTrack, autoRetry = lyricsOpen)
     LaunchedEffect(lyrics == null, lyrics?.answer) { if (lyricsClose(lyrics)) lyricsOpen = false }
     BackHandler(enabled = lyricsOpen) { lyricsOpen = false }
     var stationsOpen by rememberSaveable { mutableStateOf(initialStationsOpen) }
@@ -334,7 +334,7 @@ fun CarScreen(
         CarSource.DOWNLOADED -> stringResource(R.string.local_title)
         else -> ""
     }
-    val coverUrl = currentTrack?.coverUri.toCoverUrl(CoverSize.Medium)
+    val coverUrl = if (isRadio) null else currentTrack?.coverUri.toCoverUrl(CoverSize.Small)
     val tint = LocalArtworkTint.current
     val ringMode = when {
         isBuffering -> RingMode.Loading

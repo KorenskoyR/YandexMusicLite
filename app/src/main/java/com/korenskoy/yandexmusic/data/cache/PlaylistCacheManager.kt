@@ -207,6 +207,9 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun saveTopChart(tracks: List<TrackDetailsDto>) = saveList(CacheDatabase.SHARED, TOP_CHART, tracks)
     suspend fun loadTopChart(): List<TrackDetailsDto> = loadList(CacheDatabase.SHARED, TOP_CHART)
 
+    suspend fun saveChartsUpdatedAt(timestampMs: Long) = putValue(CacheDatabase.SHARED, CHARTS_UPDATED_AT, timestampMs.toString())
+    suspend fun loadChartsUpdatedAt(): Long? = getValue(CacheDatabase.SHARED, CHARTS_UPDATED_AT)?.toLongOrNull()
+
     // --- Helpers ---
 
     private suspend fun saveList(owner: String, list: String, tracks: List<TrackDetailsDto>) {
@@ -298,6 +301,7 @@ class PlaylistCacheManager @Inject constructor(
         const val TRENDS = "trends"
         const val POPULAR = "popular"
         const val TOP_CHART = "top_chart"
+        const val CHARTS_UPDATED_AT = "charts_updated_at"
         const val LIKES_REVISION = "likes_revision"
         const val USER_PLAYLISTS = "user_playlists"
         const val SAVED_PLAYLISTS = "saved_playlists"

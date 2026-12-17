@@ -60,6 +60,7 @@ class FocusPolicy(private val actions: Actions) {
 
     private var lastUserDevicePauseAtMs = 0L
     private var pausedByUserDuringInterrupt = false
+    private var focusRegisteredInSystem = false
 
     /** Records an AVRCP / external media button PAUSE so a call arriving within 1.5s can still auto-resume. */
     @Synchronized
@@ -111,16 +112,22 @@ class FocusPolicy(private val actions: Actions) {
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 val cameFromDuckOnly = isDucked && !resumeOnGain && !lostForAWhile
+                focusRegisteredInSystem = true
                 hasFocus = true
                 lostForAWhile = false
                 isDucked = false
                 lastGainWasFromDuckOnly = cameFromDuckOnly
                 actions.duck(false)
                 if (resumeOnGain) {
-                    resumeOnGain = false
-                    pausedByUserDuringInterrupt = false
-                    actions.resume()
-                } else if (!actions.wantsToPlay()) {
+                    if (actions.isCallOrAssistantActive()) {
+                        // Call/assistant still active (e.g. MODE_IN_CALL): hold resumeOnGain until it truly finishes.
+                        lostForAWhile = true
+                    } else {
+                        resumeOnGain = false
+                        pausedByUserDuringInterrupt = false
+                        actions.resume()
+                    }
+                } else if (!actions.wantsToPlay() && !actions.isCallOrAssistantActive()) {
                     // Paused by the listener meanwhile: the sound is not held in silence
                     abandon()
                 }
@@ -129,6 +136,8 @@ class FocusPolicy(private val actions: Actions) {
     }
 
     private fun handlePermanentFocusLoss(nowMs: Long) {
+        // System already revoked our focus on permanent loss; never call abandonAudioFocusRequest() afterwards.
+        focusRegisteredInSystem = false
         hasFocus = false
         isDucked = false
         lastGainWasFromDuckOnly = false
@@ -143,7 +152,6 @@ class FocusPolicy(private val actions: Actions) {
         resumeOnGain = false
         pausedByUserDuringInterrupt = false
         if (actions.wantsToPlay()) actions.pause(StopCause.FOCUS_LOST)
-        actions.abandon()
     }
 
     private fun pauseForTransientInterruption(nowMs: Long) {
@@ -157,9 +165,12 @@ class FocusPolicy(private val actions: Actions) {
 
     /** External call, HFP SCO, or assistant mic started without prior audiofocus callback (#57). */
     @Synchronized
-    fun onExternalCallOrAssistantStarted(nowMs: Long = SystemClock.elapsedRealtime()) {
+    fun onExternalCallOrAssistantStarted(nowMs: Long = safeElapsedMs()) {
         val linkedAvrcp = wasRecentUserDevicePause(nowMs)
         lastUserDevicePauseAtMs = 0L
+        hasFocus = false
+        isDucked = false
+        actions.duck(false)
         lostForAWhile = true
         if (actions.wantsToPlay()) {
             resumeOnGain = true
@@ -186,20 +197,38 @@ class FocusPolicy(private val actions: Actions) {
             lostForAWhile = false
             return
         }
-        lostForAWhile = false
+        if (actions.isAssistantActive() || actions.isCallOrAssistantActive()) {
+            // Assistant mic or call is still active: keep waiting rather than stealing focus prematurely.
+            return
+        }
         if (hasFocus) {
+            lostForAWhile = false
             resumeOnGain = false
+            actions.duck(false)
             actions.resume()
             return
         }
         when (actions.request()) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED, UNAVAILABLE -> {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                focusRegisteredInSystem = true
                 hasFocus = true
+                lostForAWhile = false
+                isDucked = false
+                actions.duck(false)
+                resumeOnGain = false
+                actions.resume()
+            }
+            UNAVAILABLE -> {
+                hasFocus = true
+                lostForAWhile = false
+                isDucked = false
+                actions.duck(false)
                 resumeOnGain = false
                 actions.resume()
             }
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                // Keep resumeOnGain = true until AUDIOFOCUS_GAIN arrives
+                focusRegisteredInSystem = true
+                // Keep lostForAWhile/resumeOnGain = true until AUDIOFOCUS_GAIN arrives
             }
             else -> {
                 // System still denies focus right now; keep lostForAWhile/resumeOnGain if GAIN arrives
@@ -222,16 +251,24 @@ class FocusPolicy(private val actions: Actions) {
             if (!resumeOnGain && !lostForAWhile) abandon()
             return
         }
+        if (actions.isCallOrAssistantActive()) {
+            if (lostForAWhile) resumeOnGain = true
+            actions.pause(StopCause.FOCUS_DENIED)
+            return
+        }
         if (hasFocus) return
         when (actions.request()) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                focusRegisteredInSystem = true
                 hasFocus = true
                 lostForAWhile = false
                 isDucked = false
+                actions.duck(false)
                 // Playing already: nothing to bring back later
                 resumeOnGain = false
             }
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                focusRegisteredInSystem = true
                 resumeOnGain = true
                 actions.pause(StopCause.FOCUS_DENIED)
             }
@@ -240,7 +277,12 @@ class FocusPolicy(private val actions: Actions) {
                 if (lostForAWhile) resumeOnGain = true
                 actions.pause(StopCause.FOCUS_DENIED)
             }
-            else -> hasFocus = true // no AudioManager: nothing to share with
+            else -> {
+                hasFocus = true // no AudioManager: nothing to share with
+                lostForAWhile = false
+                isDucked = false
+                actions.duck(false)
+            }
         }
     }
 
@@ -253,10 +295,18 @@ class FocusPolicy(private val actions: Actions) {
 
     @Synchronized
     fun abandon() {
+        val shouldAbandon = focusRegisteredInSystem
+        val wasDucked = isDucked
+        val hadFocus = hasFocus
+        focusRegisteredInSystem = false
         hasFocus = false
         lostForAWhile = false
         isDucked = false
-        actions.abandon()
+        resumeOnGain = false
+        pausedByUserDuringInterrupt = false
+        lastUserDevicePauseAtMs = 0L
+        if (wasDucked || hadFocus || shouldAbandon) actions.duck(false)
+        if (shouldAbandon) actions.abandon()
     }
 
     companion object {

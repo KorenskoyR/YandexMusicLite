@@ -10,12 +10,16 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -97,6 +101,8 @@ class CensorBypassRepository internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val etags = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val sourceRawByUrl = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val sourceIndexByUrl = java.util.concurrent.ConcurrentHashMap<String, Index>()
     private val prefs by lazy { context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     @Volatile
@@ -114,7 +120,22 @@ class CensorBypassRepository internal constructor(
                 loadFromDisk()
                 delay(INITIAL_SYNC_DELAY_MS)
                 while (isActive) {
-                    runCatching { refreshNow() }
+                    if (!enabled.value) {
+                        enabled.filter { it }.first()
+                        continue
+                    }
+                    val elapsed = System.currentTimeMillis() - _lastUpdatedAtMs.value
+                    if (index.audioUrls.isNotEmpty() && elapsed in 0 until SYNC_INTERVAL_MS) {
+                        delay(SYNC_INTERVAL_MS - elapsed)
+                        continue
+                    }
+                    try {
+                        refreshNow()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                        Log.w(TAG, "Background index sync failed", e)
+                    }
                     delay(SYNC_INTERVAL_MS)
                 }
             }
@@ -125,8 +146,29 @@ class CensorBypassRepository internal constructor(
         val file = diskCacheFile ?: return
         if (!file.isFile || file.length() == 0L) return
         val raw = runCatching { file.readText() }.getOrNull() ?: return
-        val parsed = parseStoredPayload(raw, json)
+        val restoredSources = parseStoredSourcesV2(raw, json)
+        val parsed = if (restoredSources != null) {
+            sourceRawByUrl.clear()
+            sourceIndexByUrl.clear()
+            for ((url, body) in restoredSources) {
+                val part = parseIndex(body, json)
+                if (part.audioUrls.isNotEmpty() || part.lyricsUrls.isNotEmpty()) {
+                    sourceRawByUrl[url] = body
+                    sourceIndexByUrl[url] = part
+                }
+            }
+            val ordered = indexSources.mapNotNull { sourceIndexByUrl[it] } +
+                sourceIndexByUrl.filterKeys { it !in indexSources }.values
+            mergeIndices(ordered)
+        } else {
+            parseStoredPayload(raw, json)
+        }
         if (parsed.audioUrls.isEmpty()) return
+        prefs?.all?.forEach { (k, v) ->
+            if (k.startsWith(KEY_ETAG_PREFIX) && v is String && v.isNotBlank()) {
+                etags[k.removePrefix(KEY_ETAG_PREFIX)] = v
+            }
+        }
         index = parsed
         _trackCount.value = parsed.audioUrls.size
         _lastUpdatedAtMs.value = prefs?.getLong(KEY_LAST_UPDATED_MS, file.lastModified()) ?: file.lastModified()
@@ -147,23 +189,24 @@ class CensorBypassRepository internal constructor(
     suspend fun refreshNow(): Boolean = withContext(Dispatchers.IO) {
         val client = okHttpClient ?: return@withContext false
         syncMutex.withLock {
-            val fetchedBodies = mutableListOf<String>()
-            val parsedParts = mutableListOf<Index>()
+            var anyUpdated = false
             var anyNotModified = false
             for (url in indexSources) {
-                when (val outcome = fetchWithMirrorFallback(client, url)) {
+                val hasCachedPart = sourceIndexByUrl.containsKey(url)
+                when (val outcome = fetchWithMirrorFallback(client, url, hasCachedPart)) {
                     is FetchResult.Body -> {
                         val parsed = parseIndex(outcome.content, json)
                         if (parsed.audioUrls.isNotEmpty() || parsed.lyricsUrls.isNotEmpty()) {
-                            fetchedBodies += outcome.content
-                            parsedParts += parsed
+                            sourceRawByUrl[url] = outcome.content
+                            sourceIndexByUrl[url] = parsed
+                            anyUpdated = true
                         }
                     }
                     FetchResult.NotModified -> anyNotModified = true
-                    FetchResult.Failed -> Unit
+                    FetchResult.Failed -> Unit // Keep previously cached part for this source
                 }
             }
-            if (parsedParts.isEmpty()) {
+            if (!anyUpdated) {
                 if (anyNotModified && index.audioUrls.isNotEmpty()) {
                     val now = System.currentTimeMillis()
                     prefs?.edit { putLong(KEY_LAST_UPDATED_MS, now) }
@@ -172,15 +215,19 @@ class CensorBypassRepository internal constructor(
                 }
                 return@withLock false
             }
-            val merged = mergeIndices(parsedParts)
+            val orderedParts = indexSources.mapNotNull { sourceIndexByUrl[it] }
+            val merged = mergeIndices(orderedParts)
             if (merged.audioUrls.isEmpty()) return@withLock false
 
             diskCacheFile?.let { target ->
                 runCatching {
                     target.parentFile?.mkdirs()
-                    val encoded = if (fetchedBodies.size == 1) fetchedBodies.first()
-                    else json.encodeToString(JsonArray.serializer(), JsonArray(fetchedBodies.map { JsonPrimitive(it) }))
-                    val tmp = File(target.parentFile, "$INDEX_FILE_NAME.tmp")
+                    val sourcesObj = JsonObject(
+                        indexSources.mapNotNull { u -> sourceRawByUrl[u]?.let { u to JsonPrimitive(it) } }.toMap()
+                    )
+                    val envelope = JsonObject(mapOf("v" to JsonPrimitive(2), "sources" to sourcesObj))
+                    val encoded = json.encodeToString(JsonObject.serializer(), envelope)
+                    val tmp = File(target.parentFile, "$INDEX_FILE_NAME.${System.nanoTime()}.tmp")
                     tmp.writeText(encoded)
                     if (!tmp.renameTo(target)) {
                         tmp.copyTo(target, overwrite = true)
@@ -197,11 +244,15 @@ class CensorBypassRepository internal constructor(
         }
     }
 
-    private fun fetchWithMirrorFallback(client: OkHttpClient, primaryUrl: String): FetchResult {
+    private suspend fun fetchWithMirrorFallback(
+        client: OkHttpClient,
+        primaryUrl: String,
+        allowNotModified: Boolean
+    ): FetchResult {
         // Prefer cdn.jsdelivr.net first to avoid slow/hanging raw.githubusercontent.com timeouts.
         val candidates = listOfNotNull(toJsDelivrMirror(primaryUrl), primaryUrl).distinct()
         for (url in candidates) {
-            when (val res = fetchSingleUrl(client, url)) {
+            when (val res = fetchSingleUrl(client, url, allowNotModified)) {
                 is FetchResult.Body, FetchResult.NotModified -> return res
                 FetchResult.Failed -> Unit
             }
@@ -209,21 +260,38 @@ class CensorBypassRepository internal constructor(
         return FetchResult.Failed
     }
 
-    private fun fetchSingleUrl(client: OkHttpClient, url: String): FetchResult = try {
+    private suspend fun fetchSingleUrl(
+        client: OkHttpClient,
+        url: String,
+        allowNotModified: Boolean
+    ): FetchResult {
         val reqBuilder = Request.Builder().url(url)
-        etags[url]?.let { reqBuilder.header("If-None-Match", it) }
-        client.newCall(reqBuilder.build()).execute().use { response ->
-            if (response.code == 304) return@use FetchResult.NotModified
-            if (!response.isSuccessful) return@use FetchResult.Failed
-            response.header("ETag")?.takeIf { it.isNotBlank() }?.let { etags[url] = it }
-            val text = response.body.string().takeIf { it.isNotBlank() }
-            if (text != null) FetchResult.Body(text) else FetchResult.Failed
+        if (allowNotModified) {
+            etags[url]?.let { reqBuilder.header("If-None-Match", it) }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: IOException) {
-        Log.w(TAG, "Index fetch failed for $url", e)
-        FetchResult.Failed
+        val call = client.newCall(reqBuilder.build())
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        return try {
+            call.execute().use { response ->
+                if (response.code == 304) return@use FetchResult.NotModified
+                if (!response.isSuccessful) return@use FetchResult.Failed
+                response.header("ETag")?.takeIf { it.isNotBlank() }?.let { tag ->
+                    etags[url] = tag
+                    prefs?.edit { putString("$KEY_ETAG_PREFIX$url", tag) }
+                }
+                val text = response.body.string().takeIf { it.isNotBlank() }
+                if (text != null) FetchResult.Body(text) else FetchResult.Failed
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            Log.w(TAG, "Index fetch failed for $url", e)
+            FetchResult.Failed
+        } finally {
+            cancelHandle?.dispose()
+        }
     }
 
     fun audioUrlFor(trackId: String): String? {
@@ -345,6 +413,7 @@ class CensorBypassRepository internal constructor(
         private const val LYRICS_DIR_NAME = "original_lyrics"
         private const val PREFS_NAME = "original_tracks_cache"
         private const val KEY_LAST_UPDATED_MS = "last_updated_ms"
+        private const val KEY_ETAG_PREFIX = "etag_"
         private const val INITIAL_SYNC_DELAY_MS = 3_000L
         private const val SYNC_INTERVAL_MS = 6L * 3_600_000L
         internal const val DURATION_TOLERANCE_MS = 6_000L
@@ -424,10 +493,25 @@ class CensorBypassRepository internal constructor(
             return tokens.filterTo(mutableSetOf()) { it in VERSION_MARKERS }
         }
 
+        private fun parseStoredSourcesV2(raw: String, json: Json): Map<String, String>? {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) return null
+            val obj = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return null
+            val version = (obj["v"] as? JsonPrimitive)?.intOrNull ?: return null
+            if (version != 2) return null
+            val sourcesObj = obj["sources"] as? JsonObject ?: return null
+            return sourcesObj.mapNotNull { (k, v) ->
+                (v as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { k to it }
+            }.toMap()
+        }
+
         internal fun parseStoredPayload(raw: String, json: Json): Index {
             val trimmed = raw.trim()
+            parseStoredSourcesV2(trimmed, json)?.let { map ->
+                return mergeIndices(map.values.map { parseIndex(it, json) })
+            }
             if (trimmed.startsWith("[")) {
-                val arr = runCatching { json.parseToJsonElement(trimmed).jsonArray }.getOrNull() ?: return Index()
+                val arr = runCatching { json.parseToJsonElement(trimmed) as? JsonArray }.getOrNull() ?: return Index()
                 val parts = arr.mapNotNull { el -> (el as? JsonPrimitive)?.contentOrNull?.let { parseIndex(it, json) } }
                 return mergeIndices(parts)
             }
@@ -527,7 +611,7 @@ class CensorBypassRepository internal constructor(
             }
 
             // Variant A: list_v2.json (FkCensorData / FckCensorDataAdditional)
-            val sources = sourcesEl.jsonArray
+            val sources = sourcesEl as? JsonArray ?: return Index()
             val audioUrls = LinkedHashMap<String, String>(2500)
             val allAudio = LinkedHashMap<String, MutableList<String>>(2500)
             val lyricsUrls = LinkedHashMap<String, String>(900)
@@ -556,12 +640,12 @@ class CensorBypassRepository internal constructor(
             allAudio: MutableMap<String, MutableList<String>>,
             metaById: MutableMap<String, TrackMeta>
         ) {
-            val storages = sourceObj["tracksStorages"]?.jsonArray ?: return
+            val storages = sourceObj["tracksStorages"] as? JsonArray ?: return
             for (storageEl in storages) {
                 val storage = storageEl as? JsonObject ?: continue
-                val template = storage["urlTemplate"]?.jsonPrimitive?.contentOrNull ?: continue
+                val template = (storage["urlTemplate"] as? JsonPrimitive)?.contentOrNull ?: continue
                 val normalizedTemplate = normalizeUrl(template)
-                val trackIds = storage["trackIds"]?.jsonArray ?: continue
+                val trackIds = storage["trackIds"] as? JsonArray ?: continue
                 for (entry in trackIds) {
                     val (id, durationMs, version) = extractStorageEntry(entry)
                     if (id.isEmpty()) continue

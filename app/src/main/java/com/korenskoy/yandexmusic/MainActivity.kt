@@ -443,14 +443,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        AppPresence.visibleActivities++
+        AppPresence.incrementVisibleActivities()
         downloadStorage.refresh()
         val token = SessionToken(this, ComponentName(this, MusicService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
     }
 
     override fun onStop() {
-        AppPresence.visibleActivities--
+        AppPresence.decrementVisibleActivities()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         super.onStop()

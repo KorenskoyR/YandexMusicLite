@@ -203,6 +203,12 @@ class Lyrics internal constructor(
                 val text = txtFile.readText().trim()
                 if (text.isNotEmpty()) return LyricsAnswer.Text(text)
             }
+            val noneFile = File(dir, "$cleanId.none")
+            if (noneFile.exists()) {
+                val age = System.currentTimeMillis() - noneFile.lastModified()
+                if (age in 0L..NONE_TTL_MS) return LyricsAnswer.None
+                noneFile.delete()
+            }
             null
         }.getOrNull()
     }
@@ -220,11 +226,16 @@ class Lyrics internal constructor(
                         String.format(Locale.US, "[%02d:%02d.%02d]%s", min, sec, cs, line.text)
                     }
                     File(dir, "$cleanId.lrc").writeText(content)
+                    File(dir, "$cleanId.none").delete()
                 }
                 is LyricsAnswer.Text -> {
                     File(dir, "$cleanId.txt").writeText(answer.text)
+                    File(dir, "$cleanId.none").delete()
                 }
-                else -> Unit
+                LyricsAnswer.None -> {
+                    File(dir, "$cleanId.none").writeText("0")
+                }
+                LyricsAnswer.Failed -> Unit
             }
         }
     }
@@ -232,6 +243,7 @@ class Lyrics internal constructor(
     companion object {
         private const val TAG = "Lyrics"
         private const val KEEP = 64
+        private const val NONE_TTL_MS = 7L * 24 * 3_600_000L
 
         private sealed interface FetchOutcome {
             data class Success(val answer: LyricsAnswer) : FetchOutcome

@@ -154,6 +154,7 @@ object PlayerModule {
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
         } catch (e: Exception) {
+            android.util.Log.w("PlayerModule", "ExoPlayer.Builder with WAKE_MODE_NETWORK failed, falling back", e)
             ExoPlayer.Builder(context, renderersFactory)
                 .setTrackSelector(bestVariantSelector(context))
                 .setMediaSourceFactory(mediaSourceFactory)
@@ -222,19 +223,26 @@ object PlayerModule {
         val readThroughWrap: (androidx.media3.datasource.DataSource.Factory) -> androidx.media3.datasource.DataSource.Factory = { upstream ->
             ReadThroughCacheDataSourceFactory(upstream, reserve, downloadManager, preloadManager, protectedWindow)
         }
-        val eqListener = object : AnalyticsListener {
+        var repoRef: PlayerRepositoryImpl? = null
+        fun analyticsListenerFor(playerProvider: () -> ExoPlayer) = object : AnalyticsListener {
             override fun onAudioSessionIdChanged(eventTime: AnalyticsListener.EventTime, audioSessionId: Int) {
-                if (audioSessionId > 0) equalizer.updateSessionId(audioSessionId)
+                val repo = repoRef
+                if (audioSessionId > 0 && (repo == null || repo.getActivePlayer() === playerProvider())) {
+                    equalizer.updateSessionId(audioSessionId)
+                }
             }
 
             override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
-                audioFocusBridge.onAudioTrackInitialized()
+                val repo = repoRef
+                if (repo != null && repo.getActivePlayer() === playerProvider()) {
+                    audioFocusBridge.onAudioTrackInitialized()
+                }
             }
         }
         val playerA = createConfiguredExoPlayer(context, equalizer.audioSessionId, streamClient, readThroughWrap, card, renewal, eq, flows[0], boostRefs[0])
-            .apply { addAnalyticsListener(eqListener) }
         val playerB = createConfiguredExoPlayer(context, equalizer.audioSessionId, streamClient, readThroughWrap, card, renewal, eq, flows[1], boostRefs[1])
-            .apply { addAnalyticsListener(eqListener) }
+        playerA.addAnalyticsListener(analyticsListenerFor { playerA })
+        playerB.addAnalyticsListener(analyticsListenerFor { playerB })
         return PlayerRepositoryImpl(
             playerA, playerB, downloadManager, preloadManager, wakeLockHelper, journal,
             readArtwork = { uri -> context.contentResolver.openInputStream(uri.toUri())?.use { it.readBytes() } },
@@ -245,15 +253,19 @@ object PlayerModule {
                     val req = Request.Builder().url(coverUrl).build()
                     artworkClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
+                        val maxBytes = 512L * 1024L
                         val len = resp.body.contentLength()
-                        if (len > 512 * 1024) return@use null
-                        val bytes = resp.body.bytes()
-                        bytes.takeIf { it.isNotEmpty() && it.size <= 512 * 1024 }
+                        if (len > maxBytes) return@use null
+                        val src = resp.body.source()
+                        if (src.request(maxBytes + 1L) && src.buffer.size > maxBytes) return@use null
+                        val avail = src.buffer.size
+                        if (avail <= 0L || avail > maxBytes) return@use null
+                        src.buffer.readByteArray(avail)
                     }
                 }.getOrNull()
             },
             boostRefs = boostRefs
-        )
+        ).also { repoRef = it }
     }
 
 }

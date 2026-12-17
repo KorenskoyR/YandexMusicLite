@@ -66,13 +66,19 @@ class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val
 
     /** |H| in dB at [hz]. */
     fun responseDb(hz: Double, sampleRate: Int): Double {
+        if (sampleRate <= 0 || hz <= 0.0 || !hz.isFinite()) return 0.0
         val w = 2 * PI * hz / sampleRate
         val c1 = cos(w); val s1 = sin(w); val c2 = cos(2 * w); val s2 = sin(2 * w)
         val nr = b0 + b1 * c1 + b2 * c2
         val ni = -(b1 * s1 + b2 * s2)
         val dr = 1 + a1 * c1 + a2 * c2
         val di = -(a1 * s1 + a2 * s2)
-        return 20 * log10(hypot(nr, ni) / hypot(dr, di))
+        val den = hypot(dr, di)
+        if (!den.isFinite() || den < 1e-18) return 0.0
+        val num = hypot(nr, ni)
+        if (!num.isFinite() || num < 1e-18) return -180.0
+        val db = 20 * log10(num / den)
+        return if (db.isFinite()) db else 0.0
     }
 
     companion object {
@@ -133,6 +139,7 @@ class EqChain(val filters: List<Biquad>, val preampDb: Double, val sampleRate: I
          * what the sliders say at the band centres.
          */
         fun of(s: EqSettings, sampleRate: Int, q: Double = EqDesign.Q): EqChain {
+            if (sampleRate <= 0) return EqChain(emptyList(), 0.0, sampleRate)
             val centres = EqDesign.BANDS.map { EqDesign.usable(it.toDouble(), sampleRate) }
             // Every filter is always there (at 0 dB it leaves the sound as it is): moving a band from 0 does not
             // change the set of filters, and their state, and so does not click
@@ -182,27 +189,39 @@ class EqChain(val filters: List<Biquad>, val preampDb: Double, val sampleRate: I
                 val pivot = (col until n).maxBy { abs(a[it][col]) }
                 a[col] = a[pivot].also { a[pivot] = a[col] }
                 b[col] = b[pivot].also { b[pivot] = b[col] }
+                val diag = a[col][col]
+                if (!diag.isFinite() || abs(diag) < 1e-12) continue
                 for (r in col + 1 until n) {
-                    val k = a[r][col] / a[col][col]
+                    val k = a[r][col] / diag
                     for (c in col until n) a[r][c] -= k * a[col][c]
                     b[r] -= k * b[col]
                 }
             }
             val x = DoubleArray(n)
-            for (r in n - 1 downTo 0) x[r] = (b[r] - (r + 1 until n).sumOf { a[r][it] * x[it] }) / a[r][r]
+            for (r in n - 1 downTo 0) {
+                val diag = a[r][r]
+                if (!diag.isFinite() || abs(diag) < 1e-12) {
+                    x[r] = 0.0
+                } else {
+                    val v = (b[r] - (r + 1 until n).sumOf { a[r][it] * x[it] }) / diag
+                    x[r] = if (v.isFinite()) v else 0.0
+                }
+            }
             return x
         }
     }
 
     /** The highest point of the filters' curve, 20 Hz to 20 kHz (or Nyquist). */
     fun peakDb(): Double {
+        if (sampleRate <= 0) return 0.0
         val top = min(20_000.0, sampleRate * 0.48)
+        if (top <= 20.0) return 0.0
         var peak = Double.NEGATIVE_INFINITY
         for (i in 0..PEAK_POINTS) {
             val hz = 20.0 * (top / 20.0).pow(i / PEAK_POINTS.toDouble())
             peak = max(peak, filtersDb(hz))
         }
-        return peak
+        return if (peak.isFinite()) peak else 0.0
     }
 }
 
@@ -224,6 +243,12 @@ class EqRunner(private val channels: Int) {
     private var targetMix = 0.0
 
     fun use(next: EqChain?, enabled: Boolean) {
+        val turningOff = next == null && !enabled
+        if (turningOff && count > 0 && mix > 0.0) {
+            // Keep existing filter coefficients alive while mix ramps down to 0.0 to avoid an audible click.
+            targetMix = 0.0
+            return
+        }
         val filters = next?.filters.orEmpty()
         if (filters.size != count) {
             z1 = DoubleArray(filters.size * channels)
@@ -253,6 +278,7 @@ class EqRunner(private val channels: Int) {
 
     /** Processes [frames] frames of [samples] in place, values in -1..1. */
     fun process(samples: FloatArray, frames: Int, sampleRate: Int) {
+        if (frames <= 0 || sampleRate <= 0 || channels <= 0) return
         val q = coefficients
         val z1 = z1
         val z2 = z2

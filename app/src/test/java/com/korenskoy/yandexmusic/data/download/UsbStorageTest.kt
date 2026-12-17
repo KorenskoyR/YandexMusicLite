@@ -51,7 +51,9 @@ import kotlin.random.Random
 class UsbStorageTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val key = Random(7).nextBytes(32)
-    private val music = Random(13).nextBytes(120_007)
+    private val music = Random(13).nextBytes(120_007).apply {
+        this[0] = 'I'.code.toByte(); this[1] = 'D'.code.toByte(); this[2] = '3'.code.toByte()
+    }
     private lateinit var cardRoot: File
 
     private val server = Interceptor { chain ->

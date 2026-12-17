@@ -32,9 +32,24 @@ object AudioHeaderValidator {
 
         val hint = codecHint?.lowercase().orEmpty()
         return when {
-            hint == "flac" -> isFlac || isId3
+            hint == "flac" -> isFlac || (isId3 && hasFlacAfterId3(bytes, len))
             hint == "flac-mp4" || hint == "aac-mp4" || hint == "mp4" -> isFtyp || isFlac || isMpegOrAdtsSync
             else -> isFlac || isId3 || isFtyp || isOgg || isMpegOrAdtsSync
         }
+    }
+
+    private fun hasFlacAfterId3(bytes: ByteArray, len: Int): Boolean {
+        if (len < 14) return false
+        val tagSize = ((bytes[6].toInt() and 0x7F) shl 21) or
+            ((bytes[7].toInt() and 0x7F) shl 14) or
+            ((bytes[8].toInt() and 0x7F) shl 7) or
+            (bytes[9].toInt() and 0x7F)
+        val hasFooter = (bytes[5].toInt() and 0x10) != 0
+        val id3End = 10 + tagSize + if (hasFooter) 10 else 0
+        if (id3End < 10 || id3End + 4 > len) return false
+        return bytes[id3End] == 0x66.toByte() &&
+            bytes[id3End + 1] == 0x4C.toByte() &&
+            bytes[id3End + 2] == 0x61.toByte() &&
+            bytes[id3End + 3] == 0x43.toByte()
     }
 }

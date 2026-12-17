@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.Flow
+import com.korenskoy.yandexmusic.di.StreamClient
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.data.download.CardStorage
 import android.annotation.SuppressLint
@@ -20,6 +21,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -34,6 +36,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import javax.inject.Inject
@@ -128,7 +131,7 @@ class RoadReserve(
     @Inject
     constructor(
         @ApplicationContext context: Context,
-        okHttpClient: OkHttpClient,
+        @StreamClient okHttpClient: OkHttpClient,
         json: Json,
         settings: SettingsRepository,
         card: CardStorage
@@ -145,6 +148,7 @@ class RoadReserve(
     private val dir: File get() = place.dir
     private val indexFile: File get() = File(dir, "index.json")
     private val mutex = Mutex()
+    private val stateLock = Any()
     private val inFlightWrites = ConcurrentHashMap.newKeySet<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -155,6 +159,9 @@ class RoadReserve(
     }
 
     fun tempDirFor(): File = place.dir.apply { mkdirs() }
+
+    /** Returns the active reserve directory path without touching disk (for ExoPlayer thread). */
+    fun tempDirPath(): File = place.dir
 
     private val _entries = MutableStateFlow<Map<String, ReserveEntry>>(emptyMap())
     val entries: StateFlow<Map<String, ReserveEntry>> = _entries.asStateFlow()
@@ -217,12 +224,29 @@ class RoadReserve(
     fun has(trackId: String): Boolean = trackId in _entries.value
 
     fun evictInMemory(trackId: String) {
-        val current = _entries.value
-        if (trackId !in current) return
-        val updated = current - trackId
-        _entries.value = updated
-        _usedBytes.value = updated.values.sumOf { it.sizeBytes }
+        synchronized(stateLock) {
+            val current = _entries.value
+            if (trackId !in current) return
+            val updated = current - trackId
+            _entries.value = updated
+            _usedBytes.value = updated.values.sumOf { it.sizeBytes }
+        }
     }
+
+    fun canFit(
+        limitBytes: Long,
+        incomingBytes: Long,
+        hardKeep: Set<String>,
+        softKeep: Set<String>,
+        allowEvictSoft: Boolean = false
+    ): Boolean = ReservePolicy.toEvictWithWindow(
+        _entries.value.values,
+        limitBytes,
+        incomingBytes,
+        hardKeep,
+        softKeep,
+        allowEvictSoft
+    ) != null
 
     fun fileOf(trackId: String): File? = if (has(trackId)) fileFor(trackId).takeIf { it.isFile } else null
 
@@ -247,65 +271,91 @@ class RoadReserve(
         }
     }
 
-    /** Saves [track] from [stream]; while [yieldTo] says so, the download steps back for the playing stream. */
-    suspend fun store(track: TrackDetailsDto, stream: ResolvedStream, yieldTo: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+    /** Saves [track] from [stream]; waits while [yieldTo] says so before opening the HTTP socket. */
+    suspend fun store(
+        track: TrackDetailsDto,
+        stream: ResolvedStream,
+        canAcceptSize: (Long) -> Boolean = { true },
+        yieldTo: () -> Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
         val id = track.idString
         loaded.await()
         if (!tryAcquireWrite(id)) return@withContext false
         val target = place
-        val temp = File(target.dir, "$id.part")
+        val temp = File(target.dir, "$id.${System.nanoTime()}.part")
         target.dir.mkdirs()
         try {
+            while (yieldTo()) {
+                ensureActive()
+                delay(YIELD_POLL_MS)
+            }
             val rawUrl = stream.url
             val encrawKey = if (rawUrl.contains("#encraw_key=")) {
                 rawUrl.substringAfter("#encraw_key=").takeIf { it.isNotBlank() }
             } else null
             val cleanUrl = if (encrawKey != null) rawUrl.substringBefore("#encraw_key=") else rawUrl
 
-            val saved = okHttpClient.newCall(Request.Builder().url(cleanUrl).build()).execute().use { response ->
-                if (!response.isSuccessful) return@use false
-                val body = response.body
-                val expectedLength = body.contentLength()
-                val headerBuf = ByteArray(16)
-                var headerSize = 0
-                var plainBytesWritten = 0L
+            val call = okHttpClient.newCall(Request.Builder().url(cleanUrl).build())
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            val saved = try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) return@use false
+                    val body = response.body
+                    val expectedLength = body.contentLength()
+                    if (expectedLength > 0L && !canAcceptSize(expectedLength)) {
+                        Log.d(TAG, "Skipping $id: size $expectedLength does not fit reserve quota")
+                        return@use false
+                    }
+                    val headerBuf = ByteArray(16)
+                    var headerSize = 0
+                    var plainBytesWritten = 0L
 
-                val rawStream = body.byteStream()
-                val input = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
-                input.use { streamIn ->
-                    val file = FileOutputStream(temp)
-                    (target.key?.let { CardStorage.encrypting(it, file) } ?: file).use { output ->
-                        val buffer = ByteArray(BUFFER_BYTES)
-                        while (true) {
-                            ensureActive()
-                            while (yieldTo()) delay(YIELD_POLL_MS)
-                            val read = streamIn.read(buffer)
-                            if (read < 0) break
-                            if (headerSize < headerBuf.size) {
-                                val take = minOf(read, headerBuf.size - headerSize)
-                                System.arraycopy(buffer, 0, headerBuf, headerSize, take)
-                                headerSize += take
+                    val rawStream = body.byteStream()
+                    val input = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
+                    input.use { streamIn ->
+                        val bufferedFile = BufferedOutputStream(FileOutputStream(temp), WRITE_BUFFER_BYTES)
+                        val output = if (target.key != null) {
+                            BufferedOutputStream(CardStorage.encrypting(target.key, bufferedFile), WRITE_BUFFER_BYTES)
+                        } else {
+                            bufferedFile
+                        }
+                        output.use { out ->
+                            val buffer = ByteArray(BUFFER_BYTES)
+                            while (true) {
+                                ensureActive()
+                                val read = streamIn.read(buffer)
+                                if (read < 0) break
+                                if (headerSize < headerBuf.size) {
+                                    val take = minOf(read, headerBuf.size - headerSize)
+                                    System.arraycopy(buffer, 0, headerBuf, headerSize, take)
+                                    headerSize += take
+                                }
+                                out.write(buffer, 0, read)
+                                plainBytesWritten += read
                             }
-                            output.write(buffer, 0, read)
-                            plainBytesWritten += read
+                            out.flush()
                         }
                     }
+                    if (expectedLength > 0L && plainBytesWritten != expectedLength) {
+                        Log.w(TAG, "Truncated download for $id: expected $expectedLength, got $plainBytesWritten")
+                        return@use false
+                    }
+                    if (AudioHeaderValidator.looksLikeErrorPayload(headerBuf, headerSize)) {
+                        Log.w(TAG, "Rejected error payload stored instead of audio for $id")
+                        return@use false
+                    }
+                    if (plainBytesWritten < AudioHeaderValidator.MIN_REAL_AUDIO_BYTES ||
+                        !AudioHeaderValidator.isValidAudio(headerBuf, headerSize, stream.quality.codec)
+                    ) {
+                        Log.w(TAG, "Rejected invalid audio payload for $id (${stream.quality.codec}, $plainBytesWritten B)")
+                        return@use false
+                    }
+                    true
                 }
-                if (expectedLength > 0L && plainBytesWritten != expectedLength) {
-                    Log.w(TAG, "Truncated download for $id: expected $expectedLength, got $plainBytesWritten")
-                    return@use false
-                }
-                if (AudioHeaderValidator.looksLikeErrorPayload(headerBuf, headerSize)) {
-                    Log.w(TAG, "Rejected error payload stored instead of audio for $id")
-                    return@use false
-                }
-                if (plainBytesWritten >= AudioHeaderValidator.MIN_REAL_AUDIO_BYTES &&
-                    !AudioHeaderValidator.isValidAudio(headerBuf, headerSize, stream.quality.codec)
-                ) {
-                    Log.w(TAG, "Rejected invalid audio header for $id (${stream.quality.codec})")
-                    return@use false
-                }
-                true
+            } finally {
+                cancelHandle?.dispose()
             }
             if (!saved) {
                 temp.delete()
@@ -332,24 +382,39 @@ class RoadReserve(
     /** Takes the finished [temp] file in as the copy of [track]; a plain one is encrypted when the reserve is on a drive. */
     internal suspend fun adopt(track: TrackDetailsDto, temp: File, quality: StreamQuality, encrypted: Boolean = false): Boolean {
         loaded.await()
-        dir.mkdirs()
-        val file = fileFor(track.idString)
+        val target = place
+        target.dir.mkdirs()
         if (temp.length() == 0L) {
             temp.delete()
             return false
         }
-        val key = place.key
-        val ready = if (key != null && !encrypted) encryptInto(key, temp, file) else moveFile(temp, file)
-        if (!ready) {
-            temp.delete()
-            file.delete()
-            return false
+        val key = target.key
+        val staged = if (key != null && !encrypted) {
+            val encTemp = File(target.dir, "${track.idString}.enc.${System.nanoTime()}.part")
+            if (!encryptInto(key, temp, encTemp)) {
+                temp.delete()
+                encTemp.delete()
+                return false
+            }
+            encTemp
+        } else {
+            temp
         }
-        mutex.withLock {
+        return mutex.withLock {
+            if (target !== place) {
+                staged.delete()
+                return@withLock false
+            }
+            val file = fileFor(track.idString, target)
+            if (!moveFile(staged, file)) {
+                staged.delete()
+                file.delete()
+                return@withLock false
+            }
             val entry = ReserveEntry(track, file.length(), quality.codec, quality.bitrateKbps, System.currentTimeMillis())
             publish(_entries.value + (track.idString to entry))
+            true
         }
-        return true
     }
 
     /** Makes room for [incomingBytes] within [limitBytes]; false when only [keep] tracks are left to remove. */
@@ -386,7 +451,12 @@ class RoadReserve(
     suspend fun clear() = withContext(Dispatchers.IO) {
         loaded.await()
         mutex.withLock {
-            dir.listFiles()?.forEach { it.delete() }
+            val active = inFlightWrites.toSet()
+            dir.listFiles()?.forEach { file ->
+                val isActivePart = file.extension == "part" &&
+                    active.any { id -> file.name.startsWith("$id.") || file.name.startsWith("${id}_") }
+                if (!isActivePart) file.delete()
+            }
             publish(emptyMap())
         }
     }
@@ -402,7 +472,15 @@ class RoadReserve(
         File(target.dir, "$trackId." + if (target.key != null) CardStorage.EXTENSION else "audio")
 
     private fun encryptInto(key: ByteArray, plain: File, target: File): Boolean = runCatching {
-        plain.inputStream().use { input -> CardStorage.encrypting(key, FileOutputStream(target)).use { input.copyTo(it) } }
+        plain.inputStream().use { input ->
+            BufferedOutputStream(
+                CardStorage.encrypting(key, BufferedOutputStream(FileOutputStream(target), WRITE_BUFFER_BYTES)),
+                WRITE_BUFFER_BYTES
+            ).use { output ->
+                input.copyTo(output, BUFFER_BYTES)
+                output.flush()
+            }
+        }
         plain.delete()
         true
     }.onFailure { Log.w(TAG, "Could not encrypt ${plain.name}", it) }.getOrDefault(false)
@@ -415,8 +493,10 @@ class RoadReserve(
         target.dir.listFiles()?.filter {
             it != targetIndex && (it.extension == "part" || it.extension == "tmp" || it.nameWithoutExtension !in present)
         }?.forEach { it.delete() }
-        _entries.value = present
-        _usedBytes.value = present.values.sumOf { it.sizeBytes }
+        synchronized(stateLock) {
+            _entries.value = present
+            _usedBytes.value = present.values.sumOf { it.sizeBytes }
+        }
     }
 
     /** Renames [src] to [dst] with copy+delete fallback for FAT32 / FUSE head-unit filesystems. */
@@ -431,8 +511,10 @@ class RoadReserve(
     }
 
     private fun publish(new: Map<String, ReserveEntry>) {
-        _entries.value = new
-        _usedBytes.value = new.values.sumOf { it.sizeBytes }
+        synchronized(stateLock) {
+            _entries.value = new
+            _usedBytes.value = new.values.sumOf { it.sizeBytes }
+        }
         dir.mkdirs()
         runCatching {
             val temp = File(dir, "index.tmp")
@@ -447,7 +529,8 @@ class RoadReserve(
 
     private companion object {
         const val TAG = "RoadReserve"
-        const val BUFFER_BYTES = 16 * 1024
+        const val BUFFER_BYTES = 32 * 1024
+        const val WRITE_BUFFER_BYTES = 64 * 1024
         const val YIELD_POLL_MS = 500L
     }
 }

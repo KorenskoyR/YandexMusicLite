@@ -37,7 +37,9 @@ import kotlin.random.Random
 class CardStorageTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val key = Random(7).nextBytes(32)
-    private val music = Random(11).nextBytes(150_003) // not a multiple of the 16-byte block on purpose
+    private val music = Random(11).nextBytes(150_003).apply { // not a multiple of the 16-byte block on purpose
+        this[0] = 'I'.code.toByte(); this[1] = 'D'.code.toByte(); this[2] = '3'.code.toByte()
+    }
     private lateinit var cardRoot: File
 
     @Before

@@ -36,7 +36,9 @@ class RoadReserveTest {
     private val app: Application = RuntimeEnvironment.getApplication()
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun client(code: Int = 200, body: String = "audio") = OkHttpClient.Builder()
+    private val sampleAudio = "ID3" + "a".repeat(4093) // 4096 bytes valid MP3/ID3 fixture
+
+    private fun client(code: Int = 200, body: String = sampleAudio) = OkHttpClient.Builder()
         .addInterceptor(Interceptor { chain ->
             Response.Builder()
                 .request(chain.request())
@@ -59,9 +61,9 @@ class RoadReserveTest {
         assertTrue(reserve.store(track("1"), stream) { false })
 
         assertTrue(reserve.has("1"))
-        assertEquals("audio", reserve.fileOf("1")?.readText())
+        assertEquals(sampleAudio, reserve.fileOf("1")?.readText())
         assertEquals(StreamQuality("mp3", 192), reserve.qualityOf("1"))
-        assertEquals(5L, reserve.usedBytes.value)
+        assertEquals(sampleAudio.length.toLong(), reserve.usedBytes.value)
     }
 
     @Test
@@ -96,7 +98,7 @@ class RoadReserveTest {
         reserve.store(track("1"), stream) { false }
         val file = reserve.fileOf("1")!!
 
-        assertTrue(reserve.makeRoom(limitBytes = 5, incomingBytes = 5, keep = emptySet()))
+        assertTrue(reserve.makeRoom(limitBytes = 4096, incomingBytes = 4096, keep = emptySet()))
 
         assertFalse(file.exists())
         assertFalse(reserve.has("1"))
@@ -108,7 +110,7 @@ class RoadReserveTest {
         reserve.clear()
         reserve.store(track("1"), stream) { false }
 
-        assertFalse(reserve.makeRoom(limitBytes = 5, incomingBytes = 5, keep = setOf("1")))
+        assertFalse(reserve.makeRoom(limitBytes = 4096, incomingBytes = 4096, keep = setOf("1")))
         assertTrue(reserve.has("1"))
     }
 
@@ -128,7 +130,8 @@ class RoadReserveTest {
     @Test
     fun onTheDriveTheTrackLiesEncryptedAndReadsBack() = runBlocking {
         val driveDir = File(app.filesDir, "drive_reserve").apply { deleteRecursively() }
-        val reserve = RoadReserve(app, client(body = "audio-on-the-card"), json, MutableStateFlow(true)) { ReservePlace(driveDir, key) }
+        val cardAudio = "ID3-audio-on-the-card-" + "x".repeat(4096)
+        val reserve = RoadReserve(app, client(body = cardAudio), json, MutableStateFlow(true)) { ReservePlace(driveDir, key) }
         reserve.clear()
 
         assertTrue(reserve.store(track("1"), stream) { false })
@@ -138,7 +141,7 @@ class RoadReserveTest {
         // "<id>.enc": the player reads it through the downloads' decryption
         assertEquals(CardStorage.EXTENSION, file.extension)
         assertFalse(file.readBytes().decodeToString().contains("audio-on-the-card"))
-        assertEquals("audio-on-the-card", CardStorage.decryptingStream(key, file).use { it.readBytes().decodeToString() })
+        assertEquals(cardAudio, CardStorage.decryptingStream(key, file).use { it.readBytes().decodeToString() })
         assertTrue(reserve.onDrive)
     }
 
@@ -167,6 +170,6 @@ class RoadReserveTest {
         assertTrue(reserve.store(track("1"), stream) { false })
 
         assertFalse(reserve.onDrive)
-        assertEquals("audio", reserve.fileOf("1")?.readText())
+        assertEquals(sampleAudio, reserve.fileOf("1")?.readText())
     }
 }
