@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.WindowInsets
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,7 +15,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import com.korenskoy.yandexmusic.presentation.account.AccountViewModel
-import com.korenskoy.yandexmusic.presentation.auth.AuthViewModel
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -35,24 +35,43 @@ class SystemBarsInstrumentedTest {
     private val context = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
 
+    private var previousNavbarOverlay: String? = null
+
     private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
+    private fun activeNavbarOverlay(): String? =
+        shell("cmd overlay list").lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("[x] ") && it.contains("com.android.internal.systemui.navbar.") }
+            ?.removePrefix("[x] ")
+            ?.trim()
+
     @Before
     fun setUp() {
-        for (name in listOf("auth_secure", "auth_prefs", "auth_prefs_fallback")) context.deleteSharedPreferences(name)
+        TestAuthSeed.clearAccounts(context)
         androidx.test.uiautomator.Configurator.getInstance().waitForIdleTimeout = 0
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         // A bar of its own on a side when lying down: three buttons, not the gesture line
-        if (Build.VERSION.SDK_INT >= 29) shell("cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton")
+        val isSeedOnly = InstrumentationRegistry.getArguments().getString("seed") == "true"
+        if (Build.VERSION.SDK_INT >= 29 && !isSeedOnly) {
+            previousNavbarOverlay = activeNavbarOverlay()
+            shell("cmd overlay enable-exclusive --category $THREE_BUTTON_OVERLAY")
+        }
     }
 
     @After
     fun tearDown() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val prev = previousNavbarOverlay
+            if (prev != null && prev != THREE_BUTTON_OVERLAY) {
+                runCatching { shell("cmd overlay enable-exclusive --category $prev") }
+            }
+        }
         if (seeded) return
-        for (name in listOf("auth_secure", "auth_prefs", "auth_prefs_fallback")) context.deleteSharedPreferences(name)
+        TestAuthSeed.clearAccounts(context)
     }
 
     private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
@@ -69,7 +88,9 @@ class SystemBarsInstrumentedTest {
         val decor = activity.window.decorView
         val insets = decor.rootWindowInsets ?: return emptyList()
         val (left, top, right, bottom) = if (Build.VERSION.SDK_INT >= 30) {
-            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val i = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.captionBar()
+            )
             listOf(i.left, i.top, i.right, i.bottom)
         } else {
             @Suppress("DEPRECATION")
@@ -116,9 +137,7 @@ class SystemBarsInstrumentedTest {
     fun nothingLiesUnderTheBars() {
         @Suppress("DEPRECATION")
         val rotation = (context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
-        ActivityScenario.launch(MainActivity::class.java).use { first ->
-            first.onActivity { ViewModelProvider(it)[AuthViewModel::class.java].saveToken("y0_instrumentation_fake_token") }
-        }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         var accounts: AccountViewModel? = null
         var activity: Activity? = null
@@ -141,9 +160,15 @@ class SystemBarsInstrumentedTest {
             shot("r${rotation}_car")
             problems += underBars(bars, "car")
             // The source dock: every source there with its name, none squeezed
-            val labels = listOf("Моя волна", "Любимое", "Радио", "Хиты", "Скачанные")
-            for (label in labels) {
-                val node = device.findObject(By.text(label))
+            val labels = listOf(
+                "Назад" to "Выйти из режима В авто",
+                "Моя волна" to "Моя волна",
+                "Поиск" to "Поиск",
+                "Музыка" to "Музыка",
+                "Радио" to "Радио"
+            )
+            for ((label, desc) in labels) {
+                val node = device.findObject(By.text(label)) ?: device.findObject(By.desc(desc))
                 if (node == null) {
                     problems += "car: the source «$label» is not on the screen"
                     continue
@@ -173,29 +198,15 @@ class SystemBarsInstrumentedTest {
     @Test
     fun seedForTheCheckFromTheComputer() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("seed") == "true")
-        // Not through ActivityScenario: it waits for the screen to settle, and the sign-in by code (an old WebView,
-        // Android 9) keeps a spinner turning — the seed then never ends
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val start = android.content.Intent(instrumentation.targetContext, MainActivity::class.java)
-            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        instrumentation.targetContext.startActivity(start)
-        var activity: MainActivity? = null
-        val deadline = android.os.SystemClock.uptimeMillis() + 30_000
-        while (activity == null && android.os.SystemClock.uptimeMillis() < deadline) {
-            instrumentation.runOnMainSync {
-                activity = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
-                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).filterIsInstance<MainActivity>().firstOrNull()
-            }
-            if (activity == null) Thread.sleep(200)
-        }
-        val shown = checkNotNull(activity) { "The app did not open" }
-        instrumentation.runOnMainSync { ViewModelProvider(shown)[AuthViewModel::class.java].saveToken("y0_instrumentation_fake_token") }
-        instrumentation.runOnMainSync { shown.finish() }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
+        context.getSharedPreferences("auth_secure", android.content.Context.MODE_PRIVATE).edit(commit = true) {}
+        context.getSharedPreferences("auth_prefs_fallback", android.content.Context.MODE_PRIVATE).edit(commit = true) {}
         seeded = true
     }
 
     private companion object {
         const val TAG = "SystemBars"
+        const val THREE_BUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton"
         /** The seed's account stays: the check from the computer needs it. */
         var seeded = false
     }

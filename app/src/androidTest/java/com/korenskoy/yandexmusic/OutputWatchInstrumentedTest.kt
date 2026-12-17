@@ -55,6 +55,8 @@ class OutputWatchInstrumentedTest {
 
     @Before
     fun setUp() {
+        TestAuthSeed.clearAccounts(context)
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         scenario = ActivityScenario.launch(MainActivity::class.java)
         scenario.onActivity { vm = ViewModelProvider(it)[MainViewModel::class.java] }
         val controller = MainViewModel::class.java.getDeclaredField("playbackController").run { isAccessible = true; get(vm)!! }
@@ -72,9 +74,10 @@ class OutputWatchInstrumentedTest {
 
     @After
     fun tearDown() {
-        instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
-        runBlocking { reserve.clear() }
-        scenario.close()
+        if (::vm.isInitialized) instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+        if (::reserve.isInitialized) runBlocking { reserve.clear() }
+        if (::scenario.isInitialized) scenario.close()
+        TestAuthSeed.clearAccounts(context)
     }
 
     @Test

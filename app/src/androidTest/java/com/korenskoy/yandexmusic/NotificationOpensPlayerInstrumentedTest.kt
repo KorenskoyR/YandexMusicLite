@@ -9,7 +9,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import com.korenskoy.yandexmusic.presentation.auth.AuthViewModel
 import com.korenskoy.yandexmusic.presentation.account.AccountViewModel
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
 import com.korenskoy.yandexmusic.presentation.radio.RadioViewModel
@@ -31,8 +30,9 @@ class NotificationOpensPlayerInstrumentedTest {
 
     /** Exactly one (fake) account: with several, the startup account picker would cover the player. */
     @org.junit.Before
+    @org.junit.After
     fun clearAccounts() {
-        for (name in listOf("auth_secure", "auth_prefs", "auth_prefs_fallback")) context.deleteSharedPreferences(name)
+        TestAuthSeed.clearAccounts(context)
     }
 
     /** Polls the hierarchy without UiAutomator's wait-for-idle, which never ends while player animations run. */
@@ -65,11 +65,7 @@ class NotificationOpensPlayerInstrumentedTest {
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
-        // Save the token, then start a fresh activity: recreate() would restore the auth screen when the
-        // short splash has already navigated there, which made this test flaky
-        ActivityScenario.launch(MainActivity::class.java).use { first ->
-            first.onActivity { ViewModelProvider(it)[AuthViewModel::class.java].saveToken("y0_instrumentation_fake_token") }
-        }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         var mainVm: MainViewModel? = null
         var accountVm: AccountViewModel? = null

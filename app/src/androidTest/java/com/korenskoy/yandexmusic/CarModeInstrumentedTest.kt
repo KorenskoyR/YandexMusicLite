@@ -9,7 +9,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import com.korenskoy.yandexmusic.presentation.account.AccountViewModel
-import com.korenskoy.yandexmusic.presentation.auth.AuthViewModel
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -30,7 +29,7 @@ class CarModeInstrumentedTest {
     @Before
     @After
     fun wipe() {
-        for (name in listOf("auth_secure", "auth_prefs", "auth_prefs_fallback")) context.deleteSharedPreferences(name)
+        TestAuthSeed.clearAccounts(context)
     }
 
     private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
@@ -50,9 +49,7 @@ class CarModeInstrumentedTest {
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
-        ActivityScenario.launch(MainActivity::class.java).use { first ->
-            first.onActivity { ViewModelProvider(it)[AuthViewModel::class.java].saveToken("y0_instrumentation_fake_token") }
-        }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
 
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         var accounts: AccountViewModel? = null
@@ -62,11 +59,14 @@ class CarModeInstrumentedTest {
             device.findObject(By.desc("В авто")).click()
 
             assertTrue("car screen", waitFor(10_000) { device.findObject(By.text("Моя волна")) != null })
-            assertTrue("bottom bar hidden in car mode", waitFor(3_000) { !hasDesc("Музыка") && !hasDesc("Волна") })
+            assertTrue(
+                "bottom bar hidden in car mode",
+                waitFor(3_000) { !hasDesc("В авто") && !hasDesc("Волна") && hasDesc("Выйти из режима В авто") }
+            )
             device.executeShellCommand("screencap -p /data/local/tmp/car_mode.png")
 
             device.pressBack()
-            assertTrue("bottom bar back after leaving car mode", waitFor(5_000) { hasDesc("Музыка") })
+            assertTrue("bottom bar back after leaving car mode", waitFor(5_000) { hasDesc("В авто") && hasDesc("Волна") && hasDesc("Музыка") })
         } finally {
             accounts?.let { vm -> instrumentation.runOnMainSync { vm.logoutAllAccounts() } }
             scenario.close()
