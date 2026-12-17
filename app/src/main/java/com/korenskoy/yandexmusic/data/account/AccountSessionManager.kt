@@ -1,6 +1,7 @@
 package com.korenskoy.yandexmusic.data.account
 
 import com.korenskoy.yandexmusic.data.crash.CrashLog
+import com.korenskoy.yandexmusic.data.local.LocalArtProvider
 import com.korenskoy.yandexmusic.data.download.AutoDownloadBaseline
 import com.korenskoy.yandexmusic.data.download.OfflineCollections
 import com.korenskoy.yandexmusic.data.download.OfflineDownloads
@@ -23,8 +24,10 @@ import com.korenskoy.yandexmusic.data.wave.WaveTuningStore
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.download.DownloadScheduler
 import kotlinx.coroutines.CancellationException
@@ -64,6 +67,7 @@ enum class PlusCheckOutcome {
  */
 @Singleton
 class AccountSessionManager @Inject constructor(
+    @param:ApplicationContext private val context: Context,
     private val api: YandexMusicApi,
     private val authRepository: AuthRepository,
     private val settingsRepository: SettingsRepository,
@@ -425,6 +429,7 @@ class AccountSessionManager @Inject constructor(
                 .distinct()
                 .filterNot { it in protectedTrackIds }
                 .forEach { downloadManager.removeTrack(it) }
+            LocalArtProvider.clear(context)
         }
         reloadAfterCacheClear()
     }

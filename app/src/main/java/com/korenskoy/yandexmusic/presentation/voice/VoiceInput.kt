@@ -27,8 +27,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.player.BackgroundWork
+import com.korenskoy.yandexmusic.data.player.VoiceListeningState
 import kotlinx.coroutines.delay
 
 /** A speech recognition service of the device: [id] is its component, [label] what the owner sees. */
@@ -89,7 +91,7 @@ object VoiceInput {
     fun recognizers(context: Context): List<Recognizer> = runCatching {
         val pm = context.packageManager
         pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0).mapNotNull { info ->
-            val s = info.serviceInfo ?: return@mapNotNull null
+            val s = info.serviceInfo?.takeIf { it.exported && it.enabled } ?: return@mapNotNull null
             Recognizer(ComponentName(s.packageName, s.name).flattenToString(), runCatching { pm.getApplicationLabel(s.applicationInfo).toString() }.getOrDefault(s.packageName))
         }
     }.getOrDefault(emptyList())
@@ -158,25 +160,72 @@ fun rememberVoiceRoute(): VoiceRoute {
  * time. Null when the device can do neither, so the caller shows no microphone.
  */
 @Composable
-fun rememberVoiceInput(closeWhenUnheard: Boolean = false, onText: (String) -> Unit): (() -> Unit)? {
+fun rememberVoiceInput(
+    closeWhenUnheard: Boolean = false,
+    onBeforeListen: () -> Boolean = { false },
+    onAfterListen: (text: String?, paused: Boolean) -> Unit = { _, _ -> },
+    onText: (String) -> Unit
+): (() -> Unit)? {
     val context = LocalContext.current
     val route = rememberVoiceRoute()
     val latest = rememberUpdatedState(onText)
+    val latestBefore = rememberUpdatedState(onBeforeListen)
+    val latestAfter = rememberUpdatedState(onAfterListen)
+    var pausedForVoice by remember { mutableStateOf(false) }
+    var systemWindowHeld by remember { mutableStateOf(false) }
+    fun beginPauseIfNeeded() {
+        if (!pausedForVoice) pausedForVoice = latestBefore.value()
+    }
+    fun finishPause(text: String?) {
+        val paused = pausedForVoice
+        pausedForVoice = false
+        latestAfter.value(text, paused)
+    }
+    fun releaseSystemWindow() {
+        if (systemWindowHeld) {
+            systemWindowHeld = false
+            VoiceListeningState.end()
+        }
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { latest.value(it) }
+        releaseSystemWindow()
+        val spoken = if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        finishPause(spoken)
+        if (spoken != null) latest.value(spoken)
     }
     val prompt = stringResource(R.string.voice_prompt)
 
     // The app's own window: null while closed
     var listening by remember { mutableStateOf<Listening?>(null) }
     val session = remember { RecognizerSession(context) }
-    DisposableEffect(session) { onDispose { session.stop() } }
+    DisposableEffect(session) {
+        onDispose {
+            session.stop()
+            releaseSystemWindow()
+        }
+    }
+    LifecycleStartEffect(session) {
+        onStopOrDispose {
+            if (listening != null) {
+                session.stop()
+                listening = null
+                finishPause(null)
+            }
+        }
+    }
     fun listen() {
+        beginPauseIfNeeded()
         listening = Listening.Hearing()
         session.start { state ->
             listening = state
-            if (state is Listening.Heard) latest.value(state.text)
+            if (state is Listening.Heard) {
+                finishPause(state.text)
+                latest.value(state.text)
+            }
         }
     }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -191,11 +240,13 @@ fun rememberVoiceInput(closeWhenUnheard: Boolean = false, onText: (String) -> Un
             onRetry = ::listenOrAsk,
             onOpenSettings = {
                 listening = null
+                finishPause(null)
                 VoiceInput.openAppSettings(context)
             },
             onClose = {
                 session.stop()
                 listening = null
+                finishPause(null)
             }
         )
     }
@@ -210,6 +261,7 @@ fun rememberVoiceInput(closeWhenUnheard: Boolean = false, onText: (String) -> Un
             delay(UNHEARD_SHOWN_MS)
             session.stop()
             listening = null
+            finishPause(null)
         }
     }
 
@@ -217,9 +269,14 @@ fun rememberVoiceInput(closeWhenUnheard: Boolean = false, onText: (String) -> Un
         VoiceRoute.NONE -> null
         VoiceRoute.SYSTEM_WINDOW -> remember(launcher, prompt) {
             {
+                beginPauseIfNeeded()
+                VoiceListeningState.begin()
+                systemWindowHeld = true
                 try {
                     launcher.launch(VoiceInput.intent(prompt))
                 } catch (e: ActivityNotFoundException) {
+                    releaseSystemWindow()
+                    finishPause(null)
                     Log.w("VoiceInput", "No voice input after all", e)
                 }
             }

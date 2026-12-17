@@ -120,6 +120,7 @@ import com.korenskoy.yandexmusic.presentation.main.components.PlayingBars
 import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.utils.cover
 import com.korenskoy.yandexmusic.utils.russianQuantityString
+import java.util.Locale
 
 /** "Телефон", "SD-карта", "Флешка". */
 @Composable
@@ -283,26 +284,31 @@ fun LocalMusicPage(
     var sortName by rememberSaveable { mutableStateOf(LocalSort.RECENT.name) }
     var openedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var openedArtist by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = openedFolder != null || openedArtist != null) {
-        openedFolder = null
-        openedArtist = null
-    }
 
     val sources = remember(library.tracks) { LocalSource.entries.filter { s -> library.tracks.any { it.source == s } } }
-    val source = sourceName?.let { LocalSource.valueOf(it) }?.takeIf { it in sources }
+    val source = sourceName?.let { name -> LocalSource.entries.firstOrNull { it.name == name } }?.takeIf { it in sources }
     val shown = remember(library.tracks, source) { if (source == null) library.tracks else library.tracks.filter { it.source == source } }
-    val sort = LocalSort.valueOf(sortName)
+    val sort = LocalSort.entries.firstOrNull { it.name == sortName } ?: LocalSort.RECENT
     val sorted = remember(shown, sort) { LocalRules.sorted(shown, sort) }
     val folders = remember(shown) { LocalRules.folders(shown) }
     val artists = remember(shown) { LocalRules.artists(shown) }
     val view = LocalView.entries[viewIndex]
     val folder = openedFolder?.let { key -> folders.firstOrNull { it.key == key } }
     val artist = openedArtist?.let { key -> artists.firstOrNull { artistKey(it) == key } }
+    LaunchedEffect(library.scanned, folder, artist) {
+        if (!library.scanned) return@LaunchedEffect
+        if (openedFolder != null && folder == null) openedFolder = null
+        if (openedArtist != null && artist == null) openedArtist = null
+    }
+    BackHandler(enabled = folder != null || artist != null) {
+        openedFolder = null
+        openedArtist = null
+    }
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val showSource = sources.size > 1 && source == null
 
     LazyColumn(
-        modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)),
+        modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = contentBottom)
     ) {
         item(key = "header") {
@@ -382,7 +388,7 @@ fun LocalMusicPage(
     }
 }
 
-private fun artistKey(artist: LocalArtist): String = artist.name?.lowercase().orEmpty()
+private fun artistKey(artist: LocalArtist): String = artist.name?.lowercase(Locale.ROOT).orEmpty()
 
 private fun LazyListScope.trackRows(
     tracks: List<LocalTrack>,

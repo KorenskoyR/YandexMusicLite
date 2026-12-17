@@ -171,16 +171,41 @@ fun MainScreen(
     LaunchedEffect(currentTab, tabKnown) { if (tabKnown) viewModel.rememberTab(currentTab) }
     LaunchedEffect(launch) { viewModel.applyStartMusic(launch) }
     // From a widget: the wave starts (as its knob does: the player may open), a page opens
-    LaunchedEffect(waveSignal) { if (waveSignal > 0) viewModel.waveKnob(waveActive = false) }
-    LaunchedEffect(tabSignal) { tabSignal?.second?.let { route -> MainTab.entries.firstOrNull { it.route == route }?.let { chosenTab = it } } }
+    var lastHandledWave by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var lastHandledTab by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var lastHandledUpdate by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var lastHandledOpenPlayer by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var lastHandledVoice by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(waveSignal) {
+        if (waveSignal < lastHandledWave) lastHandledWave = waveSignal
+        if (waveSignal > lastHandledWave) {
+            lastHandledWave = waveSignal
+            viewModel.waveKnob(waveActive = false)
+        }
+    }
+    LaunchedEffect(tabSignal) {
+        val seq = tabSignal?.first ?: 0
+        if (seq < lastHandledTab) lastHandledTab = seq
+        val sig = tabSignal ?: return@LaunchedEffect
+        if (sig.first > lastHandledTab) {
+            lastHandledTab = sig.first
+            MainTab.entries.firstOrNull { it.route == sig.second }?.let { chosenTab = it }
+        }
+    }
     val swipeToClose by viewModel.swipeToCloseMiniPlayer.collectAsStateWithLifecycle()
     val animationMode by viewModel.animationMode.collectAsStateWithLifecycle()
     var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(openUpdateSignal) {
-        if (openUpdateSignal > 0) updateVm.openFromNotification()
+        if (openUpdateSignal < lastHandledUpdate) lastHandledUpdate = openUpdateSignal
+        if (openUpdateSignal > lastHandledUpdate) {
+            lastHandledUpdate = openUpdateSignal
+            updateVm.openFromNotification()
+        }
     }
     LaunchedEffect(openPlayerSignal) {
-        if (openPlayerSignal == 0) return@LaunchedEffect
+        if (openPlayerSignal < lastHandledOpenPlayer) lastHandledOpenPlayer = openPlayerSignal
+        if (openPlayerSignal <= lastHandledOpenPlayer) return@LaunchedEffect
+        lastHandledOpenPlayer = openPlayerSignal
         // Opened from the notification, the widget or the assistant before the session is back (the app was closed):
         // the player opens as soon as there is a track, instead of the request being dropped
         val track = kotlinx.coroutines.withTimeoutOrNull(OPEN_PLAYER_WAIT_MS) { viewModel.currentTrack.first { it != null } }
@@ -189,12 +214,18 @@ fun MainScreen(
     // The steering wheel's voice button: the same listening as the car's microphone, what is heard plays. Only once
     // the screen is in front (the voice window cannot open over another app); no words — the window closes, and the
     // microphone is let go either way
-    val wheelVoice = com.korenskoy.yandexmusic.presentation.voice.rememberVoiceInput(closeWhenUnheard = true) { phrase -> viewModel.playByVoice(phrase) }
+    val wheelVoice = com.korenskoy.yandexmusic.presentation.voice.rememberVoiceInput(
+        closeWhenUnheard = true,
+        onBeforeListen = viewModel::pauseForVoice,
+        onAfterListen = { text, paused -> if (text == null) viewModel.resumeAfterVoice(paused) }
+    ) { phrase -> viewModel.playByVoice(phrase) }
     val wheelRoute = com.korenskoy.yandexmusic.presentation.voice.rememberVoiceRoute()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val activity = androidx.activity.compose.LocalActivity.current
     LaunchedEffect(voiceSignal) {
-        if (voiceSignal == 0) return@LaunchedEffect
+        if (voiceSignal < lastHandledVoice) lastHandledVoice = voiceSignal
+        if (voiceSignal <= lastHandledVoice) return@LaunchedEffect
+        lastHandledVoice = voiceSignal
         lifecycle.currentStateFlow.first { it.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
         // The system's window from the activity (closed when nothing is said); the app's own window closes itself
         val main = activity as? com.korenskoy.yandexmusic.MainActivity

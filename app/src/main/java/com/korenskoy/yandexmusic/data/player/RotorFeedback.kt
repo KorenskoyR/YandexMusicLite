@@ -26,7 +26,9 @@ internal data class RotorFeedback(
     val batchId: String? = null,
     val playedSeconds: Double? = null,
     /** Active Rotor Session ID when delivered via `rotor/session/{id}/feedback`. */
-    val sessionId: String? = null
+    val sessionId: String? = null,
+    /** Account scope this event belongs to so feedback is never delivered after switching profiles. */
+    val accountKey: String = ""
 ) {
     fun body(): JsonObject = buildJsonObject {
         put("type", type)
@@ -54,6 +56,8 @@ internal data class RotorFeedback(
         const val TRACK_STARTED = "trackStarted"
         const val TRACK_FINISHED = "trackFinished"
         const val SKIP = "skip"
+        const val LIKE = "like"
+        const val DISLIKE = "dislike"
 
         /** "2026-11-13T09:43:15.000Z": the form the service asks for in its error answers. */
         fun timestamp(ms: Long): String =

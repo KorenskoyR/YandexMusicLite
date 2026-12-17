@@ -218,6 +218,8 @@
     <string name="voice_playing">«%1$s» — играет «%2$s»</string>
     <string name="voice_playing_more">«%1$s» — играет «%2$s» · ещё %3$s в очереди</string>
     <string name="voice_station">«%1$s» — играет %2$s</string>
+    <string name="voice_wave">«%1$s» — включаю Мою волну</string>
+    <string name="voice_liked">«%1$s» — включаю Мне нравится</string>
     <string name="voice_nothing">По запросу «%1$s» ничего не нашлось</string>
     <string name="voice_failed">Не удалось найти: нет связи с сервером</string>
     <string name="track_download">Скачать на устройство</string>
@@ -313,6 +315,8 @@
     <string name="radio_title">Радио</string>
     <string name="radio_on_air">В ЭФИРЕ</string>
     <string name="radio_favorites">Избранные</string>
+    <string name="radio_favorites_empty_title">Избранных станций пока нет</string>
+    <string name="radio_favorites_empty_message">Нажмите сердечко рядом со станцией, чтобы быстро возвращаться к ней здесь.</string>
     <string name="radio_all_stations">Все станции</string>
     <string name="car_label">В АВТО</string>
     <string name="car_next">Далее</string>

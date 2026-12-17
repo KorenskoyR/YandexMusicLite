@@ -56,17 +56,28 @@ data class WaveTuning(
         get() = !isChildMode
 
     /** Builds exact Rotor Sessions seed tags for [baseSeed] (`user:onyourwave` or `track:<id>`). */
-    fun toRotorSeeds(baseSeed: String = "user:onyourwave"): List<String> = buildList {
+    fun toRotorSeeds(baseSeed: String = "user:onyourwave", preferredGenres: Set<String> = emptySet()): List<String> = buildList {
         add(baseSeed)
         diversity.seedTag?.let(::add)
         if (mood != WaveMood.ANY) add("settingMoodEnergy:${mood.wire}")
         if (language != WaveLanguage.ANY) add("settingLanguage:${language.wire}")
         style.seedTag?.let(::add)
-    }
+        val includeGenres = baseSeed == "user:onyourwave" && !isChildMode && style == WaveStyle.ANY
+        if (includeGenres && preferredGenres.isNotEmpty()) {
+            preferredGenres
+                .map { it.trim().lowercase().removePrefix("genre:") }
+                .filter { GENRE_TAG_REGEX.matches(it) }
+                .distinct()
+                .sorted()
+                .forEach { add("genre:$it") }
+        }
+    }.distinct()
 
     fun toStorageString(): String = listOf(diversity.name, mood.name, language.name, style.name).joinToString("|")
 
     companion object {
+        private val GENRE_TAG_REGEX = Regex("^[a-z0-9_-]{1,48}$")
+
         fun fromWire(diversity: String?, mood: String?, language: String?, style: String? = null) = WaveTuning(
             diversity = WaveDiversity.entries.firstOrNull { !it.isKids && it.wire == diversity } ?: WaveDiversity.ANY,
             mood = WaveMood.entries.firstOrNull { it.wire == mood } ?: WaveMood.ANY,

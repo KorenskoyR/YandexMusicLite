@@ -176,7 +176,10 @@ internal fun SearchTab(
     val topChart by searchVm.topChart.collectAsStateWithLifecycle()
     val trendTracks by searchVm.trendTracks.collectAsStateWithLifecycle()
     // What was said goes into the field without "включи" and the like, and the search runs at once
-    val voice = rememberVoiceInput { phrase ->
+    val voice = rememberVoiceInput(
+        onBeforeListen = viewModel::pauseForVoice,
+        onAfterListen = { _, paused -> viewModel.resumeAfterVoice(paused) }
+    ) { phrase ->
         searchVm.onQueryChange(VoicePhrase.query(phrase))
         searchVm.rememberQuery()
     }
@@ -417,13 +420,16 @@ internal fun CarTab(
         CarPlaylists(ownPlaylists, quickAdd, onOpen = playlistsVm::quickAddOpened, onAdd = playlistsVm::quickAdd, onCreate = playlistsVm::quickCreate)
     }
     // Said in the car, played at once: no list to pick from while driving
-    val voice = rememberVoiceInput { phrase -> viewModel.playByVoice(phrase) }
+    val voice = rememberVoiceInput(
+        onBeforeListen = viewModel::pauseForVoice,
+        onAfterListen = { text, paused -> if (text == null) viewModel.resumeAfterVoice(paused) }
+    ) { phrase -> viewModel.playByVoice(phrase) }
     val sessionRestored by viewModel.isSessionRestored.collectAsStateWithLifecycle()
     val track = now.track
-    // What will really play next, by the player's own rule (explicit passed over, a playlist goes on from its start)
-    val upcoming = remember(queue, now.trackId, now.source, skipExplicit, skipAi, aiMarks, track?.isRadio) {
+    // What will really play next, by the player's own rule (explicit passed over, RepeatMode.OFF stops at end)
+    val upcoming = remember(queue, now.trackId, now.source, repeatMode, skipExplicit, skipAi, aiMarks, track?.isRadio) {
         if (track == null || track.isRadio) emptyList()
-        else PlaybackQueue.upcoming(queue, queue.indexOfFirst { it.idString == now.trackId }, now.source, CAR_QUEUE_LIMIT) {
+        else PlaybackQueue.upcoming(queue, queue.indexOfFirst { it.idString == now.trackId }, now.source, CAR_QUEUE_LIMIT, repeatMode) {
             (skipExplicit && it.isExplicit) || (skipAi && it.idString in aiMarks)
         }
     }
@@ -586,7 +592,10 @@ private fun CarSearchOverlay(
     val weeklyHits by searchVm.weeklyHits.collectAsStateWithLifecycle()
     val topChart by searchVm.topChart.collectAsStateWithLifecycle()
     val trendTracks by searchVm.trendTracks.collectAsStateWithLifecycle()
-    val searchVoice = rememberVoiceInput { phrase ->
+    val searchVoice = rememberVoiceInput(
+        onBeforeListen = viewModel::pauseForVoice,
+        onAfterListen = { _, paused -> viewModel.resumeAfterVoice(paused) }
+    ) { phrase ->
         searchVm.onQueryChange(VoicePhrase.query(phrase))
         searchVm.rememberQuery()
     }

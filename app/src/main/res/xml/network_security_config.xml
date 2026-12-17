@@ -17,10 +17,8 @@
         </trust-anchors>
     </base-config>
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">hostingradio.ru</domain>
-        <domain includeSubdomains="true">cdnvideo.ru</domain>
-        <domain includeSubdomains="true">streamr.ru</domain>
-        <domain includeSubdomains="false">23.105.238.4</domain>
+        <!-- Милицейская волна has no HTTPS stream endpoint -->
+        <domain includeSubdomains="false">radiomv.hostingradio.ru</domain>
         <!-- datacenter.by redirects Радиус FM HTTPS stream to http://media2.datacenter.by:8002 -->
         <domain includeSubdomains="true">datacenter.by</domain>
     </domain-config>

@@ -66,6 +66,7 @@ import com.korenskoy.yandexmusic.data.download.DownloadStorage
 import com.korenskoy.yandexmusic.data.player.AppPresence
 import com.korenskoy.yandexmusic.data.player.MediaLibraryTree
 import com.korenskoy.yandexmusic.data.player.MusicService
+import com.korenskoy.yandexmusic.data.player.VoiceListeningState
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
@@ -377,6 +378,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private val wheelVoiceTimeout = android.os.Handler(android.os.Looper.getMainLooper())
+    private var wheelVoiceHeld = false
+    private var wheelPausedMusic = false
+
+    private fun releaseWheelVoiceHold() {
+        if (wheelVoiceHeld) {
+            wheelVoiceHeld = false
+            VoiceListeningState.end()
+        }
+    }
 
     /**
      * The steering wheel asked to listen and the system's voice window is the way: it is opened from here, so that
@@ -384,10 +394,17 @@ class MainActivity : ComponentActivity() {
      * car (the window offers "try again" and stays). What is heard plays, as from the microphone button.
      */
     fun listenFromWheel() {
+        if (wheelVoiceHeld) return
+        wheelPausedMusic = mainViewModel.pauseForVoice()
+        VoiceListeningState.begin()
+        wheelVoiceHeld = true
         try {
             @Suppress("DEPRECATION")
             startActivityForResult(VoiceInput.intent(getString(R.string.voice_prompt)), REQUEST_WHEEL_VOICE)
         } catch (e: android.content.ActivityNotFoundException) {
+            releaseWheelVoiceHold()
+            mainViewModel.resumeAfterVoice(wheelPausedMusic)
+            wheelPausedMusic = false
             android.util.Log.w("MainActivity", "No voice window after all", e)
             return
         }
@@ -401,8 +418,18 @@ class MainActivity : ComponentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_WHEEL_VOICE) return
         wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        if (resultCode != RESULT_OK) return
-        val phrase = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() } ?: return
+        releaseWheelVoiceHold()
+        val paused = wheelPausedMusic
+        wheelPausedMusic = false
+        val phrase = if (resultCode == RESULT_OK) {
+            data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (phrase == null) {
+            mainViewModel.resumeAfterVoice(paused)
+            return
+        }
         mainViewModel.playByVoice(phrase)
     }
 
@@ -411,6 +438,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         wheelVoiceTimeout.removeCallbacksAndMessages(null)
+        releaseWheelVoiceHold()
         super.onDestroy()
     }
 

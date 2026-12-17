@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.Handler
 import kotlinx.coroutines.delay
 import android.os.Build
+import android.os.SystemClock
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.os.Bundle
@@ -162,6 +163,7 @@ class MusicService : MediaLibraryService() {
 
     /** Item picked in a car/browser; started by the play command that follows the selection. */
     private var pendingStart: (() -> Unit)? = null
+    private var pendingStartAtMs: Long = 0L
 
     /** The saved session is being prepared for a Play from outside (headset, a head unit at power-on). */
     @Volatile
@@ -226,6 +228,12 @@ class MusicService : MediaLibraryService() {
             ownSessionIdProvider = { equalizer.audioSessionId },
             isOwnVoiceListening = { voiceListeningState.isOwnVoiceListening },
             shouldWatch = { playerRepository.isPlaying.value || playbackController.isStarting.value || focus.isDucked },
+            shouldWatchRecentlyPaused = {
+                val recentDevicePause = journal.lastPause()?.let {
+                    it.cause == StopCause.USER_DEVICE && (System.currentTimeMillis() - it.atMs) <= RECENT_DEVICE_PAUSE_WATCH_MS
+                } == true
+                recentDevicePause || focus.lostForAWhile || focus.resumeOnGain
+            },
             onInterruptStarted = { isAssistantOnly ->
                 val tag = if (isAssistantOnly) "ASSISTANT_START" else "CALL_START"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
@@ -253,7 +261,8 @@ class MusicService : MediaLibraryService() {
                     eqCloseJob?.cancel()
                     equalizer.announce(force = false)
                 }
-            }
+            },
+            isScoActive = { watch.isScoConnected() }
         )
         // Headphones, a speaker or a car coming and going while the music plays: the journal tells when
         runCatching { audioManager?.registerAudioDeviceCallback(outputChanges, Handler(Looper.getMainLooper())) }
@@ -331,6 +340,14 @@ class MusicService : MediaLibraryService() {
         // Equalizer apps hear about the session when the sound starts and after a real pause, never per track
         equalizer.keepAnnounced(serviceScope, playerRepository.isPlaying)
 
+
+        // Clear stale pending browser start whenever another track becomes active.
+        serviceScope.launch {
+            playbackController.currentTrack.collect {
+                pendingStart = null
+                pendingStartAtMs = 0L
+            }
+        }
 
         // Dynamically update MediaLibrarySession when active player swaps
         serviceScope.launch {
@@ -471,6 +488,10 @@ class MusicService : MediaLibraryService() {
             ): Boolean {
                 val keyEvent = IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
                     ?: return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
+                // Let Media3 detect multi-tap (double=next, triple=prev) on wired/BT HEADSETHOOK buttons.
+                if (keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
+                    return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
+                }
                 return if (handleMediaKeyEvent(keyEvent, controllerInfo.packageName)) {
                     true
                 } else {
@@ -493,10 +514,15 @@ class MusicService : MediaLibraryService() {
                 pageSize: Int,
                 params: LibraryParams?
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture {
+                if (playbackController.isPlusBlocked()) {
+                    return@libraryFuture LibraryResult.ofError(SessionError.ERROR_SESSION_PREMIUM_ACCOUNT_REQUIRED)
+                }
                 val children = libraryTree.children(parentId)
                     ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-                val from = (page.toLong() * pageSize).coerceAtMost(children.size.toLong()).toInt()
-                val to = (from.toLong() + pageSize).coerceAtMost(children.size.toLong()).toInt()
+                val safePage = page.coerceAtLeast(0).toLong()
+                val safeSize = pageSize.coerceIn(1, MAX_LIBRARY_PAGE_SIZE).toLong()
+                val from = (safePage * safeSize).coerceAtMost(children.size.toLong()).toInt()
+                val to = (from.toLong() + safeSize).coerceAtMost(children.size.toLong()).toInt()
                 LibraryResult.ofItemList(children.subList(from, to), params)
             }
 
@@ -522,10 +548,15 @@ class MusicService : MediaLibraryService() {
                 val index = if (startIndex in mediaItems.indices) startIndex else 0
                 serviceScope.launch {
                     try {
+                        if (playbackController.isPlusBlocked()) {
+                            future.setException(IllegalStateException("Yandex Plus required"))
+                            return@launch
+                        }
                         val picked = mediaItems.getOrNull(index)
                         val start = libraryTree.startAction(picked?.mediaId.orEmpty(), picked?.requestMetadata?.searchQuery)
                         if (start != null) {
                             pendingStart = start
+                            pendingStartAtMs = SystemClock.elapsedRealtime()
                             future.set(MediaSession.MediaItemsWithStartPosition(mediaItems, index, startPositionMs))
                         } else {
                             future.setException(UnsupportedOperationException("Unknown media item"))
@@ -616,17 +647,16 @@ class MusicService : MediaLibraryService() {
 
     private fun <T : Any> libraryFuture(block: suspend () -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> {
         val future = SettableFuture.create<LibraryResult<T>>()
-        serviceScope.launch {
-            future.set(
-                try {
-                    block()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e("MusicService", "Browse request failed", e)
-                    LibraryResult.ofError(SessionError.ERROR_UNKNOWN)
-                }
-            )
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                future.set(block())
+            } catch (e: CancellationException) {
+                future.cancel(false)
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                Log.e("MusicService", "Browse request failed", e)
+                future.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))
+            }
         }
         return future
     }
@@ -654,7 +684,10 @@ class MusicService : MediaLibraryService() {
                 availableCommands.contains(command)
 
             override fun getPlayWhenReady(): Boolean =
-                super.getPlayWhenReady() || playbackController.isStarting.value
+                super.getPlayWhenReady() || playbackController.isStarting.value || playerRepository.isAwaitingIncoming
+
+            override fun isPlaying(): Boolean =
+                super.isPlaying() || playerRepository.isAwaitingIncoming
 
             override fun play() {
                 noteKey(R.string.journal_key_play)
@@ -778,8 +811,10 @@ class MusicService : MediaLibraryService() {
 
     private fun startPendingOrPlay() {
         val start = pendingStart
+        val ageMs = SystemClock.elapsedRealtime() - pendingStartAtMs
         pendingStart = null
-        if (start != null) start() else playbackController.play()
+        pendingStartAtMs = 0L
+        if (start != null && ageMs in 0L..PENDING_START_TTL_MS) start() else playbackController.play()
     }
 
     /**
@@ -1047,6 +1082,9 @@ class MusicService : MediaLibraryService() {
         /** A resumption still not done after this is not coming. */
         private const val PROMISE_WATCH_MS = 30_000L
         private const val EQ_CLOSE_DELAY_MS = 2_500L
+        private const val RECENT_DEVICE_PAUSE_WATCH_MS = 3_000L
+        private const val PENDING_START_TTL_MS = 10_000L
+        private const val MAX_LIBRARY_PAGE_SIZE = 200
         private const val PROMISE_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
         private const val TAG = "MusicService"
     }

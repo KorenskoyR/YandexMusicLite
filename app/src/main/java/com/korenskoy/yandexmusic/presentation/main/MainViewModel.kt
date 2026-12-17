@@ -61,6 +61,7 @@ import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.repository.LikedAlbumsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import com.korenskoy.yandexmusic.data.download.DownloadQueueState
 import com.korenskoy.yandexmusic.data.download.DownloadScheduler
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
@@ -68,6 +69,7 @@ import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.SleepTimerState
+import com.korenskoy.yandexmusic.data.player.StopCause
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
@@ -245,8 +247,7 @@ class MainViewModel @Inject constructor(
     /** A folder picked in the system's window: kept, read, and said so. */
     fun addLocalFolder(uri: Uri) {
         val ok = localMusic.addFolder(uri)
-        val name = uri.let { runCatching { android.provider.DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
-            ?.let { LocalRules.placeOfDocument(it).second.trimEnd('/').substringAfterLast('/') }.orEmpty()
+        val name = localMusic.folderName(uri)
         _trackMessages.tryEmit(if (ok) UiMessage(R.string.local_folder_added, listOf(name)) else UiMessage(R.string.local_folder_failed))
     }
 
@@ -321,12 +322,29 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    private var voiceJob: Job? = null
+
+    /** Silently pauses music while the app's voice window listens; returns true if playback was active. */
+    fun pauseForVoice(): Boolean {
+        if (!playbackController.isPlaying.value) return false
+        playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, "voice", silent = true)
+        return true
+    }
+
+    /** Restores playback if [shouldResume] was true when the voice window opened and nothing new started. */
+    fun resumeAfterVoice(shouldResume: Boolean) {
+        if (shouldResume && !playbackController.isPlaying.value && !playbackController.isPlusBlocked()) {
+            playbackController.play()
+        }
+    }
+
     /**
      * The car's microphone: what was said plays at once, without a list to pick from while driving — a named
      * station, or what the search thinks was meant; a message says what plays.
      */
     fun playByVoice(phrase: String) {
-        viewModelScope.launch {
+        voiceJob?.cancel()
+        voiceJob = viewModelScope.launch {
             val pick = try {
                 voiceSearch.pick(phrase)
             } catch (e: IOException) {
@@ -339,11 +357,22 @@ class MainViewModel @Inject constructor(
                 voiceFailed(e)
                 return@launch
             }
+            if (playbackController.isPlusBlocked()) return@launch
             when (pick) {
                 is VoiceSearch.Pick.Station -> {
                     playRequests.userStarted()
                     playbackController.playRadioStation(pick.station)
                     _trackMessages.tryEmit(UiMessage(R.string.voice_station, listOf(pick.query, pick.station.name)))
+                }
+                is VoiceSearch.Pick.Wave -> {
+                    playRequests.userStarted()
+                    playbackController.playMyVibe()
+                    _trackMessages.tryEmit(UiMessage(R.string.voice_wave, listOf(pick.query)))
+                }
+                is VoiceSearch.Pick.Liked -> {
+                    playRequests.userStarted()
+                    playbackController.playAllLikedTracks()
+                    _trackMessages.tryEmit(UiMessage(R.string.voice_liked, listOf(pick.query)))
                 }
                 is VoiceSearch.Pick.Tracks -> {
                     val first = pick.tracks.first()
@@ -360,7 +389,7 @@ class MainViewModel @Inject constructor(
             }
         }
     }
-    private fun playOffline(pick: VoiceSearch.Pick.Offline) {
+    private suspend fun playOffline(pick: VoiceSearch.Pick.Offline) {
         val phrase = pick.query
         when (pick.target) {
             VoicePhrase.Offline.DOWNLOADED -> if (downloadedTracks.value.isNotEmpty()) {
@@ -370,6 +399,7 @@ class MainViewModel @Inject constructor(
                 _trackMessages.tryEmit(UiMessage(R.string.car_downloads_in_app_none))
             }
             else -> {
+                withTimeoutOrNull(3_000L) { localMusic.current() }
                 val (only, what) = when (pick.target) {
                     VoicePhrase.Offline.PHONE -> LocalSource.PHONE to R.string.voice_device_phone
                     VoicePhrase.Offline.SD -> LocalSource.SD to R.string.voice_device_sd

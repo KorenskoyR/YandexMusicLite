@@ -71,7 +71,7 @@ object LocalRules {
      * and not in a folder of recordings or system sounds.
      */
     fun isMusic(durationMs: Long?, folder: String): Boolean {
-        if (durationMs != null && durationMs in 0 until MIN_DURATION_MS) return false
+        if (durationMs != null && durationMs in 1 until MIN_DURATION_MS) return false
         return folder.split('/').none { it.trim().lowercase(Locale.ROOT) in notMusicFolders }
     }
 
@@ -85,6 +85,7 @@ object LocalRules {
         tag?.let(::fixEncoding)?.trim()?.takeUnless { it.isEmpty() || it.equals(folderName, ignoreCase = true) || it.lowercase(Locale.ROOT) in unknownArtists }
 
     private val trackNumberPrefix = Regex("^\\(?\\d{1,3}\\)?(?:\\s*[-._)]\\s*|\\s+)")
+    private val punctuatedTrackPrefix = Regex("^\\(?\\d{1,3}\\)?\\s*[-._)]")
 
     /**
      * Title and artist. A file without tags is named by its file: "03 - Кино - Кукушка.mp3" is "Кукушка" by
@@ -93,7 +94,11 @@ object LocalRules {
     fun nameOf(tagTitle: String?, tagArtist: String?, fileName: String): Pair<String, String?> {
         val base = fileName.substringBeforeLast('.').ifBlank { fileName }
         val artist = artistOf(tagArtist)
-        val title = tagTitle?.let(::fixEncoding)?.trim()?.takeUnless { it.isEmpty() || it == base || it == fileName }
+        val hasArtistSeparator = " - " in base || " – " in base || " — " in base
+        val keepMatchingBase = artist != null && !hasArtistSeparator && !punctuatedTrackPrefix.containsMatchIn(base)
+        val title = tagTitle?.let(::fixEncoding)?.trim()?.takeUnless {
+            it.isEmpty() || it == fileName || (it == base && !keepMatchingBase)
+        }
         if (title != null) return title to artist
         val cleaned = trackNumberPrefix.replace(base.replace('_', ' ').trim(), "").trim().ifEmpty { base }
         val parts = cleaned.split(" - ", " – ", " — ", limit = 2)
@@ -107,22 +112,99 @@ object LocalRules {
 
     private val windows1251: Charset? = runCatching { Charset.forName("windows-1251") }.getOrNull()
 
+    private val cp1252ToByte: Map<Char, Int> = mapOf(
+        '\u20AC' to 0x80, '\u201A' to 0x82, '\u0192' to 0x83, '\u201E' to 0x84, '\u2026' to 0x85,
+        '\u2020' to 0x86, '\u2021' to 0x87, '\u02C6' to 0x88, '\u2030' to 0x89, '\u0160' to 0x8A,
+        '\u2039' to 0x8B, '\u0152' to 0x8C, '\u017D' to 0x8E, '\u2018' to 0x91, '\u2019' to 0x92,
+        '\u201C' to 0x93, '\u201D' to 0x94, '\u2022' to 0x95, '\u2013' to 0x96, '\u2014' to 0x97,
+        '\u02DC' to 0x98, '\u2122' to 0x99, '\u0161' to 0x9A, '\u203A' to 0x9B, '\u0153' to 0x9C,
+        '\u017E' to 0x9E, '\u0178' to 0x9F
+    )
+
+    private fun toSingleByte(ch: Char): Int? = when {
+        ch.code <= 0xFF -> ch.code
+        else -> cp1252ToByte[ch]
+    }
+
+    private fun isMojibakeHigh(ch: Char): Boolean =
+        ch.code in 0xC0..0xFF || ch.code == 0xA8 || ch.code == 0xB8 || ch in cp1252ToByte
+
+    private fun decodeCp1251(text: String, charset: Charset): String? {
+        val bytes = ByteArray(text.length)
+        for (i in text.indices) {
+            bytes[i] = (toSingleByte(text[i]) ?: return null).toByte()
+        }
+        return String(bytes, charset)
+    }
+
+    private fun isMostlyCyrillic(text: String): Boolean {
+        val letters = text.count { it.isLetter() }
+        if (letters == 0) return false
+        val cyrillic = text.count { it in 'А'..'я' || it == 'Ё' || it == 'ё' }
+        return cyrillic * 10 >= letters * 7
+    }
+
     /**
-     * Old Russian MP3s keep their tags in the Windows code page, and come out as "Ãðóïïà êðîâè". Such text (only
-     * Latin-1 letters, mostly the accented ones from À to ÿ) is read again as Windows-1251; anything else is left
-     * as it is, so real French or German titles stay untouched.
+     * Old Russian MP3s keep their tags in the Windows-1251 code page and come out as "Ãðóïïà êðîâè" (or mixed
+     * "Êèíî (Live 1990)"). Each mojibake token (including CP1252 0x80..0x9F) is decoded back to Windows-1251;
+     * real French or German titles ("Café de Flore", "Für Elise") stay untouched.
      */
     fun fixEncoding(text: String): String {
         val charset = windows1251 ?: return text
-        if (text.any { it.code > 0xFF }) return text
-        val letters = text.filter { it.isLetter() }
-        if (letters.isEmpty()) return text
-        val high = letters.count { it.code in 0xC0..0xFF }
-        // Real Latin text has a few accents among plain letters; a misread Russian one is nearly all accents
-        if (high * 10 < letters.length * 7) return text
-        val fixed = String(text.toByteArray(Charsets.ISO_8859_1), charset)
-        val cyrillic = fixed.count { it in 'А'..'я' || it == 'Ё' || it == 'ё' }
-        return if (cyrillic * 10 >= fixed.count { it.isLetter() } * 7) fixed else text
+        if (text.any { toSingleByte(it) == null }) return text
+        val allLetters = text.count { it.isLetter() || it.code == 0xA8 || it.code == 0xB8 }
+        if (allLetters == 0) return text
+        val allHigh = text.count { isMojibakeHigh(it) }
+        if (allHigh * 10 >= allLetters * 7) {
+            val whole = decodeCp1251(text, charset)
+            if (whole != null && isMostlyCyrillic(whole)) return whole
+        }
+        val tokens = tokenizeMojibake(text)
+        val hasStrong = tokens.any { isStrongMojibakeToken(it) }
+        if (!hasStrong) return text
+        val out = StringBuilder(text.length)
+        for (token in tokens) {
+            val singleHigh = token.length == 1 && (token[0].code in 0xC0..0xFF || token[0].code == 0xA8 || token[0].code == 0xB8)
+            val decoded = if (isStrongMojibakeToken(token) || singleHigh) {
+                decodeCp1251(token, charset)?.takeIf(::isMostlyCyrillic)
+            } else {
+                null
+            }
+            out.append(decoded ?: token)
+        }
+        return out.toString()
+    }
+
+    private fun tokenizeMojibake(text: String): List<String> {
+        val parts = mutableListOf<String>()
+        var i = 0
+        while (i < text.length) {
+            val word = text[i].isLetter() || isMojibakeHigh(text[i])
+            val start = i
+            while (i < text.length && (text[i].isLetter() || isMojibakeHigh(text[i])) == word) i++
+            parts += text.substring(start, i)
+        }
+        return parts
+    }
+
+    private fun isStrongMojibakeToken(token: String): Boolean {
+        var total = 0
+        var high = 0
+        var run = 0
+        var maxRun = 0
+        for (ch in token) {
+            val isWordChar = ch.isLetter() || isMojibakeHigh(ch)
+            if (!isWordChar) return false
+            total++
+            if (isMojibakeHigh(ch)) {
+                high++
+                run++
+                if (run > maxRun) maxRun = run
+            } else {
+                run = 0
+            }
+        }
+        return maxRun >= 3 || (high >= 2 && high * 10 >= total * 7)
     }
 
     /**
@@ -183,7 +265,10 @@ object LocalRules {
         return images.singleOrNull()
     }
 
-    private val collator: Collator = Collator.getInstance(Locale.forLanguageTag("ru")).apply { strength = Collator.PRIMARY }
+    private val collatorHolder: ThreadLocal<Collator> = ThreadLocal.withInitial {
+        Collator.getInstance(Locale.forLanguageTag("ru")).apply { strength = Collator.PRIMARY }
+    }
+    private val collator: Collator get() = collatorHolder.get()!!
 
     fun sorted(tracks: List<LocalTrack>, sort: LocalSort): List<LocalTrack> = when (sort) {
         LocalSort.RECENT -> tracks.sortedWith(compareByDescending<LocalTrack> { it.addedAt }.thenComparator { a, b -> collator.compare(a.title, b.title) })
@@ -225,7 +310,10 @@ object LocalRules {
     /** Where a document of an added folder lies: "<volume>:<relative path>" from the document's id. */
     fun placeOfDocument(documentId: String): Pair<String, String> {
         val volume = documentId.substringBefore(':', "")
-        val path = documentId.substringAfter(':', documentId)
+        val path = documentId.substringAfter(':', documentId).trimStart('/')
+        if (volume == "home") {
+            return "primary" to if (path.isEmpty()) "Documents" else "Documents/$path"
+        }
         return volume to path
     }
 
@@ -240,6 +328,7 @@ object LocalRules {
     /** The catalogue key of a file: volume "external_primary" is the document volume "primary". */
     fun placeKey(volume: String, relativePath: String, fileName: String): String {
         val v = if (volume == "external_primary" || volume == "external") "primary" else volume
-        return "$v:$relativePath$fileName".lowercase(Locale.ROOT)
+        val rel = relativePath.trimStart('/')
+        return "$v:$rel$fileName".lowercase(Locale.ROOT)
     }
 }
