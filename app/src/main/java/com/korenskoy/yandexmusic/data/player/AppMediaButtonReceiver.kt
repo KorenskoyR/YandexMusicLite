@@ -83,13 +83,17 @@ class AppMediaButtonReceiver : BroadcastReceiver() {
             }
             if (AppPresence.isInForeground) {
                 runCatching { context.startService(serviceIntent) }
-                    .onFailure { Log.w(TAG, "Could not forward media button to foreground MusicService", it) }
+                    .onFailure {
+                        Log.w(TAG, "Could not forward media button to foreground MusicService", it)
+                        AppPresence.mediaButtonHandler?.invoke(keyEvent.keyCode)
+                    }
             } else {
                 serviceIntent.putExtra(MusicService.EXTRA_STARTED_FOREGROUND, true)
                 runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
                     .onFailure {
                         Log.w(TAG, "Foreground service start blocked while forwarding media button", it)
                         com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("AppMediaButtonReceiver", it)
+                        AppPresence.mediaButtonHandler?.invoke(keyEvent.keyCode)
                     }
             }
             return

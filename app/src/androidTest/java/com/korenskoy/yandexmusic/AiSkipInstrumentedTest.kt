@@ -98,6 +98,7 @@ class AiSkipInstrumentedTest {
 
     @Before
     fun setUp() {
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         scenario = ActivityScenario.launch(MainActivity::class.java)
         scenario.onActivity { vm = ViewModelProvider(it)[MainViewModel::class.java] }
         val controller = MainViewModel::class.java.getDeclaredField("playbackController").run { isAccessible = true; get(vm)!! }
@@ -123,6 +124,7 @@ class AiSkipInstrumentedTest {
         }
         if (::marks.isInitialized) forget(a, b, c)
         if (::scenario.isInitialized) scenario.close()
+        TestAuthSeed.clearAccounts(context)
     }
 
     private fun skipAi(on: Boolean) {

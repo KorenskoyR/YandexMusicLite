@@ -41,6 +41,7 @@ class WidgetControlsInstrumentedTest {
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         lateinit var radio: RadioViewModel
         scenario.onActivity { radio = ViewModelProvider(it)[RadioViewModel::class.java] }
@@ -67,6 +68,7 @@ class WidgetControlsInstrumentedTest {
 
             context.sendBroadcast(mediaButtonIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
             waitUntil(10_000, "widget pauses") { !playing() }
+            Thread.sleep(250) // clear MediaButtonRules.DEBOUNCE_MS (180 ms) before sending the same key again
 
             context.sendBroadcast(mediaButtonIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
             waitUntil(30_000, "widget resumes") { playing() }
@@ -74,10 +76,12 @@ class WidgetControlsInstrumentedTest {
             context.sendBroadcast(skipIntent(context, next = true))
             waitUntil(30_000, "widget skips to the next station") { mediaId() != "radio_${start.id}" && playing() }
         } finally {
+            runCatching { scenario.close() }
             instrumentation.runOnMainSync {
                 controller.pause()
                 MediaController.releaseFuture(future)
             }
+            TestAuthSeed.clearAccounts(context)
         }
     }
 }

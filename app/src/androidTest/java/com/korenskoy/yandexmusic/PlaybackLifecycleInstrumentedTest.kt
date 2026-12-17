@@ -28,6 +28,16 @@ class PlaybackLifecycleInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
+    @org.junit.Before
+    fun seedAccount() {
+        TestAuthSeed.seedVerifiedPlusAccount(context)
+    }
+
+    @org.junit.After
+    fun clearAccount() {
+        TestAuthSeed.clearAccounts(context)
+    }
+
     private fun waitUntil(timeoutMs: Long, message: String, condition: () -> Boolean) {
         val start = System.currentTimeMillis()
         while (!condition()) {

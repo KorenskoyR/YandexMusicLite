@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic
 
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -36,14 +37,18 @@ class UpdateSessionInstrumentedTest {
         val apk = File(context.cacheDir, "self-update.apk")
         File(context.packageCodePath).copyTo(apk, overwrite = true)
 
-        assertTrue("the session takes the package", runBlocking { installer.install(apk) }.isSuccess)
-        waitFor(20_000) { installer.state.value == InstallState.Confirming }
+        // Keep MainActivity visible so Android 10–16 BAL allows SessionInstaller to open the confirmation dialog.
+        ActivityScenario.launch(MainActivity::class.java).use {
+            assertTrue("the session takes the package", runBlocking { installer.install(apk) }.isSuccess)
+            waitFor(20_000) { installer.state.value == InstallState.Confirming }
 
-        // The system's own window: «Отмена» / «Cancel»
-        val cancel = device.wait(Until.findObject(By.text(Pattern.compile("(?i)(cancel|отмена)"))), 15_000)
-        if (cancel != null) cancel.click() else device.pressBack()
+            // The system's own window: «Отмена» / «Cancel»
+            val cancel = device.wait(Until.findObject(By.text(Pattern.compile("(?i)(cancel|отмена)"))), 15_000)
+            if (cancel != null) cancel.click() else device.pressBack()
 
-        waitFor(20_000) { installer.state.value == null }
+            waitFor(20_000) { installer.state.value == null }
+        }
+        installer.reset()
         apk.delete()
     }
 

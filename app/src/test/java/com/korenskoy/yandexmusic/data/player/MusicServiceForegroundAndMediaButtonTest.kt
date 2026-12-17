@@ -1,6 +1,8 @@
 package com.korenskoy.yandexmusic.data.player
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Build
 import android.view.KeyEvent
@@ -133,6 +135,51 @@ class MusicServiceForegroundAndMediaButtonTest {
         val promoted = shadowOf(app).nextStartedService
         assertNotNull(promoted)
         assertTrue(promoted.getBooleanExtra(MusicService.EXTRA_STARTED_FOREGROUND, false))
+    }
+
+    @Test
+    fun appMediaButtonReceiverFallsBackInProcessWhenServiceStartBlocked() {
+        AppPresence.playerServiceRunning = true
+        AppPresence.playerServiceInForeground = false
+        var handledCode: Int? = null
+        AppPresence.mediaButtonHandler = { code -> handledCode = code; true }
+        val blockingContext = object : ContextWrapper(app) {
+            override fun startForegroundService(service: Intent?): ComponentName? {
+                throw IllegalStateException("ForegroundServiceStartNotAllowedException")
+            }
+
+            override fun startService(service: Intent?): ComponentName? {
+                throw IllegalStateException("BackgroundServiceStartNotAllowedException")
+            }
+        }
+        val receiver = AppMediaButtonReceiver()
+        receiver.onReceive(
+            blockingContext,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            )
+        )
+        assertEquals(
+            "In-process handler must still receive PLAY_PAUSE when FGS promotion is blocked",
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            handledCode
+        )
+
+        handledCode = null
+        AppPresence.playerServiceInForeground = true
+        receiver.onReceive(
+            blockingContext,
+            Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
+            )
+        )
+        assertEquals(
+            "In-process handler must still receive PLAY when startService races with backgrounding",
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            handledCode
+        )
     }
 
     @Test

@@ -4,12 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import androidx.lifecycle.ViewModelProvider
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import com.korenskoy.yandexmusic.presentation.account.AccountViewModel
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
 import com.korenskoy.yandexmusic.presentation.radio.RadioViewModel
 import org.junit.Assert.assertFalse
@@ -66,16 +64,21 @@ class NotificationOpensPlayerInstrumentedTest {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         TestAuthSeed.seedVerifiedPlusAccount(context)
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        // Use startActivitySync directly: onNewIntent() calls setIntent(intent) with action=null (matching the
+        // real notification PendingIntent), which breaks ActivityScenario's filterEquals(ACTION_MAIN) tracking
+        // and leaves ActivityScenario stuck reporting the pre-onNewIntent PAUSED stage during close().
+        val launchIntent = Intent(context, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val hostActivity = instrumentation.startActivitySync(launchIntent) as MainActivity
         var mainVm: MainViewModel? = null
-        var accountVm: AccountViewModel? = null
+        var testFailed = false
         try {
             lateinit var vm: MainViewModel
             lateinit var radio: RadioViewModel
-            scenario.onActivity {
-                vm = ViewModelProvider(it)[MainViewModel::class.java]
-                radio = ViewModelProvider(it)[RadioViewModel::class.java]
-                accountVm = ViewModelProvider(it)[AccountViewModel::class.java]
+            instrumentation.runOnMainSync {
+                vm = ViewModelProvider(hostActivity)[MainViewModel::class.java]
+                radio = ViewModelProvider(hostActivity)[RadioViewModel::class.java]
             }
             mainVm = vm
             // Radio list snapshot for visual review of the bundled station logos
@@ -96,9 +99,9 @@ class NotificationOpensPlayerInstrumentedTest {
             assertFalse("full player must be closed before the tap", hasDesc("Свернуть плеер", 1_000))
 
             // Same intent MusicService puts into the notification (singleTop -> onNewIntent)
-            scenario.onActivity {
-                it.startActivity(
-                    Intent(it, MainActivity::class.java)
+            instrumentation.runOnMainSync {
+                hostActivity.startActivity(
+                    Intent(hostActivity, MainActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         .putExtra(MainActivity.EXTRA_OPEN_PLAYER, true)
                 )
@@ -116,15 +119,24 @@ class NotificationOpensPlayerInstrumentedTest {
             assertTrue("remaining time is shown", hasText("Сон через 15 мин", 3_000))
             snap("sleep_timer")
 
+        } catch (t: Throwable) {
+            testFailed = true
+            throw t
         } finally {
-            // The open full-screen player animates endlessly, so the main thread never goes idle and
-            // ActivityScenario calls would wait forever: stop playback and collapse it first
             instrumentation.runOnMainSync {
+                mainVm?.cancelSleepTimer()
                 mainVm?.stopAndClearPlayer()
-                accountVm?.logoutAllAccounts()
+                hostActivity.finish()
             }
-            device.pressBack()
-            scenario.close()
+            device.pressHome()
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (!hostActivity.isDestroyed && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+            }
+            TestAuthSeed.clearAccounts(context)
+            if (!testFailed) {
+                assertTrue("MainActivity must reach DESTROYED after finish()", hostActivity.isDestroyed)
+            }
         }
     }
 }
