@@ -8,7 +8,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import com.korenskoy.yandexmusic.presentation.auth.AuthViewModel
 import com.korenskoy.yandexmusic.presentation.account.AccountViewModel
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -47,7 +46,7 @@ class UserPlaylistsInstrumentedTest {
     @Before
     @After
     fun wipe() {
-        for (name in listOf("auth_secure", "auth_prefs", "auth_prefs_fallback")) context.deleteSharedPreferences(name)
+        TestAuthSeed.clearAccounts(context)
         runBlocking { cache.clearUserCache(accountFolder) }
     }
 
@@ -100,9 +99,7 @@ class UserPlaylistsInstrumentedTest {
                {"id":"9002","title":"Вторая песня","artists":[{"name":"Исполнитель"}]}]"""
         )
 
-        ActivityScenario.launch(MainActivity::class.java).use { first ->
-            first.onActivity { ViewModelProvider(it)[AuthViewModel::class.java].saveToken("y0_instrumentation_fake_token") }
-        }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
 
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         var vm: AccountViewModel? = null
@@ -149,9 +146,7 @@ class UserPlaylistsInstrumentedTest {
                {"id":"9002","title":"Вторая песня","artists":[{"name":"Исполнитель"}]}]"""
         )
 
-        ActivityScenario.launch(MainActivity::class.java).use { first ->
-            first.onActivity { ViewModelProvider(it)[AuthViewModel::class.java].saveToken("y0_instrumentation_fake_token") }
-        }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
 
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         var vm: AccountViewModel? = null

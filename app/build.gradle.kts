@@ -143,9 +143,10 @@ android {
         // Robolectric screenshot tests render with the app's real resources
         unitTests.isIncludeAndroidResources = true
         // The layout audit runs on the Android versions it is given: -PauditSdks=28,30,33,35,36 before a release (9,
-        // 11, 13, 15, 16); Android 15 alone otherwise, so CI stays quick
+        // 11, 13, 15, 16); Android 15 alone otherwise, so CI stays quick. Applied only to the 5-SDK LayoutAudit matrix
+        // via AuditSdkPicker so targeted @Config(sdk = [27/28/33]) regression tests are never silenced.
         unitTests.all {
-            it.systemProperty("robolectric.enabledSdks", providers.gradleProperty("auditSdks").getOrElse("35"))
+            it.systemProperty("auditSdks", providers.gradleProperty("auditSdks").getOrElse("35"))
             // The report of «В авто»'s button sizes in millimetres (CarSizeReport), only when asked: -PcarSizeReport
             it.systemProperty("carSizeReport", providers.gradleProperty("carSizeReport").map { "true" }.getOrElse("false"))
             // Android 16's runtime reaches into the JDK's file descriptors: allowed, or every test on it fails at setup
