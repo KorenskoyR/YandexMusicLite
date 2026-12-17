@@ -1,10 +1,13 @@
 package com.korenskoy.yandexmusic.utils
 
-import kotlin.math.hypot
-import kotlin.math.floor
+import android.content.Context
+import android.os.Build
 import android.util.DisplayMetrics
+import android.view.WindowManager
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** What the app read from the screen and the UI scale it chose for an over/under-reported density. */
@@ -59,6 +62,43 @@ object DisplayScale {
     fun analyze(metrics: DisplayMetrics, windowWidthPx: Int, windowHeightPx: Int): DisplayScaleInfo =
         inWindow(analyze(metrics), windowWidthPx, windowHeightPx)
 
+    /**
+     * As [analyze], using the real physical display dimensions so split-screen on Android 11+ (where
+     * [DisplayMetrics] shrinks to the current window) does not falsely drop the diagonal below the plausibility floor.
+     */
+    fun analyze(
+        metrics: DisplayMetrics,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        windowWidthPx: Int,
+        windowHeightPx: Int
+    ): DisplayScaleInfo {
+        val sw = if (screenWidthPx > 0) screenWidthPx else metrics.widthPixels
+        val sh = if (screenHeightPx > 0) screenHeightPx else metrics.heightPixels
+        val screenInfo = decide(sw, sh, metrics.densityDpi, physicalDpi(metrics))
+        return inWindow(screenInfo, windowWidthPx, windowHeightPx)
+    }
+
+    /** Reads the full physical display bounds in pixels (API 30+ [WindowManager.getMaximumWindowMetrics]). */
+    @Suppress("DEPRECATION")
+    fun realDisplaySizePx(context: Context): Pair<Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } else {
+                val real = DisplayMetrics()
+                val ok = runCatching { wm.defaultDisplay?.getRealMetrics(real); real.widthPixels > 0 && real.heightPixels > 0 }.getOrDefault(false)
+                if (ok) return real.widthPixels to real.heightPixels
+            }
+        }
+        val m = context.resources.displayMetrics
+        return m.widthPixels to m.heightPixels
+    }
+
     /** True when the window is noticeably smaller than the physical screen (split screen, launcher card, freeform). */
     internal fun isSubWindow(screenWidthPx: Int, screenHeightPx: Int, windowWidthPx: Int, windowHeightPx: Int): Boolean {
         if (screenWidthPx <= 0 || screenHeightPx <= 0) return false
@@ -98,8 +138,10 @@ object DisplayScale {
      * screen smaller than [MIN_LARGE_DIAGONAL_IN] is the panel misreporting itself. Phones (higher system densities)
      * are not judged by size.
      */
-    internal fun plausible(reportedDpi: Int, diagonalIn: Float): Boolean =
-        reportedDpi > LARGE_SCREEN_MAX_DPI || diagonalIn >= MIN_LARGE_DIAGONAL_IN
+    internal fun plausible(reportedDpi: Int, diagonalIn: Float): Boolean {
+        if (diagonalIn > 0f && diagonalIn < MIN_ANY_DIAGONAL_IN) return false
+        return reportedDpi > LARGE_SCREEN_MAX_DPI || diagonalIn >= MIN_LARGE_DIAGONAL_IN
+    }
 
     /**
      * The largest scale that still leaves the app [MIN_SHORT_SIDE_LANDSCAPE_DP] on the short side lying down
@@ -107,6 +149,7 @@ object DisplayScale {
      * below 100% by this rule. Rounded down to 5%.
      */
     internal fun largestFitting(widthPx: Int, heightPx: Int, reportedDpi: Int, subWindow: Boolean = false): Float {
+        if (widthPx <= 0 || heightPx <= 0 || reportedDpi <= 0) return SettingsRepository.DEFAULT_UI_SCALE
         val density = reportedDpi / BASE_DPI
         val minShort = when {
             subWindow -> MIN_SHORT_SIDE_WINDOW_DP
@@ -114,6 +157,7 @@ object DisplayScale {
             else -> MIN_SHORT_SIDE_PORTRAIT_DP
         }
         val fit = minOf(widthPx, heightPx) / (density * minShort)
+        if (!fit.isFinite()) return SettingsRepository.DEFAULT_UI_SCALE
         return (floor(fit * 20f) / 20f).coerceAtLeast(SettingsRepository.DEFAULT_UI_SCALE)
     }
 
@@ -122,6 +166,7 @@ object DisplayScale {
     /** The short side of the smallest window the pages are made for when scaled manually. */
     private const val MIN_SHORT_SIDE_ANY_DP = 290f
     private const val LARGE_SCREEN_MAX_DPI = 240
+    private const val MIN_ANY_DIAGONAL_IN = 3.8f
     private const val MIN_LARGE_DIAGONAL_IN = 7f
     private const val MIN_SHORT_SIDE_LANDSCAPE_DP = 480f
     private const val MIN_SHORT_SIDE_PORTRAIT_DP = 360f

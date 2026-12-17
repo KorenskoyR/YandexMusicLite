@@ -18,5 +18,7 @@ class WidgetUpdateCadenceTest {
         assertFalse(shouldRunProgressTicker(isPlaying = true, isScreenInteractive = false, isPlusBlocked = false))
         assertFalse(shouldRunProgressTicker(isPlaying = false, isScreenInteractive = true, isPlusBlocked = false))
         assertFalse(shouldRunProgressTicker(isPlaying = true, isScreenInteractive = true, isPlusBlocked = true))
+        assertFalse(shouldRunProgressTicker(isPlaying = true, isScreenInteractive = true, isPlusBlocked = false, isRadio = true))
+        assertFalse(shouldRunProgressTicker(isPlaying = true, isScreenInteractive = true, isPlusBlocked = false, hasProgressWidget = false))
     }
 }

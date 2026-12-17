@@ -770,7 +770,12 @@ class MainViewModel @Inject constructor(
     fun removeFromQueue(trackId: String) = playbackController.removeFromQueue(trackId)
     fun moveInQueue(trackId: String, targetId: String) = playbackController.moveInQueue(trackId, targetId)
 
-    fun enqueueNext(track: TrackDetailsDto) = playbackController.enqueueNext(track)
+    val currentTrackIndex: StateFlow<Int> = playbackController.currentIndex
+
+    fun enqueueNext(track: TrackDetailsDto) {
+        playbackController.enqueueNext(track)
+        _trackMessages.tryEmit(UiMessage(R.string.track_menu_play_next_done))
+    }
 
     fun stopAndClearPlayer() = playbackController.stopAndClear()
 

@@ -320,10 +320,12 @@ internal fun PlayerCover(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier,
+    swipeEnabled: Boolean = true,
     /** Drawn over the cover inside its frame: the words of the track. */
     overlay: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val lite = LocalHiFiLite.current
     // Subtle "breathing" while music plays; read in the layer, never recomposes
     val breath: State<Float>? = if (isPlaying && !lite && !track.isRadio) {
@@ -338,25 +340,31 @@ internal fun PlayerCover(
     val shownSwipe by animateFloatAsState(swipe, spring(stiffness = Spring.StiffnessMedium), label = "swipe_offset")
     val prev by rememberUpdatedState(onPrev)
     val next by rememberUpdatedState(onNext)
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
+    val swipeLimitPx = with(density) { 140.dp.toPx() }
 
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         // As big as its place: the standing column and the lying share already size it to the screen (a phone's
         // 440 was a ceiling on a tablet too)
-        val side = min(min(maxWidth, maxHeight), 720.dp)
+        val side = min(min(maxWidth, maxHeight), 720.dp).coerceAtLeast(0.dp)
         Box(
             Modifier
                 .size(side)
                 .graphicsLayer { translationX = shownSwipe }
-                .pointerInput(Unit) {
+                .pointerInput(swipeEnabled, swipeThresholdPx, swipeLimitPx) {
+                    if (!swipeEnabled) {
+                        swipe = 0f
+                        return@pointerInput
+                    }
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (swipe > 150f) prev() else if (swipe < -150f) next()
+                            if (swipe > swipeThresholdPx) prev() else if (swipe < -swipeThresholdPx) next()
                             swipe = 0f
                         },
                         onDragCancel = { swipe = 0f }
                     ) { change, dragAmount ->
                         change.consume()
-                        swipe = (swipe + dragAmount).coerceIn(-400f, 400f)
+                        swipe = (swipe + dragAmount).coerceIn(-swipeLimitPx, swipeLimitPx)
                     }
                 }
         ) {

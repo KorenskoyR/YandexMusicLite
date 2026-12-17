@@ -238,7 +238,9 @@ internal fun playerSpec(w: Float, h: Float, fontScale: Float, canReact: Boolean,
     val usedWithSource = baseText + if (showSource) srcH else 0f
     val titleLines = if (usedWithSource + titleOne <= top) 2 else 1
     val showCover = w >= 220f && top >= 32f
-    val cover = if (showCover) minOf(top, 0.52f * innerW, 232f).coerceAtLeast(32f) else 0f
+    val headerLikeW = if (buttons.headerLike) 46f else 0f
+    val coverMaxByTitle = (innerW - headerLikeW - 14f - 72f).coerceAtLeast(32f)
+    val cover = if (showCover) minOf(top, 0.52f * innerW, coverMaxByTitle, 232f).coerceAtLeast(32f) else 0f
     val coverRadius = when {
         cover >= 140f -> 18f
         cover >= 80f -> 14f

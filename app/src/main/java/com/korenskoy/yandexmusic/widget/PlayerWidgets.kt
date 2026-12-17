@@ -47,12 +47,25 @@ class PlayerWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        prepareWidgetState(context)
         provideContent { PlayerWidgetContent(rememberWidgetNow(context)) }
+    }
+
+    override fun onCompositionError(context: Context, glanceId: GlanceId, appWidgetId: Int, throwable: Throwable) {
+        handleWidgetCompositionError(context, appWidgetId, throwable)
     }
 }
 
 class PlayerWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = PlayerWidget()
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        notifyWidgetPresenceChanged(context)
+    }
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        notifyWidgetPresenceChanged(context)
+    }
 }
 
 @Composable
@@ -305,12 +318,25 @@ class CoverWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        prepareWidgetState(context)
         provideContent { CoverWidgetContent(rememberWidgetNow(context)) }
+    }
+
+    override fun onCompositionError(context: Context, glanceId: GlanceId, appWidgetId: Int, throwable: Throwable) {
+        handleWidgetCompositionError(context, appWidgetId, throwable)
     }
 }
 
 class CoverWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = CoverWidget()
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        notifyWidgetPresenceChanged(context)
+    }
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        notifyWidgetPresenceChanged(context)
+    }
 }
 
 @Composable

@@ -43,11 +43,13 @@ enum class CoverSize(val px: Int) {
  */
 fun String?.toCoverUrl(size: CoverSize): String? {
     if (this == null) return null
-    if (startsWith("android.resource://")) {
-        return if (contains("com.korenskoy.yandexmusic")) replace("com.korenskoy.yandexmusic", BuildConfig.APPLICATION_ID) else this
+    val legacyPrefix = "android.resource://com.korenskoy.yandexmusic/"
+    if (startsWith(legacyPrefix)) {
+        return "android.resource://${BuildConfig.APPLICATION_ID}/" + removePrefix(legacyPrefix)
     }
-    if (!contains("%%")) return this
-    return (if (startsWith("http")) this else "https://$this").replace("%%", size.spec)
+    if (startsWith("android.resource://") || startsWith("content://") || startsWith("file://")) return this
+    val withScheme = if (contains("://")) this else if (contains('.') && contains('/')) "https://$this" else this
+    return if (withScheme.contains("%%")) withScheme.replace("%%", size.spec) else withScheme
 }
 
 /**

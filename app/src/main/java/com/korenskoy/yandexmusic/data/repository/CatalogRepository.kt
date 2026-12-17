@@ -17,12 +17,21 @@ class CatalogRepository @Inject constructor(
     /** Throws on a network error. */
     suspend fun artist(id: String): ArtistBriefDto =
         synchronized(artists) { artists[id] } ?: (api.getArtistBriefInfo(id).result ?: error("Empty artist " + id))
-            .let { brief -> brief.copy(popularTracks = brief.popularTracks.distinctBy { it.idString }) }
+            .let { brief ->
+                brief.copy(
+                    popularTracks = brief.popularTracks.distinctBy { it.idString },
+                    albums = brief.albums.distinctBy { it.idString ?: it.title.orEmpty() }
+                )
+            }
             .also { synchronized(artists) { artists[id] = it } }
 
     /** Throws on a network error. */
     suspend fun album(id: String): AlbumDto =
         synchronized(albums) { albums[id] } ?: (api.getAlbumWithTracks(id).result ?: error("Empty album " + id))
+            .let { album ->
+                val seen = HashSet<String>()
+                album.copy(volumes = album.volumes.map { vol -> vol.filter { seen.add(it.idString) } })
+            }
             .also { synchronized(albums) { albums[id] = it } }
 
     private fun <K, V> lruMap(): MutableMap<K, V> = object : LinkedHashMap<K, V>(16, 0.75f, true) {

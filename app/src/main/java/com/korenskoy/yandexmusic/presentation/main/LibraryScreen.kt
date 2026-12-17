@@ -205,9 +205,10 @@ fun LibraryScreen(
     }
 
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
+    val singleRowDock = isLandscape && com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp >= 580
     val contentStart = 20.dp
-    val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val contentBottom = bottomPaddingOverride ?: if (isLandscape) DockClearance + navigationBar else (if (hasActiveTrack) 168.dp else 100.dp)
+    val bottomSafe = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
+    val contentBottom = (bottomPaddingOverride ?: if (singleRowDock) DockClearance else if (hasActiveTrack) 168.dp else 100.dp) + bottomSafe
     // One rule for phones, tablets and head units: as many columns as the width holds cards of a readable size
     val columns = com.korenskoy.yandexmusic.presentation.hifi.Adaptive.gridColumns(com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp - 2 * contentStart.value.toInt())
     val downloaded = downloadedTracks ?: remember(tracks, downloadedTrackIds) { tracks.filter { downloadedTrackIds.contains(it.idString) } }

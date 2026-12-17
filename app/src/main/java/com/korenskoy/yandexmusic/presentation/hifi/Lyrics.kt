@@ -164,20 +164,22 @@ fun LyricsPanel(
             ) { if (answer == LyricsAnswer.Failed) lyrics.retry() else onClose() },
         contentAlignment = Alignment.Center
     ) {
-        val uiScale = com.korenskoy.yandexmusic.utils.LocalInterfaceScale.current.coerceIn(0.8f, 1.5f)
-        val desiredFont = fontSize * uiScale
-        val desiredLine = lineHeight * uiScale
-        val fit = with(LocalDensity.current) { ((maxWidth * uiScale) / FIT_LETTERS).toSp() }
+        // LocalDensity is already scaled by uiScale in MainActivity; do not multiply a second time.
+        val lite = LocalHiFiLite.current
+        val desiredFont = fontSize
+        val desiredLine = lineHeight
+        val fit = with(LocalDensity.current) { (maxWidth / FIT_LETTERS).toSp() }
         // A type already under the least (a small car screen) is not grown, and the range never turns empty
-        val shrink = (fit.value / desiredFont.value).coerceIn(minOf(MIN_TYPE / desiredFont.value, 1f), 1f)
+        val shrink = if (desiredFont.value > 0f) {
+            (fit.value / desiredFont.value).coerceIn(minOf(MIN_TYPE / desiredFont.value, 1f), 1f)
+        } else 1f
         val scaledFontSize = desiredFont * shrink
         val scaledLineHeight = desiredLine * shrink
 
         when (answer) {
-            null -> CircularProgressIndicator(
+            null -> HiFiActivityIndicator(
                 color = Color.White.copy(alpha = 0.8f),
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(36.dp)
+                size = 36.dp
             )
             is LyricsAnswer.Synced -> SyncedLyricsView(
                 lines = answer.lines,
@@ -190,23 +192,25 @@ fun LyricsPanel(
             )
             is LyricsAnswer.Text -> {
                 val scroll = rememberScrollState()
+                val fadeMod = if (lite) Modifier else Modifier
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val edge = padding.toPx()
+                        if (scroll.canScrollBackward && edge > 0f) {
+                            drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = edge), blendMode = BlendMode.DstIn)
+                        }
+                        if (scroll.canScrollForward && edge > 0f) {
+                            drawRect(
+                                Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = size.height - edge, endY = size.height),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                    }
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            val edge = padding.toPx()
-                            if (scroll.canScrollBackward) {
-                                drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = edge), blendMode = BlendMode.DstIn)
-                            }
-                            if (scroll.canScrollForward) {
-                                drawRect(
-                                    Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = size.height - edge, endY = size.height),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                        }
+                        .then(fadeMod)
                         .verticalScroll(scroll)
                         .padding(padding)
                 ) {
@@ -237,9 +241,11 @@ private fun SyncedLyricsView(
     padding: Dp,
     modifier: Modifier = Modifier
 ) {
+    val lite = LocalHiFiLite.current
     val listState = rememberLazyListState()
+    val latestProgress = androidx.compose.runtime.rememberUpdatedState(progress)
     val currentLineIndex by remember(lines) {
-        derivedStateOf { LyricsRules.currentIndex(lines, progress() + LEAD_MS) }
+        derivedStateOf { LyricsRules.currentIndex(lines, latestProgress.value() + LEAD_MS) }
     }
     // Following pauses only for the user's own finger: the list's own animated scroll is a scroll in progress too, and
     // counting it as the user's paused following after every line — the current line ran off the bottom (1.14.8)
@@ -267,18 +273,24 @@ private fun SyncedLyricsView(
     }
 
     var lastScrolledIndex by remember { mutableIntStateOf(-1) }
-
-    LaunchedEffect(lines) {
-        lastScrolledIndex = -1
-        listState.scrollToItem(0)
-    }
+    var lastLines by remember { mutableStateOf<List<LyricLine>?>(null) }
 
     BoxWithConstraints(modifier = modifier) {
-        LaunchedEffect(currentLineIndex, resumed, dragging) {
+        LaunchedEffect(lines, currentLineIndex, resumed, dragging) {
+            val linesChanged = lastLines !== lines
+            if (linesChanged) {
+                lastLines = lines
+                lastScrolledIndex = -1
+            }
             if (dragging || SystemClock.elapsedRealtime() < userScrolledUntilMs) return@LaunchedEffect
-            if (currentLineIndex < 0) return@LaunchedEffect
+            if (lines.isEmpty()) return@LaunchedEffect
+            if (currentLineIndex < 0) {
+                if (linesChanged) listState.scrollToItem(0)
+                return@LaunchedEffect
+            }
             val target = currentLineIndex.coerceIn(0, lines.lastIndex)
-            val far = lastScrolledIndex == -1 || abs(target - lastScrolledIndex) > FAR_LINES ||
+            val jumped = lite || linesChanged || lastScrolledIndex == -1
+            val far = jumped || abs(target - lastScrolledIndex) > FAR_LINES ||
                 listState.layoutInfo.visibleItemsInfo.none { it.index == target }
             lastScrolledIndex = target
             // The current line at the top padding: about a third down the panel, the next lines in view under it
@@ -296,28 +308,31 @@ private fun SyncedLyricsView(
             ),
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    val edge = padding.toPx()
-                    if (listState.canScrollBackward) {
-                        drawRect(
-                            Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = edge),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-                    if (listState.canScrollForward) {
-                        drawRect(
-                            Brush.verticalGradient(
-                                0f to Color.Black,
-                                1f to Color.Transparent,
-                                startY = size.height - edge,
-                                endY = size.height
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
-                    }
-                }
+                .then(
+                    if (lite) Modifier else Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val edge = padding.toPx()
+                            if (listState.canScrollBackward && edge > 0f) {
+                                drawRect(
+                                    Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = edge),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                            if (listState.canScrollForward && edge > 0f) {
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black,
+                                        1f to Color.Transparent,
+                                        startY = size.height - edge,
+                                        endY = size.height
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                        }
+                )
         ) {
             itemsIndexed(
                 items = lines,
@@ -363,6 +378,7 @@ private fun SyncedLyricsView(
                             onClickLabel = stringResource(R.string.lyrics_seek_line)
                         ) {
                             userScrolledUntilMs = 0L
+                            resumed++
                             onSeek(line.timeMs)
                         }
                         .padding(vertical = (lineHeight.value - fontSize.value).dp.coerceIn(3.dp, 8.dp))

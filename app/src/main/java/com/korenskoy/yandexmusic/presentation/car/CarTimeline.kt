@@ -31,4 +31,5 @@ internal fun CarTimeline(
 
 /** Radio has no timeline: a quiet line with the on-air mark in the middle. */
 @Composable
-internal fun CarLiveLine(u: Scale, modifier: Modifier = Modifier) = HiFiLiveLine(modifier, unit = u(1f))
+internal fun CarLiveLine(u: Scale, modifier: Modifier = Modifier, isPlaying: Boolean = true) =
+    HiFiLiveLine(modifier, unit = u(1f), isPlaying = isPlaying)

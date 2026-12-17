@@ -80,17 +80,26 @@ private object TintCache {
     private val cache = LruCache<String, ArtworkTint>(64)
     @Synchronized fun get(key: String): ArtworkTint? = cache.get(key)
     @Synchronized fun put(key: String, tint: ArtworkTint) { cache.put(key, tint) }
+    @Synchronized fun clear() { cache.evictAll() }
 }
+
+/** Drops cached artwork palettes under memory pressure. */
+internal fun clearArtworkTintCache() = TintCache.clear()
 
 private suspend fun extractTint(context: Context, coverUrl: String): ArtworkTint? = withContext(Dispatchers.IO) {
     runCatching {
-        // A 64px copy is plenty for a palette and costs almost nothing to decode
-        val request = ImageRequest.Builder(context)
-            .data(coverUrl)
-            .size(64)
-            .allowHardware(false)
-            .build()
-        val bitmap = SingletonImageLoader.get(context).execute(request).image?.toBitmap() ?: return@runCatching null
+        val loader = SingletonImageLoader.get(context)
+        val cached = loader.memoryCache?.get(coil3.memory.MemoryCache.Key(com.korenskoy.yandexmusic.utils.CoverSize.Small.memoryKey(coverUrl)))
+        val bitmap = cached?.image?.toBitmap() ?: run {
+            // A 64px copy is plenty for a palette and avoids polluting the main image memory cache
+            val request = ImageRequest.Builder(context)
+                .data(coverUrl)
+                .size(64)
+                .allowHardware(false)
+                .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
+                .build()
+            loader.execute(request).image?.toBitmap()
+        } ?: return@runCatching null
         val palette = Palette.from(bitmap).maximumColorCount(12).generate()
         val fallback = palette.getDominantColor(0xFF3A4152.toInt())
         val primary = palette.vibrantSwatch?.rgb ?: palette.lightVibrantSwatch?.rgb ?: fallback
@@ -113,7 +122,7 @@ fun rememberArtworkTint(coverUrl: String?, override: ArtworkTint? = null): Artwo
         target = when {
             override != null -> override
             coverUrl.isNullOrEmpty() -> ArtworkTint.Neutral
-            else -> TintCache.get(coverUrl) ?: extractTint(context, coverUrl)?.also { TintCache.put(coverUrl, it) } ?: target
+            else -> TintCache.get(coverUrl) ?: extractTint(context, coverUrl)?.also { TintCache.put(coverUrl, it) } ?: ArtworkTint.Neutral
         }
     }
     val primary by animateColorAsState(target.primary, HiFiMotion.tint(), label = "tint_primary")

@@ -1,42 +1,77 @@
 package com.korenskoy.yandexmusic.widget
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.res.Configuration
+import android.util.Log
 import androidx.glance.appwidget.updateAll
 import com.korenskoy.yandexmusic.data.player.PlaybackController
+import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.ScreenInteractiveState
 import com.korenskoy.yandexmusic.data.player.TrackReactions
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.ThemePolicy
+import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import javax.inject.Inject
 import javax.inject.Singleton
 
 internal const val WIDGET_ACTIVE_TICK_MS = 4_000L
 
-/** Progress ticker runs every 4s only while music plays, screen is on, and Plus is valid (#10, #16, #23). */
+/** Progress ticker runs every 4s only while music plays, screen is on, Plus is valid, not radio, and a progress widget exists. */
 internal fun shouldRunProgressTicker(
     isPlaying: Boolean,
     isScreenInteractive: Boolean,
-    isPlusBlocked: Boolean
-): Boolean = isPlaying && isScreenInteractive && !isPlusBlocked
+    isPlusBlocked: Boolean,
+    isRadio: Boolean = false,
+    hasProgressWidget: Boolean = true
+): Boolean {
+    val active = isPlaying && isScreenInteractive && !isPlusBlocked
+    return active && !isRadio && hasProgressWidget
+}
+
+internal data class WidgetPresence(
+    val hasLine: Boolean,
+    val hasPlayer: Boolean,
+    val hasCover: Boolean
+) {
+    val hasProgress: Boolean get() = hasLine || hasPlayer
+    val hasAny: Boolean get() = hasLine || hasPlayer || hasCover
+}
+
+internal fun notifyWidgetPresenceChanged(context: Context) {
+    runCatching {
+        EntryPointAccessors.fromApplication(context.applicationContext, WidgetDependencies::class.java)
+            .widgetUpdater()
+            .onWidgetsChanged()
+    }
+}
 
 /**
- * Redraws every widget when the track, play state, theme, seek, Plus gate, or like/favourite reaction changes.
- * Also ticks the progress bar every 4 seconds while screen is interactive and stops ticking completely when screen is off.
+ * Redraws only installed widgets when the track, source, play state, theme, seek, Plus gate, or reaction changes.
+ * Stops 4s and 60s tickers completely when no matching widget is pinned, when paused, on radio, or when screen is off.
  */
 @Singleton
 class NowPlayingWidgetUpdater @Inject constructor(
@@ -46,32 +81,51 @@ class NowPlayingWidgetUpdater @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val screenInteractiveState: ScreenInteractiveState
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "Widget updater coroutine error", t)
+        }
+    )
     private var started = false
+    private val presenceVersion = MutableStateFlow(0L)
+    @Volatile
+    private var lastNightMask: Int = -1
 
     private data class SnapshotKey(
         val trackId: String?,
         val playing: Boolean,
         val liked: Boolean,
-        val plusBlocked: Boolean
+        val plusBlocked: Boolean,
+        val source: PlaylistSource
+    )
+
+    private data class ThemeConfig(
+        val mode: AppThemeMode,
+        val scheduleType: ThemeScheduleType,
+        val lightMin: Int,
+        val darkMin: Int
     )
 
     @OptIn(FlowPreview::class)
     fun start() {
         if (started) return
         started = true
-        val playbackState = combine(
+        lastNightMask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val reactionState = combine(trackReactions.likedTrackIds, trackReactions.favoriteStationIds) { l, s -> l to s }
+        val trackState = combine(
             playbackController.currentTrack,
             playbackController.isPlaying,
-            trackReactions.likedTrackIds,
-            trackReactions.favoriteStationIds,
-            playbackController.plusBlocked
-        ) { track, playing, likedIds, favStations, blocked ->
+            playbackController.plusBlocked,
+            playbackController.currentSource
+        ) { track, playing, blocked, source ->
+            Triple(track, playing to blocked, source)
+        }
+        val playbackState = combine(trackState, reactionState) { (track, flags, source), (likedIds, favStations) ->
             val liked = track != null && (
                 if (track.isRadio) track.idString.removePrefix("radio_") in favStations
                 else track.idString in likedIds
             )
-            SnapshotKey(track?.idString, playing, liked, blocked)
+            SnapshotKey(track?.idString, flags.first, liked, flags.second, source)
         }
         val themeState = combine(
             settingsRepository.themeMode,
@@ -79,74 +133,147 @@ class NowPlayingWidgetUpdater @Inject constructor(
             settingsRepository.themeLightMinutes,
             settingsRepository.themeDarkMinutes
         ) { mode, scheduleType, lightMin, darkMin ->
-            listOf(mode, scheduleType, lightMin, darkMin)
+            ThemeConfig(mode, scheduleType, lightMin, darkMin)
         }
         combine(playbackState, themeState) { p, t -> p to t }
             .distinctUntilChanged()
             .debounce(300)
             .onEach {
+                val presence = currentPresence()
+                if (!presence.hasAny) return@onEach
+                playbackController.currentTrack.value?.let { WidgetArtCache.preload(context, it) }
                 WidgetClock.advance()
-                updateAll()
+                updatePresent(presence, includeCover = true)
             }
             .launchIn(scope)
 
         // Immediate refresh on seek events or screen wake-up (#16)
         playbackController.seekEvents
             .onEach {
+                val presence = currentPresence()
+                if (!presence.hasProgress) return@onEach
                 WidgetClock.advance()
-                updateAll()
+                updatePresent(presence, includeCover = false)
             }
             .launchIn(scope)
         screenInteractiveState.isInteractive
             .drop(1)
             .filter { it }
             .onEach {
+                val presence = currentPresence()
+                if (!presence.hasAny) return@onEach
                 WidgetClock.advance()
-                updateAll()
+                updatePresent(presence, includeCover = true)
             }
             .launchIn(scope)
 
-        // Active 4s progress bar ticker ONLY while screen is on & playing; cancelled when screen turns off
+        // Active 4s progress bar ticker ONLY when a progress widget exists, playing, interactive, valid Plus, and not radio
         scope.launch {
+            val isRadioFlow = playbackController.currentTrack.map { it?.isRadio == true }.distinctUntilChanged()
             combine(
                 playbackController.isPlaying,
                 screenInteractiveState.isInteractive,
                 playbackController.plusBlocked,
-                ::shouldRunProgressTicker
-            )
+                isRadioFlow,
+                presenceVersion
+            ) { playing, interactive, blocked, isRadio, _ ->
+                shouldRunProgressTicker(
+                    isPlaying = playing,
+                    isScreenInteractive = interactive,
+                    isPlusBlocked = blocked,
+                    isRadio = isRadio,
+                    hasProgressWidget = currentPresence().hasProgress
+                )
+            }
                 .distinctUntilChanged()
                 .collectLatest { tick ->
                     while (tick) {
                         delay(WIDGET_ACTIVE_TICK_MS)
+                        val presence = currentPresence()
+                        if (!presence.hasProgress) break
                         WidgetClock.advance()
-                        updateAll()
+                        updatePresent(presence, includeCover = false)
                     }
                 }
         }
+
+        // Schedule ticker runs only when at least one widget is installed and updates widgets only when the theme flips
         scope.launch {
-            combine(settingsRepository.themeMode, screenInteractiveState.isInteractive) { mode, interactive ->
-                mode == AppThemeMode.SCHEDULE && interactive
+            combine(themeState, screenInteractiveState.isInteractive, presenceVersion) { theme, interactive, _ ->
+                theme to (theme.mode == AppThemeMode.SCHEDULE && interactive && currentPresence().hasAny)
             }
                 .distinctUntilChanged()
-                .collectLatest { active ->
-                    if (active) {
-                        while (true) {
-                            delay(SCHEDULE_TICK_MS)
+                .collectLatest { (theme, active) ->
+                    if (!active) return@collectLatest
+                    var lastLight = computeIsLight(theme)
+                    while (true) {
+                        delay(SCHEDULE_TICK_MS)
+                        val presence = currentPresence()
+                        if (!presence.hasAny) break
+                        val nowLight = computeIsLight(theme)
+                        if (nowLight != lastLight) {
+                            lastLight = nowLight
                             WidgetClock.advance()
-                            updateAll()
+                            updatePresent(presence, includeCover = true)
                         }
                     }
                 }
         }
     }
 
-    private suspend fun updateAll() {
-        runCatching { NowPlayingWidget().updateAll(context) }
-        runCatching { PlayerWidget().updateAll(context) }
-        runCatching { CoverWidget().updateAll(context) }
+    fun onWidgetsChanged() {
+        presenceVersion.value = presenceVersion.value + 1
+    }
+
+    fun onConfigurationChanged(newUiMode: Int) {
+        val nightMask = newUiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (nightMask == lastNightMask) return
+        lastNightMask = nightMask
+        scope.launch {
+            val presence = currentPresence()
+            if (!presence.hasAny) return@launch
+            val mode = runCatching { settingsRepository.themeMode.first() }.getOrNull()
+            if (mode == AppThemeMode.AUTO) {
+                WidgetClock.advance()
+                updatePresent(presence, includeCover = true)
+            }
+        }
+    }
+
+    private fun computeIsLight(theme: ThemeConfig): Boolean {
+        val cal = Calendar.getInstance()
+        val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        return ThemePolicy.isLightTheme(
+            mode = theme.mode,
+            scheduleType = theme.scheduleType,
+            lightMinutes = theme.lightMin,
+            darkMinutes = theme.darkMin,
+            nowMinutes = nowMinutes,
+            systemDark = systemDark
+        )
+    }
+
+    private fun currentPresence(): WidgetPresence {
+        val mgr = runCatching { AppWidgetManager.getInstance(context) }.getOrNull()
+            ?: return WidgetPresence(hasLine = false, hasPlayer = false, hasCover = false)
+        fun has(cls: Class<*>): Boolean =
+            runCatching { mgr.getAppWidgetIds(ComponentName(context, cls)).isNotEmpty() }.getOrDefault(false)
+        return WidgetPresence(
+            hasLine = has(NowPlayingWidgetReceiver::class.java),
+            hasPlayer = has(PlayerWidgetReceiver::class.java),
+            hasCover = has(CoverWidgetReceiver::class.java)
+        )
+    }
+
+    private suspend fun updatePresent(presence: WidgetPresence, includeCover: Boolean) {
+        if (presence.hasLine) runCatching { NowPlayingWidget().updateAll(context) }
+        if (presence.hasPlayer) runCatching { PlayerWidget().updateAll(context) }
+        if (includeCover && presence.hasCover) runCatching { CoverWidget().updateAll(context) }
     }
 
     private companion object {
+        const val TAG = "NowPlayingWidgetUpdater"
         const val SCHEDULE_TICK_MS = 60_000L
     }
 }

@@ -493,10 +493,12 @@ class SettingsViewModel @Inject constructor(
                     .distinctBy { it.idString }
                     .take(40)
 
+                val failed = genres.isEmpty() && mergedArtists.isEmpty()
                 tastesState.update {
                     it.copy(
+                        loaded = !failed,
                         loading = false,
-                        error = genres.isEmpty() && mergedArtists.isEmpty(),
+                        error = failed,
                         genres = genres,
                         selectedGenres = savedGenres,
                         artists = mergedArtists,
@@ -577,8 +579,8 @@ class SettingsViewModel @Inject constructor(
 
     fun saveTastes(onDone: () -> Unit) {
         val snapshot = tastesState.value
-        if (snapshot.saving) return
-        tastesState.update { it.copy(saving = true) }
+        if (snapshot.saving || !snapshot.loaded) return
+        tastesState.update { it.copy(saving = true, error = false) }
         viewModelScope.launch {
             try {
                 val initialIds = likedArtistsRepository.artists.value.mapNotNullTo(mutableSetOf()) { it.idString }
@@ -588,18 +590,25 @@ class SettingsViewModel @Inject constructor(
                     .associateBy { it.idString!! }
                 val toAdd = (selectedIds - initialIds).mapNotNull { pool[it] }
                 val toRemove = initialIds - selectedIds
+                val synced = if (toAdd.isEmpty() && toRemove.isEmpty()) true else likedArtistsRepository.syncBatch(toAdd, toRemove)
+                if (!synced) {
+                    tastesState.update { it.copy(error = true) }
+                    return@launch
+                }
                 settings.setPreferredGenres(snapshot.selectedGenres)
-                likedArtistsRepository.syncBatch(toAdd, toRemove)
                 playbackController.restartWaveAfterCurrent()
                 onDone()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
                 Log.w("SettingsViewModel", "Failed to save tastes", e)
+                tastesState.update { it.copy(error = true) }
             } catch (e: retrofit2.HttpException) {
                 Log.w("SettingsViewModel", "Failed to save tastes", e)
+                tastesState.update { it.copy(error = true) }
             } catch (e: IllegalStateException) {
                 Log.w("SettingsViewModel", "Failed to save tastes", e)
+                tastesState.update { it.copy(error = true) }
             } finally {
                 tastesState.update { it.copy(saving = false) }
             }

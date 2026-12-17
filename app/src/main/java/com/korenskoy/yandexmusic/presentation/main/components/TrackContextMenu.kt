@@ -299,13 +299,15 @@ fun TrackContextMenu(
                                 onDismiss()
                             }
                         }
-                        ContextMenuItem(
-                            if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            stringResource(if (isLiked) R.string.track_menu_unlike else R.string.track_menu_like),
-                            iconTint = if (isLiked) palette.love else palette.textPrimary.copy(alpha = 0.75f)
-                        ) {
-                            onToggleLike()
-                            onDismiss()
+                        if (!track.isLocal) {
+                            ContextMenuItem(
+                                if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                stringResource(if (isLiked) R.string.track_menu_unlike else R.string.track_menu_like),
+                                iconTint = if (isLiked) palette.love else palette.textPrimary.copy(alpha = 0.75f)
+                            ) {
+                                onToggleLike()
+                                onDismiss()
+                            }
                         }
                         if (onShare != null && !track.isRadio && !track.isLocal) {
                             ContextMenuItem(Icons.Rounded.Share, stringResource(R.string.share_track_title)) {

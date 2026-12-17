@@ -14,7 +14,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +55,8 @@ fun Modifier.hifiPress(
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val focusRingColor = HiFi.palette.textPrimary.copy(alpha = 0.65f)
     val scale = remember { Animatable(1f) }
     LaunchedEffect(pressed) {
         if (pressed) scale.animateTo(pressedScale, tween(HiFiMotion.QUICK / 2, easing = HiFiMotion.Easing))
@@ -63,6 +70,14 @@ fun Modifier.hifiPress(
             scaleX = scale.value
             scaleY = scale.value
         }
+        .then(
+            if (focused) Modifier.drawWithContent {
+                drawContent()
+                val stroke = 2.dp.toPx()
+                val radius = CornerRadius(12.dp.toPx())
+                drawRoundRect(color = focusRingColor, cornerRadius = radius, style = Stroke(width = stroke))
+            } else Modifier
+        )
         .combinedClickable(
             interactionSource = interaction,
             indication = null,

@@ -270,6 +270,7 @@ class MainActivity : ComponentActivity() {
             if (themeMode != AppThemeMode.SCHEDULE) {
                 onDispose {}
             } else {
+                nowMinutes = currentMinuteOfDay()
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_TIME_TICK)
                     addAction(Intent.ACTION_TIME_CHANGED)
@@ -325,7 +326,8 @@ class MainActivity : ComponentActivity() {
         val window = if (usableDrawn.width > 0 && usableDrawn.height > 0) usableDrawn else com.korenskoy.yandexmusic.utils.currentWindowSizePx()
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
         val uiScale = remember(uiScaleAuto, uiScaleManual, resources, configuration, window, baseDensity.density, configTick) {
-            val info = DisplayScale.analyze(resources.displayMetrics, window.width, window.height)
+            val (screenW, screenH) = DisplayScale.realDisplaySizePx(this@MainActivity)
+            val info = DisplayScale.analyze(resources.displayMetrics, screenW, screenH, window.width, window.height)
             DisplayScale.effectiveScale(uiScaleAuto, uiScaleManual, info)
         }
         CompositionLocalProvider(

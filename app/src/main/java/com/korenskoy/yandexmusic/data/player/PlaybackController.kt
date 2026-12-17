@@ -150,6 +150,8 @@ class PlaybackController @Inject constructor(
     val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
 
     private val _currentTrack = MutableStateFlow<TrackDetailsDto?>(null)
+    private val _currentIndex = MutableStateFlow(-1)
+    val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
     val currentTrack: StateFlow<TrackDetailsDto?> = _currentTrack.asStateFlow()
 
     /** Playback was requested but the stream URL is still being resolved. */
@@ -792,6 +794,7 @@ class PlaybackController @Inject constructor(
         }
 
         val currentIndex = effectivePlaylist.indexOfFirst { it.idString == trackId }
+        _currentIndex.value = currentIndex
         // The user's own files need no links
         val upcoming = effectivePlaylist.drop(currentIndex + 1)
             .filterNot { it.isLocal || it.isRadio || skippedOnTheWay(it) }
@@ -892,6 +895,18 @@ class PlaybackController @Inject constructor(
                     showMessage(context.getString(R.string.msg_wave_load_failed))
                 }
             }
+        }
+    }
+
+    /** Plays [tracks] in shuffled order while preserving the original order so turning shuffle off restores it. */
+    fun playShuffled(tracks: List<TrackDetailsDto>, source: PlaylistSource) {
+        if (tracks.isEmpty()) return
+        val shuffledList = tracks.shuffled()
+        playTrack(shuffledList.first().idString, shuffledList, source, respectShufflePin = false)
+        if (PlaybackQueue.supportsRepeatAndShuffle(source, shuffledList.first().isRadio)) {
+            orderBeforeShuffle = tracks
+            _shuffled.value = true
+            launchPersist()
         }
     }
 
@@ -1317,6 +1332,7 @@ class PlaybackController @Inject constructor(
         activeBypassUrl = null
         streamingTrackId = null
         playingCopyId = null
+        _currentIndex.value = -1
         scope.launch { stateStore.clear() }
     }
 

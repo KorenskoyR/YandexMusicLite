@@ -41,8 +41,10 @@ fun AudioVisualizer(
     val spacing = if (isCompact) 2.dp else 4.dp
     val maxHeight = if (isCompact) 16.dp else 32.dp
 
-    // The animation runs only while playing; paused bars are static and cost nothing per frame
-    val phaseState: State<Float> = if (isPlaying) {
+    val lite = com.korenskoy.yandexmusic.presentation.hifi.LocalHiFiLite.current
+    val animated = isPlaying && !lite
+    // The animation runs only while playing with animations enabled; paused or lite bars are static
+    val phaseState: State<Float> = if (animated) {
         rememberInfiniteTransition(label = "visualizer_transition").animateFloat(
             initialValue = 0f,
             targetValue = 2 * Math.PI.toFloat(),

@@ -264,21 +264,22 @@ private fun StationLogo(u: Scale, station: RadioStation) {
         Modifier
             .size(u(56f))
             .clip(shape)
-            .background(
-                if (model != null) Brush.linearGradient(listOf(HiFi.palette.placeholder, HiFi.palette.placeholder))
-                else Brush.linearGradient(listOf(Color(station.brandColorStart), Color(station.brandColorEnd)))
-            ),
+            .background(Brush.linearGradient(listOf(Color(station.brandColorStart), Color(station.brandColorEnd)))),
         contentAlignment = Alignment.Center
     ) {
+        Text(station.name.take(1), color = Color.White, fontSize = u.sp(24f), fontWeight = FontWeight.ExtraBold)
         if (model != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(model).crossfade(true).browserUserAgent().build(),
+                model = ImageRequest.Builder(context)
+                    .data(model)
+                    .size(com.korenskoy.yandexmusic.utils.CoverSize.Small.px)
+                    .crossfade(true)
+                    .browserUserAgent()
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Text(station.name.take(1), color = Color.White, fontSize = u.sp(24f), fontWeight = FontWeight.ExtraBold)
         }
     }
 }

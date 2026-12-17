@@ -1,7 +1,11 @@
 package com.korenskoy.yandexmusic.utils
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
@@ -68,18 +72,26 @@ internal fun clampExtraSafeInsetsPx(
     return ExtraSafeInsetsPx(left = l, top = t, right = r, bottom = b)
 }
 
-/** Applies user-defined physical-edge safe-zone padding using [LocalExtraSafeInsets]. */
+/** Applies the portion of user-defined [LocalExtraSafeInsets] that exceeds system bars / cutouts (max, not sum). */
 @Composable
 fun Modifier.extraSafeInsetsPadding(): Modifier {
     val extra = LocalExtraSafeInsets.current
     if (extra.isZero) return this
     val density = LocalDensity.current
+    val sys = androidx.compose.foundation.layout.WindowInsets.systemBars
+        .union(androidx.compose.foundation.layout.WindowInsets.displayCutout)
+    val ltr = androidx.compose.ui.unit.LayoutDirection.Ltr
+    val addL = (extra.left - sys.getLeft(density, ltr)).coerceAtLeast(0)
+    val addT = (extra.top - sys.getTop(density)).coerceAtLeast(0)
+    val addR = (extra.right - sys.getRight(density, ltr)).coerceAtLeast(0)
+    val addB = (extra.bottom - sys.getBottom(density)).coerceAtLeast(0)
+    if (addL + addT + addR + addB == 0) return this
     return with(density) {
         absolutePadding(
-            left = extra.left.toDp(),
-            top = extra.top.toDp(),
-            right = extra.right.toDp(),
-            bottom = extra.bottom.toDp()
+            left = addL.toDp(),
+            top = addT.toDp(),
+            right = addR.toDp(),
+            bottom = addB.toDp()
         )
     }
 }

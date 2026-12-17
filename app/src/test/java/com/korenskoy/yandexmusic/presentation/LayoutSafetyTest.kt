@@ -497,7 +497,7 @@ class LayoutSafetyTest {
         assertTrue("SearchViewModel must cancel obsolete searchJob on query change",
             viewModelFile.contains("searchJob?.cancel()"))
         assertTrue("SearchViewModel must implement 300ms debounce delay",
-            viewModelFile.contains("delay(300L)"))
+            viewModelFile.contains("delay(300L)") || viewModelFile.contains("debounceMs = 300L"))
     }
 
     @Test

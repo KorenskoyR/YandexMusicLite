@@ -69,7 +69,7 @@ internal fun PlayerControls(
     // Wide rows (landscape, tablets) keep the cluster together instead of spreading it to the edges
     BoxWithConstraints(Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 420.dp)) {
         // 52 + 68 + 96 + 68 + 52 = 336 dp of buttons; narrower rows scale them down
-        val fit = (maxWidth / 344.dp).coerceIn(0.7f, 1f)
+        val fit = (maxWidth / 344.dp).coerceIn(0.45f, 1f)
         val k = if (compact) fit * 0.8f else fit
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             if (canReact) DislikeButton(onDislikeClick = onDislike, size = 52.dp * k) else Spacer(Modifier.size(52.dp * k))

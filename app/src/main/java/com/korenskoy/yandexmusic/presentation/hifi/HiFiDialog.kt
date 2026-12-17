@@ -119,7 +119,7 @@ fun AppDialog(
                 }
                 Box(
                     Modifier
-                        .fillMaxSize()
+                        .then(if (!properties.usePlatformDefaultWidth) Modifier.fillMaxSize() else Modifier)
                         .extraSafeInsetsPadding()
                         .then(backdropModifier),
                     contentAlignment = Alignment.Center

@@ -154,28 +154,35 @@ private fun SkeletonBlock(pulse: State<Float>?, modifier: Modifier, radius: Dp) 
 /** The Hi-Fi activity mark: a thin arc turning in place, drawn and rotated in the draw phase. */
 @Composable
 fun HiFiActivityIndicator(modifier: Modifier = Modifier, size: Dp = 22.dp, color: Color = HiFi.palette.textPrimary) {
-    val turn = rememberInfiniteTransition(label = "activity").animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-        label = "activity_turn"
-    )
+    val lite = LocalHiFiLite.current
+    val turn: State<Float>? = if (!lite) {
+        rememberInfiniteTransition(label = "activity").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+            label = "activity_turn"
+        )
+    } else null
     val loading = stringResource(R.string.state_loading)
     Box(
         modifier
             .size(size)
             .semantics { contentDescription = loading }
             .drawBehind {
-                val stroke = (size.toPx() / 11f).coerceAtLeast(1.5f)
-                drawCircle(color.copy(alpha = 0.18f), radius = this.size.minDimension / 2f - stroke / 2f, style = Stroke(stroke))
-                rotate(turn.value) {
+                if (this.size.minDimension <= 0f) return@drawBehind
+                val stroke = (size.toPx() / 11f).coerceIn(1f, this.size.minDimension / 2f)
+                val radius = (this.size.minDimension / 2f - stroke / 2f).coerceAtLeast(0f)
+                val arcW = (this.size.width - stroke).coerceAtLeast(0f)
+                val arcH = (this.size.height - stroke).coerceAtLeast(0f)
+                drawCircle(color.copy(alpha = 0.18f), radius = radius, style = Stroke(stroke))
+                rotate(turn?.value ?: 45f) {
                     drawArc(
                         color = color,
                         startAngle = 0f,
                         sweepAngle = 100f,
                         useCenter = false,
                         topLeft = Offset(stroke / 2f, stroke / 2f),
-                        size = Size(this.size.width - stroke, this.size.height - stroke),
+                        size = Size(arcW, arcH),
                         style = Stroke(stroke, cap = StrokeCap.Round)
                     )
                 }

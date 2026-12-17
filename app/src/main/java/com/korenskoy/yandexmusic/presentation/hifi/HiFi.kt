@@ -281,7 +281,11 @@ val LocalHiFiLite = staticCompositionLocalOf { false }
 @Composable
 fun rememberHiFiLite(): Boolean {
     val context = LocalContext.current
-    return remember { HiFiLitePolicy.fromContext(context) }
+    val lite = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(HiFiLitePolicy.fromContext(context)) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        lite.value = HiFiLitePolicy.fromContext(context)
+    }
+    return lite.value
 }
 
 /** The app-wide tint taken from the current cover (or the radio station's brand colors). */
