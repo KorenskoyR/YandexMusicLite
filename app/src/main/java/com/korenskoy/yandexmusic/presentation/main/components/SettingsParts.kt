@@ -210,7 +210,13 @@ internal fun AccountCard(name: String, avatarUrl: String?, hasPlus: Boolean, onS
         ) {
             Text((name.firstOrNull() ?: 'Я').uppercaseChar().toString(), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             if (!avatarUrl.isNullOrBlank()) {
-                AsyncImage(model = avatarUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
+                val avatarPx = with(androidx.compose.ui.platform.LocalDensity.current) { 60.dp.roundToPx() }
+                AsyncImage(
+                    model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(avatarUrl).size(avatarPx).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                )
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -444,10 +450,16 @@ internal fun RoadReserveRows(
 internal fun UiScaleRow(auto: Boolean, onAutoChange: (Boolean) -> Unit, manualScale: Float, onManualChange: (Float) -> Unit) {
     val palette = HiFi.palette
     val resources = LocalResources.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val window = com.korenskoy.yandexmusic.utils.currentWindowSizePx()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val info = remember(resources, configuration, window) { DisplayScale.analyze(resources.displayMetrics, window.width, window.height) }
+    val info = remember(resources, configuration, window, context) {
+        val (screenW, screenH) = DisplayScale.realDisplaySizePx(context)
+        DisplayScale.analyze(resources.displayMetrics, screenW, screenH, window.width, window.height)
+    }
     val ceiling = DisplayScale.manualCeiling(info.windowWidthPx, info.windowHeightPx, info.reportedDpi)
+    // Kept above the header so the top-right percentage tracks live slider drags.
+    var value by remember(manualScale, ceiling) { mutableFloatStateOf(manualScale.coerceAtMost(ceiling)) }
     val windowMode = if (info.isSubWindow) {
         stringResource(R.string.settings_ui_scale_mode_window, info.windowWidthPx, info.windowHeightPx)
     } else {
@@ -458,7 +470,7 @@ internal fun UiScaleRow(auto: Boolean, onAutoChange: (Boolean) -> Unit, manualSc
             IconPlaque(Icons.Rounded.Fullscreen, size = 32.dp)
             Spacer(Modifier.width(12.dp))
             Text(stringResource(R.string.settings_ui_scale_title), color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            val percent = ((if (auto) info.autoScale else manualScale.coerceAtMost(ceiling)) * 100).roundToInt()
+            val percent = ((if (auto) info.autoScale else value) * 100).roundToInt()
             Text("$percent%", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(12.dp))
@@ -484,7 +496,6 @@ internal fun UiScaleRow(auto: Boolean, onAutoChange: (Boolean) -> Unit, manualSc
             }?.let { Text(it, color = palette.textTertiary, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp)) }
         } else {
             // No further than this screen holds every page (a short side of 290 dp at the least)
-            var value by remember(manualScale, ceiling) { mutableFloatStateOf(manualScale.coerceAtMost(ceiling)) }
             Text(
                 stringResource(R.string.settings_ui_scale_manual_value, (value * 100).roundToInt(), (info.reportedDpi * value).roundToInt(), windowMode),
                 color = palette.textTertiary,
@@ -516,8 +527,11 @@ internal fun ColumnScope.TastesPage(
     onSaved: () -> Unit
 ) {
     val palette = HiFi.palette
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!tastes.loaded && !tastes.loading) actions.onOpenTastes()
+    }
     when {
-        tastes.loading -> {
+        tastes.loading || (!tastes.loaded && !tastes.error) -> {
             Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                 HiFiActivityIndicator()
             }
@@ -668,11 +682,19 @@ internal fun ColumnScope.TastesPage(
         }
     }
 
+    if (tastes.error) {
+        Text(
+            text = stringResource(R.string.catalog_load_failed),
+            color = palette.danger,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 12.dp)
+        )
+    }
     Spacer(Modifier.height(18.dp))
     MetalPillButton(
         text = if (tastes.saving) "..." else stringResource(R.string.tastes_save_and_refresh),
         onClick = { actions.onSaveTastes(onSaved) },
-        enabled = !tastes.saving,
+        enabled = tastes.loaded && !tastes.saving,
         modifier = Modifier.fillMaxWidth(),
         height = 48.dp
     )

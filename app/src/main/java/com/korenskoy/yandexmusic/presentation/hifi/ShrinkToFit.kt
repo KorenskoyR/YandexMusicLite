@@ -15,14 +15,23 @@ import kotlin.math.roundToInt
 @Composable
 fun ShrinkToFit(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Layout(content, modifier) { measurables, constraints ->
-        val placeable = measurables.single().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height
-        val scale = shrinkFor(placeable.height, height)
-        layout(constraints.maxWidth, height) {
-            placeable.placeWithLayer(((constraints.maxWidth - placeable.width) / 2f).roundToInt(), 0) {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0.5f, 0f)
+        if (measurables.isEmpty()) {
+            return@Layout layout(constraints.minWidth, constraints.minHeight) {}
+        }
+        val childConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val contentWidth = placeables.maxOf { it.width }
+        val contentHeight = placeables.maxOf { it.height }
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else contentWidth.coerceAtLeast(constraints.minWidth)
+        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else contentHeight.coerceAtLeast(constraints.minHeight)
+        val scale = shrinkFor(contentHeight, height)
+        layout(width, height) {
+            placeables.forEach { placeable ->
+                placeable.placeWithLayer(((width - placeable.width) / 2f).roundToInt(), 0) {
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
             }
         }
     }

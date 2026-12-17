@@ -47,6 +47,7 @@ data class GenreItem(
 
 @Immutable
 data class TastesUiState(
+    val loaded: Boolean = false,
     val loading: Boolean = false,
     val saving: Boolean = false,
     val error: Boolean = false,

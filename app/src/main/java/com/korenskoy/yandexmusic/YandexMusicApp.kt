@@ -41,7 +41,7 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
     lateinit var deviceWake: com.korenskoy.yandexmusic.data.start.DeviceWake
 
     /**
-     * Covers: a quarter of the app's memory for decoded images and 300 MB on disk, so covers seen once come
+     * Covers: 12–16% of the app's memory for decoded images and 150 MB on disk, so covers seen once come
      * back without the network. The loader keeps its own HTTP client: the app's one adds the account token
      * to every request, and image hosts (radio logos come from third-party sites) must never get it.
      */
@@ -86,20 +86,33 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
         deviceWake.start()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::widgetUpdater.isInitialized) {
+            widgetUpdater.onConfigurationChanged(newConfig.uiMode)
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
-            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            clearTransientImageCaches()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
+        clearTransientImageCaches()
+    }
+
+    private fun clearTransientImageCaches() {
         runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        runCatching { com.korenskoy.yandexmusic.widget.WidgetArtCache.clear() }
+        runCatching { com.korenskoy.yandexmusic.widget.WidgetProgressStrips.clear() }
+        runCatching { com.korenskoy.yandexmusic.presentation.hifi.clearArtworkTintCache() }
     }
 }
 

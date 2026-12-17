@@ -235,6 +235,7 @@ fun HomeScreen(
             Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(topInsets)
+                .windowInsetsPadding(bottomInsets)
                 .padding(bottom = contentBottom)
         ) { constraints ->
             val width = constraints.maxWidth
@@ -494,7 +495,7 @@ private fun UpNextCard(track: TrackDetailsDto, size: Dp, onClick: () -> Unit) {
             .hifiPress(onClick)
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context).cover(track.coverUri, CoverSize.Medium).crossfade(true).size(320).build(),
+            model = ImageRequest.Builder(context).cover(track.coverUri, CoverSize.Medium).crossfade(true).build(),
             contentDescription = track.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier

@@ -126,8 +126,10 @@ class CarStripTest {
         // The whole unit and a 1024×600 lie
         assertTrue(com.korenskoy.yandexmusic.presentation.car.carLyingShape(true, 1280.dp, 720.dp))
         assertTrue(com.korenskoy.yandexmusic.presentation.car.carLyingShape(true, 1024.dp, 600.dp))
-        // A standing window never lies
-        assertFalse(com.korenskoy.yandexmusic.presentation.car.carLyingShape(false, 2000.dp, 720.dp))
+        // When usable area is clearly landscape (e.g. thick bottom climate bar on a square window), use lying layout;
+        // when usable size is empty/unknown, fall back to windowLying.
+        assertTrue(com.korenskoy.yandexmusic.presentation.car.carLyingShape(false, 2000.dp, 720.dp))
+        assertFalse(com.korenskoy.yandexmusic.presentation.car.carLyingShape(false, 0.dp, 0.dp))
     }
 
     @Test

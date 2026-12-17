@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -12,7 +13,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
+import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,25 +62,43 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import com.korenskoy.yandexmusic.MainActivity
 import com.korenskoy.yandexmusic.R
+import com.korenskoy.yandexmusic.data.crash.CrashLog
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.player.AppPresence
+import com.korenskoy.yandexmusic.data.player.MusicService
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.TrackReactions
+import com.korenskoy.yandexmusic.data.repository.LibraryRepository
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.utils.CoverSize
+import com.korenskoy.yandexmusic.utils.DisplayScale
+import com.korenskoy.yandexmusic.utils.browserUserAgent
 import com.korenskoy.yandexmusic.utils.toCoverUrl
+import coil3.size.Precision
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** What every widget shows: the track, its cover and a soft glow made of it, the state of play. */
 data class WidgetNow(
@@ -104,6 +127,8 @@ interface WidgetDependencies {
     fun playbackController(): PlaybackController
     fun reactions(): TrackReactions
     fun settingsRepository(): SettingsRepository
+    fun libraryRepository(): LibraryRepository
+    fun widgetUpdater(): NowPlayingWidgetUpdater
 }
 
 /** The widgets' clock: moved every half-minute while music plays (see [NowPlayingWidgetUpdater]), never faster. */
@@ -115,16 +140,107 @@ object WidgetClock {
     }
 }
 
-/** Keeps the latest decoded cover & glow in memory so new Glance sessions avoid flashing blank boxes. */
+/** Keeps the latest decoded cover & glow in memory, plus a short negative cache for failed cover loads. */
 internal object WidgetArtCache {
+    private const val MISS_TTL_MS = 5L * 60_000L
     @Volatile
     private var entry: Pair<String, Pair<Bitmap?, Bitmap?>>? = null
+    private val misses = ConcurrentHashMap<String, Long>()
+    private val inFlight = ConcurrentHashMap<String, Deferred<Pair<Bitmap?, Bitmap?>>>()
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            Log.w("WidgetArtCache", "Unhandled art preload error", t)
+        }
+    )
 
     fun get(trackId: String): Pair<Bitmap?, Bitmap?>? =
         entry?.takeIf { it.first == trackId }?.second
 
+    fun isRecentMiss(trackId: String, nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val failedAt = misses[trackId] ?: return false
+        if (nowMs - failedAt in 0L until MISS_TTL_MS) return true
+        misses.remove(trackId, failedAt)
+        return false
+    }
+
     fun put(trackId: String, art: Pair<Bitmap?, Bitmap?>) {
-        entry = trackId to art
+        if (art.first != null) {
+            misses.remove(trackId)
+            entry = trackId to art
+        } else {
+            misses[trackId] = SystemClock.elapsedRealtime()
+            if (misses.size > 32) misses.clear()
+        }
+    }
+
+    fun clear() {
+        entry = null
+        misses.clear()
+    }
+
+    suspend fun preload(context: Context, track: TrackDetailsDto): Pair<Bitmap?, Bitmap?> {
+        val trackId = track.idString
+        get(trackId)?.let { return it }
+        if (isRecentMiss(trackId)) return null to null
+        val appContext = context.applicationContext
+        val existing = inFlight[trackId]
+        val deferred = existing ?: run {
+            var self: Deferred<Pair<Bitmap?, Bitmap?>>? = null
+            val created = scope.async(start = CoroutineStart.LAZY) {
+                try {
+                    val loaded = loadArt(appContext, track)
+                    put(trackId, loaded)
+                    loaded
+                } finally {
+                    self?.let { inFlight.remove(trackId, it) }
+                }
+            }
+            self = created
+            val winner = inFlight.putIfAbsent(trackId, created)
+            if (winner != null) {
+                created.cancel()
+                winner
+            } else {
+                created.start()
+                created
+            }
+        }
+        return deferred.await()
+    }
+}
+
+/**
+ * Restores session + cached likes and preloads the active cover BEFORE Glance enters [provideContent],
+ * so SizeMode.Exact never decodes duplicate bitmaps or flashes an empty widget after process death.
+ */
+internal suspend fun prepareWidgetState(context: Context) {
+    val appContext = context.applicationContext
+    val deps = runCatching { EntryPointAccessors.fromApplication(appContext, WidgetDependencies::class.java) }.getOrNull() ?: return
+    withTimeoutOrNull(4_000L) {
+        runCatching { deps.playbackController().awaitRestoredSession() }
+        runCatching { deps.libraryRepository().loadCached() }
+    }
+    deps.playbackController().currentTrack.value?.let { track ->
+        withTimeoutOrNull(3_000L) { WidgetArtCache.preload(appContext, track) }
+    }
+}
+
+/** Lightweight bitmap-free fallback rendered if Glance fails to compose a widget tree (e.g. OEM memory limit). */
+internal fun handleWidgetCompositionError(context: Context, appWidgetId: Int, throwable: Throwable) {
+    Log.e("WidgetKit", "Glance composition error for widget $appWidgetId", throwable)
+    CrashLog.recordNonFatal("GlanceWidget", throwable)
+    runCatching {
+        val rv = RemoteViews(context.packageName, R.layout.widget_fallback)
+        val openIntent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pi = android.app.PendingIntent.getActivity(
+            context,
+            appWidgetId,
+            openIntent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        rv.setOnClickPendingIntent(R.id.widget_fallback_title, pi)
+        AppWidgetManager.getInstance(context).updateAppWidget(appWidgetId, rv)
     }
 }
 
@@ -141,7 +257,7 @@ internal fun rememberWidgetNow(context: Context): WidgetNow {
     val liked by reactions.likedTrackIds.collectAsState()
     val stations by reactions.favoriteStationIds.collectAsState()
     val themeMode by settings.themeMode.collectAsState(initial = AppThemeMode.DARK)
-    val scheduleType by settings.themeScheduleType.collectAsState(initial = ThemeScheduleType.SUNSET_TO_SUNRISE)
+    val scheduleType by settings.themeScheduleType.collectAsState(initial = ThemeScheduleType.CUSTOM)
     val lightMinutes by settings.themeLightMinutes.collectAsState(initial = ThemePolicy.DEFAULT_LIGHT_MINUTES)
     val darkMinutes by settings.themeDarkMinutes.collectAsState(initial = ThemePolicy.DEFAULT_DARK_MINUTES)
     val tick by WidgetClock.tick.collectAsState()
@@ -163,17 +279,10 @@ internal fun rememberWidgetNow(context: Context): WidgetNow {
     var art by remember(trackId) { mutableStateOf(cached) }
     LaunchedEffect(trackId) {
         val current = track
-        if (current == null || trackId == null) {
-            art = null to null
+        art = if (current == null || trackId == null) {
+            null to null
         } else {
-            val hit = WidgetArtCache.get(trackId)
-            if (hit != null && hit.first != null) {
-                art = hit
-            } else {
-                val loaded = loadArt(context, current)
-                if (loaded.first != null) WidgetArtCache.put(trackId, loaded)
-                art = loaded
-            }
+            WidgetArtCache.preload(context, current)
         }
     }
     val shown = track
@@ -203,22 +312,74 @@ internal fun rememberWidgetNow(context: Context): WidgetNow {
 }
 
 /**
+ * Computes the maximum safe cover bitmap side (px) under both Android's RemoteViews bitmap limit (1.5 * W * H * 4)
+ * and the 1 MB Binder IPC buffer, assuming RGB_565 (2 bytes/px) across [distinctImages] bitmaps in the RemoteViews.
+ */
+internal fun calculateWidgetBitmapMaxSidePx(
+    screenWidthPx: Int,
+    screenHeightPx: Int,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    distinctImages: Int = 2
+): Int {
+    val w = screenWidthPx.coerceAtLeast(320).toLong()
+    val h = screenHeightPx.coerceAtLeast(320).toLong()
+    val windowBudget = w * h * 6L
+    val binderCap = if (sdkInt < Build.VERSION_CODES.S) 260_000L else 400_000L
+    val perImage = minOf(windowBudget / distinctImages.coerceAtLeast(1), binderCap)
+    val side = sqrt(perImage / 2.0).toInt()
+    val ceiling = if (sdkInt < Build.VERSION_CODES.S) COVER_PX_LEGACY else COVER_PX
+    return side.coerceIn(96, ceiling)
+}
+
+internal fun fitWidgetBitmap(src: Bitmap, maxSidePx: Int, preferRgb565: Boolean): Bitmap {
+    val safeMax = maxSidePx.coerceAtLeast(16)
+    val longest = maxOf(src.width, src.height).coerceAtLeast(1)
+    val scaled = if (longest > safeMax) {
+        val scale = safeMax.toFloat() / longest
+        val nw = (src.width * scale).roundToInt().coerceAtLeast(1)
+        val nh = (src.height * scale).roundToInt().coerceAtLeast(1)
+        src.scale(nw, nh)
+    } else src
+    if (!preferRgb565 || scaled.config == Bitmap.Config.RGB_565) return scaled
+    val converted = runCatching {
+        val out = createBitmap(scaled.width, scaled.height, Bitmap.Config.RGB_565)
+        Canvas(out).drawBitmap(scaled, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+        out
+    }.getOrNull() ?: scaled
+    if (scaled !== src && converted !== scaled) scaled.recycle()
+    return converted
+}
+
+/**
  * The cover, and a glow made of it: the cover brought down to a few pixels and drawn large, which smooths it into
  * its own colours (a widget cannot blur).
  */
 private suspend fun loadArt(context: Context, track: TrackDetailsDto): Pair<Bitmap?, Bitmap?> {
     val uri = track.coverUri ?: return null to null
-    val data = if (uri.startsWith("android.resource") || uri.startsWith("http")) uri else uri.toCoverUrl(CoverSize.Small)
-    val request = ImageRequest.Builder(context).data(data).size(COVER_PX).allowHardware(false).build()
-    val cover = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap() ?: return null to null
+    val data = uri.toCoverUrl(CoverSize.Small) ?: return null to null
+    val (sw, sh) = DisplayScale.realDisplaySizePx(context)
+    val side = calculateWidgetBitmapMaxSidePx(sw, sh)
+    val request = ImageRequest.Builder(context)
+        .data(data)
+        .size(side)
+        .precision(Precision.EXACT)
+        .allowHardware(false)
+        .browserUserAgent()
+        .build()
+    val raw = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap() ?: return null to null
+    val targetSide = if (track.isRadio) minOf(side, 200) else side
+    val cover = fitWidgetBitmap(raw, targetSide, preferRgb565 = !track.isRadio && !raw.hasAlpha())
     val glow = runCatching {
         val tiny = cover.scale(GLOW_TINY, GLOW_TINY)
-        tiny.scale(GLOW_PX, GLOW_PX)
+        val blurred = tiny.scale(GLOW_PX, GLOW_PX)
+        if (tiny !== cover) tiny.recycle()
+        fitWidgetBitmap(blurred, GLOW_PX, preferRgb565 = true)
     }.getOrNull()
     return cover to glow
 }
 
-private const val COVER_PX = 360
+private const val COVER_PX = 300
+private const val COVER_PX_LEGACY = 240
 private const val GLOW_TINY = 6
 private const val GLOW_PX = 96
 
@@ -336,12 +497,16 @@ internal fun rememberWidgetBitmap(
     hDp: Float,
     radiusDp: Float,
     cropToAspect: Boolean,
-    maxSidePx: Int = 360
+    maxSidePx: Int = 300
 ): Bitmap? {
     if (src == null) return null
-    if (Build.VERSION.SDK_INT >= 31) return src
-    return remember(src, wDp.roundToInt(), hDp.roundToInt(), radiusDp.roundToInt(), cropToAspect, maxSidePx) {
-        roundedBitmap(src, wDp, hDp, radiusDp, cropToAspect, maxSidePx)
+    val safeMax = maxSidePx.coerceAtLeast(32)
+    if (Build.VERSION.SDK_INT >= 31) {
+        if (src.width <= safeMax && src.height <= safeMax) return src
+        return remember(src, safeMax) { fitWidgetBitmap(src, safeMax, preferRgb565 = !src.hasAlpha()) }
+    }
+    return remember(src, wDp.roundToInt(), hDp.roundToInt(), radiusDp.roundToInt(), cropToAspect, safeMax) {
+        roundedBitmap(src, wDp, hDp, radiusDp, cropToAspect, minOf(safeMax, COVER_PX_LEGACY))
     }
 }
 
@@ -376,6 +541,13 @@ internal object WidgetProgressStrips {
             }
             cache[pct] = bmp
             return bmp
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            cacheDark.fill(null)
+            cacheLight.fill(null)
         }
     }
 }
@@ -467,15 +639,50 @@ internal object WidgetActions {
     fun dislike(context: Context): Action = actionSendBroadcast(Intent(context, WidgetActionReceiver::class.java).setAction(WidgetActionReceiver.ACTION_DISLIKE))
 }
 
-/** Like and dislike from a widget: the same as anywhere in the app (see [TrackReactions]). */
+internal val widgetReceiverScope = CoroutineScope(
+    SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+        Log.w("WidgetReceiver", "Unhandled widget receiver error", t)
+    }
+)
+
+internal fun ensureMusicServiceForWidget(context: Context) {
+    if (AppPresence.playerServiceRunning) return
+    val intent = Intent(context, MusicService::class.java).putExtra(MusicService.EXTRA_STARTED_FOREGROUND, true)
+    runCatching {
+        if (AppPresence.isInForeground) context.startService(intent)
+        else ContextCompat.startForegroundService(context, intent)
+    }.onFailure {
+        Log.w("WidgetReceiver", "Could not start MusicService from widget", it)
+        CrashLog.recordNonFatal("WidgetReceiver", it)
+    }
+}
+
+/** Like and dislike from a widget: restores session/likes after process death via goAsync(). */
 class WidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val deps = EntryPointAccessors.fromApplication(context.applicationContext, WidgetDependencies::class.java)
-        if (deps.playbackController().isPlusBlocked()) return
-        val track = deps.playbackController().currentTrack.value ?: return
-        when (intent.action) {
-            ACTION_LIKE -> deps.reactions().toggleLike(track)
-            ACTION_DISLIKE -> deps.reactions().dislike(track)
+        val action = intent.action ?: return
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        widgetReceiverScope.launch {
+            try {
+                val deps = EntryPointAccessors.fromApplication(appContext, WidgetDependencies::class.java)
+                val controller = deps.playbackController()
+                withTimeoutOrNull(4_000L) {
+                    controller.awaitRestoredSession()
+                    deps.libraryRepository().loadCached()
+                }
+                if (controller.isPlusBlocked()) return@launch
+                val track = controller.currentTrack.value ?: return@launch
+                when (action) {
+                    ACTION_LIKE -> deps.reactions().toggleLike(track)
+                    ACTION_DISLIKE -> {
+                        if (controller.isPlaying.value) ensureMusicServiceForWidget(appContext)
+                        deps.reactions().dislike(track)
+                    }
+                }
+            } finally {
+                pending?.finish()
+            }
         }
     }
 

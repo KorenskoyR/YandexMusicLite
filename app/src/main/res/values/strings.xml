@@ -363,12 +363,6 @@
     <string name="player_unknown_artist">Неизвестный исполнитель</string>
     <string name="player_queue_title">Очередь</string>
     <string name="player_queue_loading">Загружаем ещё</string>
-    <plurals name="player_queue_tracks">
-        <item quantity="one">%1$d трек</item>
-        <item quantity="few">%1$d трека</item>
-        <item quantity="many">%1$d треков</item>
-        <item quantity="other">%1$d трека</item>
-    </plurals>
     <string name="state_error_title">Не удалось загрузить</string>
     <string name="state_error_message">Проверьте подключение. Как только сеть появится, приложение повторит само.</string>
     <string name="state_retry">Повторить</string>

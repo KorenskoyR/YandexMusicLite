@@ -301,7 +301,8 @@ internal fun ResultsList(
                 )
             }
         }
-        if (filter == SearchFilter.ALL) {
+        val hasBestCard = best != null || artists.isNotEmpty() || results.isNotEmpty()
+        if (filter == SearchFilter.ALL && hasBestCard) {
             item(key = "best_title") {
                 HiFiSectionHeader(stringResource(R.string.search_best_result), Modifier.padding(start = contentStart, end = 20.dp, top = 22.dp, bottom = 12.dp))
             }

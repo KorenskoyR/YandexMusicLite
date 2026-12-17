@@ -138,14 +138,16 @@ fun CatalogPageScreen(
     val offlineButton: @Composable () -> Unit = {
         if (isArtist && artist != null) {
             ArtistHeart(artistLiked) { actions.onToggleArtistLike(artist) }
-        } else if (album != null && tracks.isNotEmpty()) {
+        } else if (album != null) {
             AlbumHeart(albumLiked) { actions.onToggleAlbumLike(album) }
-            OfflineButton(
-                offline,
-                onDownload = { actions.onDownloadAlbum(album) },
-                onStop = { album.idString?.let(actions.onRemoveAlbum) },
-                onAskRemove = { askRemoveDownload = true }
-            )
+            if (tracks.isNotEmpty() || offline != OfflineState.None) {
+                OfflineButton(
+                    offline,
+                    onDownload = { actions.onDownloadAlbum(album) },
+                    onStop = { album.idString?.let(actions.onRemoveAlbum) },
+                    onAskRemove = { askRemoveDownload = true }
+                )
+            }
         }
     }
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
@@ -193,7 +195,7 @@ fun CatalogPageScreen(
                     },
                     trailing = {
                         val canOfflineArtist = isArtist && artist != null
-                        val canOfflineAlbum = album != null && tracks.isNotEmpty()
+                        val canOfflineAlbum = album != null
                         if (canOfflineArtist || canOfflineAlbum) {
                             Spacer(Modifier.width(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -282,7 +284,7 @@ fun CatalogPageScreen(
                 if (isArtist && tracks.isNotEmpty()) {
                     item(key = "popular_title") { SectionTitle(stringResource(R.string.catalog_popular_tracks)) }
                 }
-                itemsIndexed(tracks, key = { _, t -> "t" + t.idString }, contentType = { _, _ -> "track" }) { index, track ->
+                itemsIndexed(tracks, key = { idx, t -> "t_${idx}_${t.idString}" }, contentType = { _, _ -> "track" }) { index, track ->
                     Box(Modifier.padding(horizontal = 8.dp).appearOnce(appearance, track.idString, index)) {
                         TrackItem(
                             track = track,
@@ -378,7 +380,7 @@ private fun AlbumSubtitle(album: AlbumDto, actions: CatalogActions) {
 fun AlbumsRow(albums: List<AlbumDto>, onOpen: (AlbumDto) -> Unit, contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp)) {
     val palette = HiFi.palette
     LazyRow(contentPadding = contentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(albums, key = { it.idString ?: it.title.orEmpty() }) { album ->
+        itemsIndexed(albums, key = { idx, a -> "a_${idx}_${a.idString ?: a.title.orEmpty()}" }) { _, album ->
             Column(
                 modifier = Modifier
                     .width(120.dp)
@@ -416,8 +418,9 @@ internal fun Cover(uri: String?, placeholder: ImageVector, shape: Shape, size: D
         contentAlignment = Alignment.Center
     ) {
         Icon(placeholder, contentDescription = null, tint = palette.onMetal.copy(alpha = 0.45f), modifier = Modifier.size(size / 3))
+        val tier = with(androidx.compose.ui.platform.LocalDensity.current) { CoverSize.forPixels(size.roundToPx()) }
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current).cover(uri, CoverSize.Medium).build(),
+            model = ImageRequest.Builder(LocalContext.current).cover(uri, tier).build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

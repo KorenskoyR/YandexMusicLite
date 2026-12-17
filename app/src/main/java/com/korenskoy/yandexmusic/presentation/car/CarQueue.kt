@@ -301,7 +301,7 @@ internal fun NextRow(
     val limit = maxWidth
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val n = CAR_NEXT_COUNT
-        val card = ((androidx.compose.ui.unit.min(this.maxWidth, limit) - gap * (n - 1)) / n).coerceAtMost(maxCard)
+        val card = ((androidx.compose.ui.unit.min(this.maxWidth, limit) - gap * (n - 1)) / n).coerceIn(0.dp, maxCard)
         Column(Modifier.width(card * n + gap * (n - 1))) {
             Text(
                 caption.uppercase() + if (onCaptionClick != null) " ›" else "",

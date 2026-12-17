@@ -74,9 +74,6 @@ class CatalogViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             likedArtists.loadCached()
-            if (likedArtists.likedIds.value.isEmpty()) {
-                likedArtists.refresh()
-            }
         }
     }
 
@@ -121,6 +118,7 @@ class CatalogViewModel @Inject constructor(
 
     private val _stack = MutableStateFlow<List<CatalogPageState>>(emptyList())
     val stack: StateFlow<List<CatalogPageState>> = _stack.asStateFlow()
+    private val loadJobs = mutableMapOf<CatalogPage, kotlinx.coroutines.Job>()
 
     fun openArtist(id: String, name: String) = open(CatalogPage.Artist(id, name))
 
@@ -138,7 +136,11 @@ class CatalogViewModel @Inject constructor(
         load(top.page)
     }
 
-    fun back() = _stack.update { it.dropLast(1) }
+    fun back() {
+        val popped = _stack.value.lastOrNull()?.page
+        if (popped != null) loadJobs.remove(popped)?.cancel()
+        _stack.update { it.dropLast(1) }
+    }
 
     /** An album's download button. */
     fun offlineState(albumId: String): Flow<OfflineState> = offline.state(OfflineCollection.albumKey(albumId))
@@ -156,19 +158,26 @@ class CatalogViewModel @Inject constructor(
     }
 
     fun closeAll() {
+        loadJobs.values.forEach { it.cancel() }
+        loadJobs.clear()
         _stack.value = emptyList()
     }
 
     /** Plays [tracks] from [trackId] (or the first one, shuffled if asked). */
     fun play(tracks: List<TrackDetailsDto>, trackId: String? = null, shuffle: Boolean = false) {
-        val queue = if (shuffle) tracks.shuffled() else tracks
-        val start = trackId ?: queue.firstOrNull()?.idString ?: return
+        if (tracks.isEmpty()) return
         playRequests.userStarted()
-        playbackController.playTrack(start, queue, PlaylistSource.SEARCH)
+        if (shuffle && trackId == null) {
+            playbackController.playShuffled(tracks, PlaylistSource.SEARCH)
+            return
+        }
+        val start = trackId ?: tracks.first().idString
+        playbackController.playTrack(start, tracks, PlaylistSource.SEARCH)
     }
 
     private fun load(page: CatalogPage) {
-        viewModelScope.launch {
+        loadJobs.remove(page)?.cancel()
+        val job = viewModelScope.launch {
             try {
                 when (page) {
                     is CatalogPage.Artist -> {
@@ -188,6 +197,7 @@ class CatalogViewModel @Inject constructor(
                 replace(page) { it.copy(isLoading = false, failed = true) }
             }
         }
+        loadJobs[page] = job
     }
 
     private fun replace(page: CatalogPage, change: (CatalogPageState) -> CatalogPageState) =

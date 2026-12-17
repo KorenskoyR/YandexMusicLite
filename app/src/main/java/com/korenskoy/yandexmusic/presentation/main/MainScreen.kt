@@ -373,9 +373,9 @@ fun MainScreen(
         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
             val sharedScope = this
             Box(modifier = Modifier.fillMaxSize()) {
-                // One living background under every tab: it does not blink when tabs change
+                // One living background under every tab: stops rendering beneath CAR or expanded full player
                 AnimatedVisibility(
-                    visible = currentTab != MainTab.CAR,
+                    visible = currentTab != MainTab.CAR && !isPlayerExpanded,
                     enter = fadeIn(HiFiMotion.standard()),
                     exit = fadeOut(HiFiMotion.quick())
                 ) {
@@ -433,13 +433,14 @@ fun MainScreen(
                                 onOpenPlayer = if (currentTrack != null && !showMini) openPlayer else null,
                                 miniShown = showMini
                             )
-                            MainTab.SEARCH -> SearchTab(viewModel, searchVm, catalogVm, now)
+                            MainTab.SEARCH -> SearchTab(viewModel, searchVm, catalogVm, now, contentBottom = contentBottom)
                             MainTab.LIBRARY -> LibraryTab(
                                 viewModel, accountVm, playlistsVm, updateVm, crashVm, now,
                                 onOpenAccounts = openAccounts,
                                 onOpenCrashLog = { showCrashLog = true },
                                 onAddAccount = onNavigateToAuth,
-                                onOpenAlbum = { id, title -> catalogVm.openAlbum(id, title) }
+                                onOpenAlbum = { id, title -> catalogVm.openAlbum(id, title) },
+                                contentBottom = contentBottom
                             )
                             MainTab.RADIO -> RadioTab(viewModel, radioVm, now)
                             MainTab.CAR -> CarTab(
@@ -506,6 +507,7 @@ fun MainScreen(
                             Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
+                                    .windowInsetsPadding(sideInsets)
                                     .windowInsetsPadding(bottomBarInsets)
                                     .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
                                     .fillMaxWidth(),
@@ -556,7 +558,10 @@ fun MainScreen(
                             playlistsVm.messages,
                             catalogVm.messages.map { resources.getString(it) },
                             viewModel.trackMessages.map { it.text(resources) }
-                        ).collect { snackbar.showSnackbar(it) }
+                        ).collect {
+                            snackbar.currentSnackbarData?.dismiss()
+                            snackbar.showSnackbar(it)
+                        }
                     }
                 }
                 // A wave by a track has started: say so, and offer to undo it
@@ -590,7 +595,7 @@ fun MainScreen(
                 shareTrack?.let { target -> com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(target) { shareTrack = null } }
                 trackMenu?.let { request ->
                     TrackMenuHost(
-                        request, viewModel, playlistsVm, catalogVm, likedTrackIds, snackbar,
+                        request, viewModel, playlistsVm, catalogVm, likedTrackIds,
                         onDismiss = { trackMenu = null },
                         onLeavePlayer = { isPlayerExpanded = false },
                         onShare = { shareTrack = it }
@@ -640,6 +645,13 @@ private fun PlayerHost(
     coverModifier: Modifier
 ) {
     val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
+    val currentIndex by viewModel.currentTrackIndex.collectAsStateWithLifecycle()
+    val skipAi by viewModel.skipAi.collectAsStateWithLifecycle()
+    val skipExplicit by viewModel.skipExplicit.collectAsStateWithLifecycle()
+    val aiMarks by viewModel.aiMarks.collectAsStateWithLifecycle()
+    val passOver = remember(skipExplicit, skipAi, aiMarks) {
+        { item: TrackDetailsDto -> (skipExplicit && item.isExplicit) || (skipAi && item.idString in aiMarks) }
+    }
     val isFetchingMoreQueue by viewModel.isFetchingMoreQueue.collectAsStateWithLifecycle()
     val sleepTimer by viewModel.sleepTimer.collectAsStateWithLifecycle()
     val offline by viewModel.currentTrackOffline.collectAsStateWithLifecycle()
@@ -690,6 +702,9 @@ private fun PlayerHost(
         showRepeatAndShuffle = showRepeatAndShuffle,
         onShareClick = onShareClick,
         isOriginalVersion = isOriginalVersion,
+        currentIndex = currentIndex,
+        source = now.source,
+        passOver = passOver,
         coverModifier = coverModifier
     )
 }
@@ -751,6 +766,7 @@ private fun MainSnackbarHost(
             hostState = snackbar,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
                 .padding(bottom = snackBottom)
         ) { data ->

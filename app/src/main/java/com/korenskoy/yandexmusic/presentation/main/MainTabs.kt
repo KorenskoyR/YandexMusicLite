@@ -121,9 +121,11 @@ internal fun HomeTab(
     val wavePreview by viewModel.wavePreview.collectAsStateWithLifecycle()
     val isFetchingWave by viewModel.isFetchingMoreQueue.collectAsStateWithLifecycle()
     val skipAi by viewModel.skipAi.collectAsStateWithLifecycle()
+    val skipExplicit by viewModel.skipExplicit.collectAsStateWithLifecycle()
     val aiMarks by viewModel.aiMarks.collectAsStateWithLifecycle()
-    val upcoming = remember(queue, now.trackId, skipAi, aiMarks) { upcomingOf(queue, now.trackId, passOver = { skipAi && it.idString in aiMarks }) }
-    val preview = remember(wavePreview, skipAi, aiMarks) { if (skipAi) wavePreview.filterNot { it.idString in aiMarks } else wavePreview }
+    val shouldSkip = { item: com.korenskoy.yandexmusic.data.dto.TrackDetailsDto -> (skipExplicit && item.isExplicit) || (skipAi && item.idString in aiMarks) }
+    val upcoming = remember(queue, now.trackId, skipAi, skipExplicit, aiMarks) { upcomingOf(queue, now.trackId, passOver = shouldSkip) }
+    val preview = remember(wavePreview, skipAi, skipExplicit, aiMarks) { wavePreview.filterNot(shouldSkip) }
     val shelf = remember(now.waveActive, upcoming, preview) { waveShelfOf(now.waveActive, upcoming, preview) }
     val waveActive = now.waveActive
     val tuning by viewModel.waveTuning.collectAsStateWithLifecycle()
@@ -163,11 +165,13 @@ internal fun SearchTab(
     viewModel: MainViewModel,
     searchVm: SearchViewModel,
     catalogVm: CatalogViewModel,
-    now: NowPlaying
+    now: NowPlaying,
+    contentBottom: Dp? = null
 ) {
     val query by searchVm.query.collectAsStateWithLifecycle()
     val results by searchVm.results.collectAsStateWithLifecycle()
     val isSearching by searchVm.isSearching.collectAsStateWithLifecycle()
+    val searchError by searchVm.searchError.collectAsStateWithLifecycle()
     val found by searchVm.found.collectAsStateWithLifecycle()
     val suggestions by searchVm.suggestions.collectAsStateWithLifecycle()
     val correctedQuery by searchVm.correctedQuery.collectAsStateWithLifecycle()
@@ -180,7 +184,7 @@ internal fun SearchTab(
         onBeforeListen = viewModel::pauseForVoice,
         onAfterListen = { _, paused -> viewModel.resumeAfterVoice(paused) }
     ) { phrase ->
-        searchVm.onQueryChange(VoicePhrase.query(phrase))
+        searchVm.searchImmediate(VoicePhrase.query(phrase))
         searchVm.rememberQuery()
     }
     SearchScreen(
@@ -223,9 +227,12 @@ internal fun SearchTab(
         suggestions = suggestions,
         correctedQuery = correctedQuery,
         onSuggestionClick = { suggestion ->
-            searchVm.onQueryChange(suggestion)
+            searchVm.searchImmediate(suggestion)
             searchVm.rememberQuery()
-        }
+        },
+        bottomPaddingOverride = contentBottom,
+        searchError = searchError,
+        onRetry = searchVm::retry
     )
 }
 
@@ -241,6 +248,7 @@ internal fun LibraryTab(
     onOpenCrashLog: () -> Unit,
     onAddAccount: () -> Unit,
     onOpenAlbum: (id: String, title: String) -> Unit = { _, _ -> },
+    contentBottom: Dp? = null,
     settingsVm: SettingsViewModel = hiltViewModel()
 ) {
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
@@ -278,7 +286,7 @@ internal fun LibraryTab(
 
     // Changes made in the official app show up when the library opens
     LaunchedEffect(Unit) {
-        if (viewModel.tracks.value.isEmpty()) viewModel.loadLikedTracks() else viewModel.onLibraryShown()
+        viewModel.onLibraryShown()
     }
 
     val (settings, settingsActions) = settingsHost(viewModel, accountVm, updateVm, crashVm, onOpenAccounts, onOpenCrashLog, onAddAccount, settingsVm)
@@ -328,7 +336,8 @@ internal fun LibraryTab(
         albums = likedAlbums,
         onOpenAlbum = { album -> album.idString?.let { onOpenAlbum(it, album.title.orEmpty()) } },
         onSectionShown = { viewModel.onLibraryShown() },
-        localMusic = localMusic
+        localMusic = localMusic,
+        bottomPaddingOverride = contentBottom
     )
 }
 
@@ -509,7 +518,10 @@ internal fun CarTab(
                 now = now,
                 settings = settings,
                 settingsActions = settingsActions,
-                onClose = { showLibrary = false }
+                onClose = {
+                    playlistsVm.close()
+                    showLibrary = false
+                }
             )
         }
     }
@@ -585,6 +597,7 @@ private fun CarSearchOverlay(
     val query by searchVm.query.collectAsStateWithLifecycle()
     val results by searchVm.results.collectAsStateWithLifecycle()
     val isSearching by searchVm.isSearching.collectAsStateWithLifecycle()
+    val searchError by searchVm.searchError.collectAsStateWithLifecycle()
     val found by searchVm.found.collectAsStateWithLifecycle()
     val suggestions by searchVm.suggestions.collectAsStateWithLifecycle()
     val correctedQuery by searchVm.correctedQuery.collectAsStateWithLifecycle()
@@ -596,7 +609,7 @@ private fun CarSearchOverlay(
         onBeforeListen = viewModel::pauseForVoice,
         onAfterListen = { _, paused -> viewModel.resumeAfterVoice(paused) }
     ) { phrase ->
-        searchVm.onQueryChange(VoicePhrase.query(phrase))
+        searchVm.searchImmediate(VoicePhrase.query(phrase))
         searchVm.rememberQuery()
     }
     CarModalOverlay(onClose = onClose) {
@@ -646,9 +659,11 @@ private fun CarSearchOverlay(
             suggestions = suggestions,
             correctedQuery = correctedQuery,
             onSuggestionClick = { suggestion ->
-                searchVm.onQueryChange(suggestion)
+                searchVm.searchImmediate(suggestion)
                 searchVm.rememberQuery()
-            }
+            },
+            searchError = searchError,
+            onRetry = searchVm::retry
         )
     }
 }
@@ -703,7 +718,7 @@ private fun CarLibraryOverlay(
     }.collectAsStateWithLifecycle(OfflineState.None)
 
     LaunchedEffect(Unit) {
-        if (viewModel.tracks.value.isEmpty()) viewModel.loadLikedTracks() else viewModel.onLibraryShown()
+        viewModel.onLibraryShown()
     }
 
     CarModalOverlay(onClose = onClose) {

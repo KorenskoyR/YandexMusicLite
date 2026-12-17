@@ -117,7 +117,12 @@ fun MiniPlayer(
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
     val density = LocalDensity.current
-    LaunchedEffect(track.idString) { offsetX.snapTo(0f) }
+    val dismissing = androidx.compose.runtime.remember(track.idString) { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(track.idString) {
+        offsetX.snapTo(0f)
+        offsetY.snapTo(0f)
+        dismissing.value = false
+    }
     val open by androidx.compose.runtime.rememberUpdatedState(onClick)
     val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
     val swipeToDismissNow by androidx.compose.runtime.rememberUpdatedState(swipeToDismiss)
@@ -147,8 +152,8 @@ fun MiniPlayer(
             .clip(MiniShape)
             .background(palette.barFill)
             .border(1.dp, miniBorder, MiniShape)
-            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.cd_razvernut_pleer), onClick = onClick)
-            .pointerInput(Unit) {
+            .clickable(enabled = !dismissing.value, role = Role.Button, onClickLabel = stringResource(R.string.cd_razvernut_pleer), onClick = onClick)
+            .pointerInput(density) {
                 // The first clear movement decides: sideways dismisses, upwards opens the player
                 var axis = MiniGesture.Axis.NONE
                 val velocityTracker = VelocityTracker()
@@ -160,9 +165,13 @@ fun MiniPlayer(
                     onDragEnd = {
                         val vy = velocityTracker.calculateVelocity().y
                         when (MiniGesture.outcome(axis, offsetX.value, offsetY.value, density.density, vy)) {
-                            MiniGesture.Outcome.DISMISS -> scope.launch {
-                                offsetX.animateTo(if (offsetX.value > 0) 1000f else -1000f)
-                                dismiss()
+                            MiniGesture.Outcome.DISMISS -> {
+                                dismissing.value = true
+                                val target = size.width.toFloat().coerceAtLeast(360f * density.density) * 1.2f
+                                scope.launch {
+                                    offsetX.animateTo(if (offsetX.value > 0) target else -target)
+                                    dismiss()
+                                }
                             }
                             MiniGesture.Outcome.OPEN -> {
                                 open()

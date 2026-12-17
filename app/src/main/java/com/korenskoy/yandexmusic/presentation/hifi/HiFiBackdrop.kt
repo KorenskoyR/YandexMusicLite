@@ -96,6 +96,7 @@ fun HiFiBackdrop(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithCache {
+                    if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
                     val maxDim = max(size.width, size.height)
                     val center = Offset(size.width * glowCenter.x, size.height * glowCenter.y)
                     val glowAlpha = if (palette.isDark) {

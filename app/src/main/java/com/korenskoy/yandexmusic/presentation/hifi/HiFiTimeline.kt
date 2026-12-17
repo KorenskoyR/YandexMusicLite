@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -116,6 +118,7 @@ fun HiFiTimeline(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val lite = LocalHiFiLite.current
+    val latestProgress by rememberUpdatedState(progress)
     val duration by rememberUpdatedState(durationMs)
     val seek by rememberUpdatedState(onSeek)
     val scrub by rememberUpdatedState(onScrub)
@@ -123,15 +126,32 @@ fun HiFiTimeline(
 
     var touching by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    var pendingSeek by remember { mutableStateOf<Float?>(null) }
+    var pendingSeekUntilMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var glideJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    LaunchedEffect(durationMs) {
+        pendingSeek = null
+        pendingSeekUntilMs = 0L
+    }
     // A jump (new track, seek) glides: the offset from the old position springs back to 0
     val glide = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        var last = TimelineMath.fraction(progress(), duration)
-        snapshotFlow { TimelineMath.fraction(progress(), duration) }.collect { now ->
+        var last = TimelineMath.fraction(latestProgress(), duration)
+        snapshotFlow { TimelineMath.fraction(latestProgress(), duration) }.collect { now ->
+            val pending = pendingSeek
+            if (pending != null) {
+                val expired = android.os.SystemClock.elapsedRealtime() >= pendingSeekUntilMs
+                if (abs(now - pending) <= 0.02f || expired) {
+                    pendingSeek = null
+                    last = now
+                }
+                return@collect
+            }
             val jump = last - now
             last = now
             if (!touching && abs(jump) > TimelineMath.JUMP) {
-                launch {
+                glideJob?.cancel()
+                glideJob = launch {
                     glide.snapTo((glide.value + jump).coerceIn(-1f, 1f))
                     glide.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow))
                 }
@@ -152,7 +172,11 @@ fun HiFiTimeline(
     } else null
 
     val shown = {
-        if (touching) dragFraction else (TimelineMath.fraction(progress(), duration) + glide.value).coerceIn(0f, 1f)
+        when {
+            touching -> dragFraction
+            pendingSeek != null && android.os.SystemClock.elapsedRealtime() < pendingSeekUntilMs -> pendingSeek!!
+            else -> (TimelineMath.fraction(latestProgress(), duration) + glide.value).coerceIn(0f, 1f)
+        }
     }
     val percent by remember { derivedStateOf { (shown() * 100).toInt() } }
     val description = stringResource(R.string.car_timeline)
@@ -177,33 +201,47 @@ fun HiFiTimeline(
                     val down = awaitFirstDown()
                     down.consume()
                     if (duration <= 0L) return@awaitEachGesture
+                    glideJob?.cancel()
+                    scope.launch { glide.snapTo(0f) }
                     touching = true
                     dragFraction = TimelineMath.fractionAt(down.position.x, size.width.toFloat())
                     scrub(dragFraction)
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     var lastTick = (dragFraction * 20).toInt()
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        change.consume()
-                        if (!change.pressed) break
-                        dragFraction = TimelineMath.fractionAt(change.position.x, size.width.toFloat())
-                        scrub(dragFraction)
-                        val tick = (dragFraction * 20).toInt()
-                        if (tick != lastTick) {
-                            lastTick = tick
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    var completed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            change.consume()
+                            if (!change.pressed) {
+                                completed = true
+                                break
+                            }
+                            dragFraction = TimelineMath.fractionAt(change.position.x, size.width.toFloat())
+                            scrub(dragFraction)
+                            val tick = (dragFraction * 20).toInt()
+                            if (tick != lastTick) {
+                                lastTick = tick
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
                         }
+                        if (completed) {
+                            val target = dragFraction
+                            pendingSeek = target
+                            pendingSeekUntilMs = android.os.SystemClock.elapsedRealtime() + 800L
+                            seek(TimelineMath.seekPosition(target, duration))
+                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        }
+                    } finally {
+                        touching = false
+                        scrub(null)
                     }
-                    val target = dragFraction
-                    scope.launch { glide.snapTo(0f) }
-                    seek(TimelineMath.seekPosition(target, duration))
-                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    touching = false
-                    scrub(null)
                 }
             }
             .drawWithCache {
+                if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
                 val rest = if (isDark) {
                     Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.White.copy(alpha = 0.10f)))
                 } else {
@@ -216,38 +254,62 @@ fun HiFiTimeline(
                     Brush.horizontalGradient(listOf(Color(0xFF11131A).copy(alpha = 0.70f), Color(0xFF11131A)))
                 }
                 val beadCenterCol = if (isDark) listOf(Color(0xFF3A3F4B), palette.anodizedDark) else listOf(Color.White, Color(0xFFCBD2DF))
-                val sheenWidth = u(120f).toPx()
+                val sheenWidth = u(120f).toPx().coerceAtLeast(1f)
+                val sheenBrush = Brush.horizontalGradient(
+                    listOf(Color.White.copy(alpha = 0f), Color.White.copy(alpha = if (isDark) 0.85f else 0.50f), Color.White.copy(alpha = 0f)),
+                    startX = 0f,
+                    endX = sheenWidth
+                )
+                val baseBeadR = u(16f).toPx().coerceAtLeast(1f)
+                val beadSweep = Brush.sweepGradient(palette.metalSweep, center = Offset.Zero)
+                val beadCenter = Brush.radialGradient(
+                    beadCenterCol,
+                    center = Offset(0f, -baseBeadR * 0.4f),
+                    radius = (baseBeadR * 1.3f).coerceAtLeast(1f)
+                )
+                val rimPx = u(1.5f).toPx()
+                val shadowPadPx = u(3f).toPx()
+                val shadowCol = Color.Black.copy(alpha = if (isDark) 0.45f else 0.22f)
                 onDrawBehind {
-                    val h = u(groove).toPx()
+                    if (size.width <= 0f || size.height <= 0f) return@onDrawBehind
+                    val h = u(groove).toPx().coerceIn(0f, size.height)
                     val top = (size.height - h) / 2f
                     val r = CornerRadius(h / 2f)
-                    val f = shown()
-                    val playedW = (size.width * f).coerceAtLeast(h)
+                    val f = shown().coerceIn(0f, 1f)
+                    val playedW = (size.width * f).coerceIn(h.coerceAtMost(size.width), size.width)
                     // Groove
                     drawRoundRect(rest, Offset(0f, top), Size(size.width, h), r)
                     drawRoundRect(restStroke, Offset(0f, top), Size(size.width, h), r, style = Stroke(1f))
                     // Played part with the running highlight
-                    drawRoundRect(playedFill, Offset(0f, top), Size(playedW, h), r)
-                    sheen?.value?.let { p ->
-                        val x = -sheenWidth + p * (playedW + sheenWidth)
-                        clipRect(0f, top, playedW, top + h) {
-                            drawRect(
-                                Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0f), Color.White.copy(alpha = if (isDark) 0.85f else 0.50f), Color.White.copy(alpha = 0f)), startX = x, endX = x + sheenWidth),
-                                Offset(x, top),
-                                Size(sheenWidth, h)
-                            )
+                    if (playedW > 0f && h > 0f) {
+                        drawRoundRect(playedFill, Offset(0f, top), Size(playedW, h), r)
+                        sheen?.value?.let { p ->
+                            val x = -sheenWidth + p * (playedW + sheenWidth)
+                            clipRect(0f, top, playedW, top + h) {
+                                translate(left = x, top = top) {
+                                    drawRect(sheenBrush, Offset.Zero, Size(sheenWidth, h))
+                                }
+                            }
                         }
                     }
-                    // Metal bead
-                    val beadR = u(bead).toPx() / 2f
-                    val c = Offset((size.width * f).coerceIn(beadR, size.width - beadR), size.height / 2f)
-                    drawCircle(Color.Black.copy(alpha = if (isDark) 0.45f else 0.22f), beadR + u(3f).toPx(), c + Offset(0f, u(3f).toPx()))
-                    drawCircle(Brush.sweepGradient(palette.metalSweep, center = c), beadR, c)
-                    drawCircle(
-                        Brush.radialGradient(beadCenterCol, center = c + Offset(0f, -beadR * 0.4f), radius = beadR * 1.3f),
-                        beadR - u(1.5f).toPx(),
-                        c
-                    )
+                    // Metal bead (unit brushes cached above, scaled in draw phase without allocations)
+                    val rawBeadR = (u(bead).toPx() / 2f).coerceAtMost(size.width / 2f)
+                    if (rawBeadR >= 0.5f) {
+                        val minX = rawBeadR
+                        val maxX = (size.width - rawBeadR).coerceAtLeast(minX)
+                        val cx = (size.width * f).coerceIn(minX, maxX)
+                        val cy = size.height / 2f
+                        drawCircle(shadowCol, rawBeadR + shadowPadPx, Offset(cx, cy + shadowPadPx))
+                        val scaleFactor = rawBeadR / baseBeadR
+                        withTransform({
+                            translate(left = cx, top = cy)
+                            scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero)
+                        }) {
+                            drawCircle(beadSweep, baseBeadR, Offset.Zero)
+                            val innerBase = (baseBeadR - rimPx / scaleFactor).coerceAtLeast(0.5f)
+                            drawCircle(beadCenter, innerBase, Offset.Zero)
+                        }
+                    }
                 }
             }
     )
@@ -255,10 +317,10 @@ fun HiFiTimeline(
 
 /** A live stream has no timeline: a quiet line with the blinking on-air mark in the middle. */
 @Composable
-fun HiFiLiveLine(modifier: Modifier = Modifier, unit: Dp = 1.dp, height: Float = 48f) {
+fun HiFiLiveLine(modifier: Modifier = Modifier, unit: Dp = 1.dp, height: Float = 48f, isPlaying: Boolean = true) {
     val lite = LocalHiFiLite.current
     val palette = HiFi.palette
-    val blink: State<Float>? = if (!lite) {
+    val blink: State<Float>? = if (isPlaying && !lite) {
         rememberInfiniteTransition(label = "live").animateFloat(
             initialValue = 1f,
             targetValue = 0.35f,

@@ -63,7 +63,8 @@ class DisplayScaleTest {
 
     @Test
     fun phonesAreNotJudgedBySize() {
-        assertTrue(DisplayScale.plausible(reportedDpi = 420, diagonalIn = 3f))
+        assertFalse(DisplayScale.plausible(reportedDpi = 420, diagonalIn = 3f))
+        assertTrue(DisplayScale.plausible(reportedDpi = 420, diagonalIn = 4.5f))
         assertFalse(DisplayScale.plausible(reportedDpi = 160, diagonalIn = 5.9f))
         assertTrue(DisplayScale.plausible(reportedDpi = 160, diagonalIn = 10f))
     }

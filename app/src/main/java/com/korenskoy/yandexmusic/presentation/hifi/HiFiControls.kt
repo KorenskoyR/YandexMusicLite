@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.os.Build
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -125,23 +126,27 @@ fun Modifier.hifiSoftShadow(
     enabled: Boolean = true
 ): Modifier {
     if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return this
-    return this
-        .drawWithCache {
-            val outline = shape.createOutline(size, layoutDirection, this)
-            val body = Path().apply { addOutline(outline) }
-            val radius = elevation.toPx().coerceIn(1f, 24.dp.toPx())
-            val shadow = Path().apply { addPath(body, Offset(0f, radius / 3f)) }
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color.toArgb()
-                maskFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
-            }
-            onDrawBehind {
-                clipPath(body, ClipOp.Difference) {
-                    drawIntoCanvas { it.nativeCanvas.drawPath(shadow.asAndroidPath(), paint) }
+    return composed {
+        if (LocalHiFiLite.current) return@composed Modifier
+        Modifier
+            .drawWithCache {
+                if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val body = Path().apply { addOutline(outline) }
+                val radius = elevation.toPx().coerceIn(1f, 24.dp.toPx())
+                val shadow = Path().apply { addPath(body, Offset(0f, radius / 3f)) }
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color.toArgb()
+                    maskFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
+                }
+                onDrawBehind {
+                    clipPath(body, ClipOp.Difference) {
+                        drawIntoCanvas { it.nativeCanvas.drawPath(shadow.asAndroidPath(), paint) }
+                    }
                 }
             }
-        }
-        .graphicsLayer()
+            .graphicsLayer()
+    }
 }
 
 /** A "recessed" window: dark in night mode, softly inset in daylight mode. */
@@ -421,6 +426,7 @@ fun IconPlaque(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 34.d
 /** Segmented control: a recessed track with a metal piece sliding under the selected option. */
 @Composable
 fun HiFiSegmented(options: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, fontSize: TextUnit = 15.sp) {
+    if (options.isEmpty()) return
     val p = HiFi.palette
     BoxWithConstraints(
         modifier = modifier
@@ -429,7 +435,7 @@ fun HiFiSegmented(options: List<String>, selectedIndex: Int, onSelect: (Int) -> 
             .hifiRecessed(22.dp)
     ) {
         val inset = 3.dp
-        val segment = (maxWidth - inset * 2) / options.size
+        val segment = ((maxWidth - inset * 2) / options.size).coerceAtLeast(0.dp)
         if (selectedIndex in options.indices) {
             val offset by animateDpAsState(segment * selectedIndex, HiFiMotion.spring(), label = "segment")
             Box(
@@ -545,7 +551,10 @@ fun HiFiSlider(
             )
         },
         track = { state ->
-            val fraction = ((state.value - state.valueRange.start) / (state.valueRange.endInclusive - state.valueRange.start)).coerceIn(0f, 1f)
+            val span = state.valueRange.endInclusive - state.valueRange.start
+            val fraction = if (span > 0f && state.value.isFinite()) {
+                ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f)
+            } else 0f
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -132,10 +132,13 @@ class PlaylistsViewModel @Inject constructor(
     }
 
     fun play(shuffle: Boolean) {
-        val tracks = _opened.value?.tracks.orEmpty().let { if (shuffle) it.shuffled() else it }
-        tracks.firstOrNull()?.let {
-            playRequests.userStarted()
-            playbackController.playTrack(it.idString, tracks, PlaylistSource.LIBRARY)
+        val tracks = _opened.value?.tracks.orEmpty()
+        if (tracks.isEmpty()) return
+        playRequests.userStarted()
+        if (shuffle) {
+            playbackController.playShuffled(tracks, PlaylistSource.LIBRARY)
+        } else {
+            playbackController.playTrack(tracks.first().idString, tracks, PlaylistSource.LIBRARY)
         }
     }
 
@@ -229,19 +232,28 @@ class PlaylistsViewModel @Inject constructor(
     fun quickCreate(title: String, track: TrackDetailsDto) {
         val id = track.idString
         viewModelScope.launch {
+            var created: UserPlaylistDto? = null
             try {
-                val created = repository.create(title)
+                created = repository.create(title)
                 mark(id, created.kindString, QuickMark.ADDING)
                 repository.addTrack(created, track)
                 mark(id, created.kindString, QuickMark.ADDED)
                 note(R.string.playlist_msg_added, created.title ?: title.trim())
             } catch (e: CancellationException) {
+                created?.let { mark(id, it.kindString, null) }
                 throw e
             } catch (e: IOException) {
                 Log.w(TAG, "No connection for a new playlist", e)
-                note(R.string.car_playlist_note_create_offline, title.trim())
+                if (created != null) {
+                    repository.queueAdd(created, track)
+                    mark(id, created.kindString, QuickMark.WAITING)
+                    note(R.string.car_playlist_note_waiting, created.title ?: title.trim())
+                } else {
+                    note(R.string.car_playlist_note_create_offline, title.trim())
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Quick create failed", e)
+                created?.let { mark(id, it.kindString, null) }
                 note(R.string.car_playlist_note_failed, title.trim())
             }
         }

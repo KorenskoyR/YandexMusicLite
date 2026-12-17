@@ -76,6 +76,7 @@ fun RadioCoverCard(
         SubcomposeAsyncImage(
             model = ImageRequest.Builder(context)
                 .data(coverUrl)
+                .size(com.korenskoy.yandexmusic.utils.CoverSize.Medium.px)
                 .crossfade(true)
                 .browserUserAgent()
                 .build(),

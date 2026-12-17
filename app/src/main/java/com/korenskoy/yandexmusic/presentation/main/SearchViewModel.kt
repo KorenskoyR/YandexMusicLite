@@ -49,6 +49,9 @@ class SearchViewModel @Inject constructor(
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
+    private val _searchError = MutableStateFlow(false)
+    val searchError: StateFlow<Boolean> = _searchError.asStateFlow()
+
     val history: StateFlow<List<String>> = historyRepository.history
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -69,6 +72,7 @@ class SearchViewModel @Inject constructor(
         suggestJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.length >= 2) {
+            _searchError.value = false
             suggestJob = viewModelScope.launch {
                 try {
                     delay(150L)
@@ -78,23 +82,7 @@ class SearchViewModel @Inject constructor(
                 } catch (_: Exception) {
                 }
             }
-            searchJob = viewModelScope.launch {
-                try {
-                    delay(300L) // typing pause
-                    _isSearching.value = true
-                    val found = searchRepository.search(trimmed)
-                    _found.value = found
-                    _results.value = found.tracks
-                    _correctedQuery.value = found.correctedQuery
-                    _originalQuery.value = found.originalQuery
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e("SearchViewModel", "Search error", e)
-                } finally {
-                    _isSearching.value = false
-                }
-            }
+            launchSearch(trimmed, debounceMs = 300L)
         } else {
             _found.value = SearchRepository.SearchResults()
             _results.value = emptyList()
@@ -102,6 +90,55 @@ class SearchViewModel @Inject constructor(
             _correctedQuery.value = null
             _originalQuery.value = null
             _isSearching.value = false
+            _searchError.value = false
+        }
+    }
+
+    /** Executes search immediately (used when picking a suggestion, history item, or retrying after an error). */
+    fun searchImmediate(query: String) {
+        _query.value = query
+        searchJob?.cancel()
+        suggestJob?.cancel()
+        _suggestions.value = emptyList()
+        val trimmed = query.trim()
+        if (trimmed.length >= 2) {
+            _searchError.value = false
+            launchSearch(trimmed, debounceMs = 0L)
+        } else {
+            onQueryChange(query)
+        }
+    }
+
+    fun retry() {
+        val trimmed = _query.value.trim()
+        if (trimmed.length < 2) return
+        searchJob?.cancel()
+        _searchError.value = false
+        launchSearch(trimmed, debounceMs = 0L)
+    }
+
+    private fun launchSearch(trimmed: String, debounceMs: Long) {
+        searchJob = viewModelScope.launch {
+            try {
+                if (debounceMs > 0L) delay(debounceMs)
+                _isSearching.value = true
+                _searchError.value = false
+                val found = searchRepository.search(trimmed)
+                _found.value = found
+                _results.value = found.tracks
+                _correctedQuery.value = found.correctedQuery
+                _originalQuery.value = found.originalQuery
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("SearchViewModel", "Search error", e)
+                _found.value = SearchRepository.SearchResults()
+                _results.value = emptyList()
+                _correctedQuery.value = null
+                _searchError.value = true
+            } finally {
+                _isSearching.value = false
+            }
         }
     }
 

@@ -40,14 +40,11 @@ internal fun TrackMenuHost(
     playlistsVm: PlaylistsViewModel,
     catalogVm: CatalogViewModel,
     likedTrackIds: Set<String>,
-    snackbar: SnackbarHostState,
     onDismiss: () -> Unit,
     onLeavePlayer: () -> Unit,
     onShare: ((TrackDetailsDto) -> Unit)? = null
 ) {
     val playlists by playlistsVm.playlists.collectAsStateWithLifecycle()
-    val playNextDone = stringResource(R.string.track_menu_play_next_done)
-    val scope = rememberCoroutineScope()
     val track = request.track
     val offline by remember(track.idString) { viewModel.trackOffline(track.idString) }.collectAsStateWithLifecycle(TrackOfflineState.NONE)
     TrackContextMenu(
@@ -57,10 +54,7 @@ internal fun TrackMenuHost(
         isLiked = track.idString in likedTrackIds,
         startWithPlaylists = request.pickPlaylist,
         onDismiss = onDismiss,
-        onPlayNext = {
-            viewModel.enqueueNext(track)
-            scope.launch { snackbar.showSnackbar(playNextDone) }
-        },
+        onPlayNext = { viewModel.enqueueNext(track) },
         onToggleLike = { viewModel.toggleLike(track) },
         onAddTo = { playlistsVm.addTrack(it, track) },
         onCreatePlaylist = { playlistsVm.create(it, thenAdd = track) },

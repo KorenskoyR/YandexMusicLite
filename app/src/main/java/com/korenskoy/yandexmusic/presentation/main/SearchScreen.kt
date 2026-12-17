@@ -138,15 +138,18 @@ fun SearchScreen(
     best: SearchRepository.Best? = null,
     suggestions: List<String> = emptyList(),
     correctedQuery: String? = null,
-    onSuggestionClick: (String) -> Unit = onQueryChange
+    onSuggestionClick: (String) -> Unit = onQueryChange,
+    searchError: Boolean = false,
+    onRetry: () -> Unit = {}
 ) {
     val palette = HiFi.palette
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
+    val singleRowDock = isLandscape && com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp >= 580
     val statusBar = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
     val density = LocalDensity.current
     val contentStart = 20.dp
     val bottomSafe = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
-    val contentBottom = (bottomPaddingOverride ?: if (isLandscape) DockClearance else if (hasActiveTrack) 168.dp else 100.dp) + bottomSafe
+    val contentBottom = (bottomPaddingOverride ?: if (singleRowDock) DockClearance else if (hasActiveTrack) 168.dp else 100.dp) + bottomSafe
     val focusManager = LocalFocusManager.current
     val historyPanel = remember { MutableTransitionState(initiallyShowHistory) }
     val historyOpen = historyPanel.targetState
@@ -159,7 +162,9 @@ fun SearchScreen(
 
     var focused by remember { mutableStateOf(false) }
     var filterName by rememberSaveable { mutableStateOf(SearchFilter.ALL.name) }
-    val filters = if (query.isEmpty() || isSearching) emptyList() else availableFilters(results, artists, albums)
+    LaunchedEffect(query) { filterName = SearchFilter.ALL.name }
+    val filters = if (query.isEmpty() || isSearching || searchError) emptyList() else availableFilters(results, artists, albums)
+    val selectedFilter = SearchFilter.entries.firstOrNull { it.name == filterName }?.takeIf { it in filters } ?: SearchFilter.ALL
     val shownSuggestions = if (query.trim().length >= 2) {
         suggestions.filterNot { it.equals(query.trim(), ignoreCase = true) }.take(6)
     } else {
@@ -200,9 +205,14 @@ fun SearchScreen(
                     onLoadMoreTrends = onLoadMoreTrends
                 )
                 isSearching -> HiFiSkeletonRows(Modifier.padding(top = listTop), count = 6)
+                searchError -> com.korenskoy.yandexmusic.presentation.hifi.HiFiErrorState(
+                    onRetry = onRetry,
+                    message = stringResource(R.string.catalog_load_failed),
+                    modifier = Modifier.padding(top = listTop)
+                )
                 else -> ResultsList(
                     top = listTop,
-                    filter = SearchFilter.valueOf(filterName),
+                    filter = selectedFilter,
                     results = results,
                     artists = artists,
                     albums = albums,
@@ -317,7 +327,7 @@ fun SearchScreen(
         if (filters.isNotEmpty()) {
             SearchFilterRow(
                 filters = filters,
-                selected = SearchFilter.valueOf(filterName),
+                selected = selectedFilter,
                 onSelect = { filterName = it.name },
                 contentStart = contentStart,
                 modifier = Modifier
@@ -354,7 +364,7 @@ fun SearchScreen(
                 history = history,
                 onPick = {
                     historyPanel.targetState = false
-                    onQueryChange(it)
+                    onSuggestionClick(it)
                     onSubmit()
                 },
                 onRemove = onRemoveFromHistory,

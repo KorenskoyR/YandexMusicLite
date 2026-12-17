@@ -42,6 +42,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaButtonReceiver
 import com.korenskoy.yandexmusic.R
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
@@ -52,7 +54,12 @@ class NowPlayingWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        prepareWidgetState(context)
         provideContent { LineWidget(rememberWidgetNow(context)) }
+    }
+
+    override fun onCompositionError(context: Context, glanceId: GlanceId, appWidgetId: Int, throwable: Throwable) {
+        handleWidgetCompositionError(context, appWidgetId, throwable)
     }
 }
 
@@ -74,7 +81,7 @@ fun LineWidget(now: WidgetNow) {
                 .padding(horizontal = spec.padH.dp, vertical = spec.padV.dp)
                 .clickable(clickAction),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalAlignment = if (!now.hasTrack && !spec.showText) Alignment.CenterHorizontally else Alignment.Start
+            horizontalAlignment = if (!spec.showText && (!now.hasTrack || !spec.showCover)) Alignment.CenterHorizontally else Alignment.Start
         ) {
             if (!now.hasTrack) {
                 LineEmptyContent(context, spec, theme)
@@ -84,17 +91,19 @@ fun LineWidget(now: WidgetNow) {
                 LineCover(now, spec.cover, theme)
                 Spacer(GlanceModifier.width(spec.coverGap.dp))
             }
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                WidgetText(now.title.orEmpty(), 15.sp, theme.text, bold = true)
-                if (spec.showArtist) {
-                    WidgetText(now.artist.orEmpty(), 12.sp, theme.textSoft)
+            if (spec.showText) {
+                Column(modifier = GlanceModifier.defaultWeight()) {
+                    WidgetText(now.title.orEmpty(), 15.sp, theme.text, bold = true)
+                    if (spec.showArtist) {
+                        WidgetText(now.artist.orEmpty(), 12.sp, theme.textSoft)
+                    }
+                    if (spec.showProgress && now.progress != null) {
+                        Spacer(GlanceModifier.height(6.dp))
+                        WidgetProgressBar(now.progress, 3.dp, isLight = theme.isLight)
+                    }
                 }
-                if (spec.showProgress && now.progress != null) {
-                    Spacer(GlanceModifier.height(6.dp))
-                    WidgetProgressBar(now.progress, 3.dp, isLight = theme.isLight)
-                }
+                Spacer(GlanceModifier.width(6.dp))
             }
-            Spacer(GlanceModifier.width(6.dp))
             LineButtons(context, now, spec, theme)
         }
     }
@@ -214,15 +223,26 @@ internal fun skipIntent(context: Context, next: Boolean): Intent =
     Intent(context, WidgetSkipReceiver::class.java)
         .setAction(if (next) WidgetSkipReceiver.ACTION_NEXT else WidgetSkipReceiver.ACTION_PREVIOUS)
 
-/** "Next" / "previous" from the widget: skips within the current session (nothing to skip without one). */
+/** "Next" / "previous" from the widget: restores session via goAsync() and wakes MusicService when needed. */
 class WidgetSkipReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val controller = EntryPointAccessors.fromApplication(context.applicationContext, WidgetDependencies::class.java)
-            .playbackController()
-        if (controller.currentTrack.value == null) return
-        when (intent.action) {
-            ACTION_NEXT -> controller.playNext()
-            ACTION_PREVIOUS -> controller.playPrev()
+        val action = intent.action ?: return
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        widgetReceiverScope.launch {
+            try {
+                val controller = EntryPointAccessors.fromApplication(appContext, WidgetDependencies::class.java)
+                    .playbackController()
+                withTimeoutOrNull(4_000L) { controller.awaitRestoredSession() }
+                if (controller.isPlusBlocked() || controller.currentTrack.value == null) return@launch
+                ensureMusicServiceForWidget(appContext)
+                when (action) {
+                    ACTION_NEXT -> controller.playNext()
+                    ACTION_PREVIOUS -> controller.playPrev()
+                }
+            } finally {
+                pending?.finish()
+            }
         }
     }
 
@@ -234,4 +254,12 @@ class WidgetSkipReceiver : BroadcastReceiver() {
 
 class NowPlayingWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NowPlayingWidget()
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        notifyWidgetPresenceChanged(context)
+    }
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        notifyWidgetPresenceChanged(context)
+    }
 }

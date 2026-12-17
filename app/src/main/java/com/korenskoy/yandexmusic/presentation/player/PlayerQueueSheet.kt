@@ -82,7 +82,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -117,11 +116,12 @@ internal fun QueueSheet(
 ) {
     // Back closes the sheet first; the predictive gesture lowers it under the finger
     val back = rememberPredictiveBack(enabled = visible, onBack = onDismiss)
+    val scrimColor = HiFi.palette.scrim
     AnimatedVisibility(visible = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(scrimColor)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
         )
     }
@@ -182,7 +182,12 @@ private fun QueueSheetContent(
 ) {
     val listState = rememberLazyListState()
     val reorder = rememberReorderState(listState)
-    val nextIds = remember(split.next) { split.next.map { it.idString }.toHashSet() }
+    val keyToId = remember(split.next) {
+        buildMap(split.next.size) {
+            split.next.forEachIndexed { idx, t -> put("q_${idx}_${t.idString}", t.idString) }
+        }
+    }
+    val nextKeys = keyToId.keys
     val fetching by rememberUpdatedState(isFetchingMore)
     val loadMore by rememberUpdatedState(onLoadMore)
     // Prefetch as soon as the list is within 12 rows of its end
@@ -198,7 +203,7 @@ private fun QueueSheetContent(
     val total = split.next.size + if (split.current != null) 1 else 0
     val subtitle = listOfNotNull(
         sourceLabel.takeIf { it.isNotEmpty() },
-        pluralStringResource(R.plurals.player_queue_tracks, total, total)
+        com.korenskoy.yandexmusic.utils.russianQuantityString(total, R.string.tracks_count_one, R.string.tracks_count_few, R.string.tracks_count_many)
     ).joinToString(" · ")
 
     val palette = HiFi.palette
@@ -241,17 +246,20 @@ private fun QueueSheetContent(
             if (split.next.isNotEmpty()) {
                 item(key = "next_caption") { QueueCaption(stringResource(R.string.full_player_dalee), top = 18.dp) }
             }
-            itemsIndexed(split.next, key = { _, t -> t.idString }) { index, item ->
+            itemsIndexed(split.next, key = { index, t -> "q_${index}_${t.idString}" }) { index, item ->
                 val id = item.idString
-                val dragged = reorder.draggedKey == id
+                val rowKey = "q_${index}_$id"
+                val dragged = reorder.draggedKey == rowKey
                 QueueRow(
                     item = item,
                     modifier = Modifier
                         // Neighbours glide into their new places; the dragged row follows the finger instead
                         .animateItem(placementSpec = if (dragged) null else HiFiMotion.spring())
-                        .reorderItem(reorder, id)
-                        .reorderHandle(reorder, id, canMoveTo = { it in nextIds }, afterLongPress = true) { from, to ->
-                            onMove(from as String, to as String)
+                        .reorderItem(reorder, rowKey)
+                        .reorderHandle(reorder, rowKey, canMoveTo = { it in nextKeys }, afterLongPress = true) { from, to ->
+                            val fromId = keyToId[from as? String] ?: return@reorderHandle
+                            val toId = keyToId[to as? String] ?: return@reorderHandle
+                            if (fromId != toId) onMove(fromId, toId)
                         },
                     moveUp = split.next.getOrNull(index - 1)?.let { prev -> { onMove(id, prev.idString) } },
                     moveDown = split.next.getOrNull(index + 1)?.let { nxt -> { onMove(id, nxt.idString) } },
@@ -349,8 +357,14 @@ private fun QueueRow(
     // Swipe left to remove: a red "Убрать" plate shows under the row
     val swipe = rememberSwipeToDismissBoxState()
     val remove by rememberUpdatedState(onRemove)
-    LaunchedEffect(swipe.currentValue) {
-        if (swipe.currentValue == SwipeToDismissBoxValue.EndToStart) remove()
+    LaunchedEffect(swipe.currentValue, item.idString) {
+        if (swipe.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            remove()
+            kotlinx.coroutines.delay(250L)
+            if (swipe.currentValue != SwipeToDismissBoxValue.Settled) {
+                swipe.snapTo(SwipeToDismissBoxValue.Settled)
+            }
+        }
     }
     val upLabel = stringResource(R.string.action_move_up)
     val downLabel = stringResource(R.string.action_move_down)

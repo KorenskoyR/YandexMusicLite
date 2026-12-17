@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import com.korenskoy.yandexmusic.utils.cover
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -198,7 +199,9 @@ fun ShareTrackDialog(
                     ) {
                         if (coverUrl != null) {
                             AsyncImage(
-                                model = coverUrl,
+                                model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                                    .cover(track.coverUri, CoverSize.Small)
+                                    .build(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
