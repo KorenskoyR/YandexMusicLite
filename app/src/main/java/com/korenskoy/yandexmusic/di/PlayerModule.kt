@@ -244,7 +244,7 @@ object PlayerModule {
         playerA.addAnalyticsListener(analyticsListenerFor { playerA })
         playerB.addAnalyticsListener(analyticsListenerFor { playerB })
         return PlayerRepositoryImpl(
-            playerA, playerB, downloadManager, preloadManager, wakeLockHelper, journal,
+            playerA, playerB, preloadManager, wakeLockHelper, journal,
             readArtwork = { uri ->
                 context.contentResolver.openInputStream(uri.toUri())?.use { input ->
                     val maxBytes = 256 * 1024

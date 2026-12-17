@@ -16,6 +16,19 @@
         <exclude domain="sharedpref" path="local_music.xml" />
         <exclude domain="file" path="local_folder_tags.json" />
         <exclude domain="file" path="playback_state.json" />
+        <exclude domain="file" path="crashes/" />
+        <exclude domain="file" path="playback_journal.txt" />
+        <exclude domain="file" path="original_tracks_index.json" />
+        <exclude domain="file" path="ai_marks.json" />
+        <exclude domain="file" path="auto_download_baseline.txt" />
+        <exclude domain="database" path="music_cache.db" />
+        <exclude domain="database" path="music_cache.db-wal" />
+        <exclude domain="database" path="music_cache.db-shm" />
+        <exclude domain="sharedpref" path="app_update_cache.xml" />
+        <exclude domain="sharedpref" path="update_check.xml" />
+        <exclude domain="sharedpref" path="update_install.xml" />
+        <exclude domain="sharedpref" path="crash_log.xml" />
+        <exclude domain="sharedpref" path="original_tracks_cache.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="auth_secure.xml" />
@@ -28,5 +41,19 @@
         <!-- Added folders: their access stays with this device -->
         <exclude domain="sharedpref" path="local_music.xml" />
         <exclude domain="file" path="local_folder_tags.json" />
+        <exclude domain="file" path="playback_state.json" />
+        <exclude domain="file" path="crashes/" />
+        <exclude domain="file" path="playback_journal.txt" />
+        <exclude domain="file" path="original_tracks_index.json" />
+        <exclude domain="file" path="ai_marks.json" />
+        <exclude domain="file" path="auto_download_baseline.txt" />
+        <exclude domain="database" path="music_cache.db" />
+        <exclude domain="database" path="music_cache.db-wal" />
+        <exclude domain="database" path="music_cache.db-shm" />
+        <exclude domain="sharedpref" path="app_update_cache.xml" />
+        <exclude domain="sharedpref" path="update_check.xml" />
+        <exclude domain="sharedpref" path="update_install.xml" />
+        <exclude domain="sharedpref" path="crash_log.xml" />
+        <exclude domain="sharedpref" path="original_tracks_cache.xml" />
     </device-transfer>
 </data-extraction-rules>

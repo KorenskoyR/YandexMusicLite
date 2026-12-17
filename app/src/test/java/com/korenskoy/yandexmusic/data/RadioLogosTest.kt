@@ -20,13 +20,36 @@ class RadioLogosTest {
             .findAll(repository)
             .associate { it.groupValues[1] to it.groupValues[2] }
 
+    private fun logoFile(icon: String): File =
+        listOf("webp", "png").map { File(drawables, "$icon.$it") }.firstOrNull { it.exists() }
+            ?: File(drawables, "$icon.png")
+
+    private fun webpHasAlpha(bytes: ByteArray): Boolean {
+        if (bytes.size < 25) return true
+        val riff = String(bytes, 0, 4, Charsets.US_ASCII)
+        val webp = String(bytes, 8, 4, Charsets.US_ASCII)
+        val chunk = String(bytes, 12, 4, Charsets.US_ASCII)
+        if (riff != "RIFF" || webp != "WEBP") return true
+        return when (chunk) {
+            "VP8 " -> false
+            "VP8X" -> (bytes[20].toInt() and 0x10) != 0
+            "VP8L" -> (bytes[24].toInt() and 0x10) != 0
+            else -> true
+        }
+    }
+
     @Test
     fun everyStationHasABundledLogoFile() {
         val stations = Regex("""RadioStation\("([^"]+)"""").findAll(repository).map { it.groupValues[1] }.toList()
         val icons = stationIcons()
         assertEquals("every station must reference a logo", stations.toSet(), icons.keys)
         for ((station, icon) in icons) {
-            assertTrue("$station: missing $icon.png", File(drawables, "$icon.png").exists())
+            val file = logoFile(icon)
+            assertTrue("$station: missing $icon.webp or $icon.png", file.exists())
+            assertTrue(
+                "$station: duplicate $icon.png and $icon.webp",
+                !(File(drawables, "$icon.png").exists() && File(drawables, "$icon.webp").exists())
+            )
         }
     }
 
@@ -37,7 +60,12 @@ class RadioLogosTest {
     @Test
     fun everyLogoIsAnOpaqueTile() {
         for ((station, icon) in stationIcons()) {
-            val image = javax.imageio.ImageIO.read(File(drawables, "$icon.png"))
+            val file = logoFile(icon)
+            if (file.extension.equals("webp", ignoreCase = true)) {
+                assertTrue("$station: WebP logo must be opaque (no alpha channel)", !webpHasAlpha(file.readBytes()))
+                continue
+            }
+            val image = javax.imageio.ImageIO.read(file)
             if (!image.colorModel.hasAlpha()) continue
             val transparent = (0 until image.width step 4).sumOf { x ->
                 (0 until image.height step 4).count { y -> (image.getRGB(x, y) ushr 24) < 250 }
@@ -50,7 +78,7 @@ class RadioLogosTest {
     fun noTwoStationsShareTheSameLogoImage() {
         val md5 = MessageDigest.getInstance("MD5")
         val byHash = stationIcons().entries.groupBy { (_, icon) ->
-            md5.digest(File(drawables, "$icon.png").readBytes()).joinToString("") { "%02x".format(it) }
+            md5.digest(logoFile(icon).readBytes()).joinToString("") { "%02x".format(it) }
         }
         val shared = byHash.values.filter { it.size > 1 }.map { group -> group.map { it.key } }
         assertTrue("stations sharing one logo image: $shared", shared.isEmpty())

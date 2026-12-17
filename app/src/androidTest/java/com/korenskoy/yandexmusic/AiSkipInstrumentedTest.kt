@@ -18,6 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -115,13 +116,13 @@ class AiSkipInstrumentedTest {
 
     @After
     fun tearDown() {
-        instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+        if (::vm.isInitialized) instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
         runBlocking {
-            settings.setSkipAi(false)
-            reserve.clear()
+            if (::settings.isInitialized) settings.setSkipAi(false)
+            if (::reserve.isInitialized) reserve.clear()
         }
-        forget(a, b, c)
-        scenario.close()
+        if (::marks.isInitialized) forget(a, b, c)
+        if (::scenario.isInitialized) scenario.close()
     }
 
     private fun skipAi(on: Boolean) {
@@ -182,6 +183,8 @@ class AiSkipInstrumentedTest {
 
     @Test
     fun theRealServerMarksARealAiTrackAndNotALiveOne() {
+        val runLive = InstrumentationRegistry.getArguments().getString("runLiveNetwork") == "true"
+        Assume.assumeTrue("Skipped without -e runLiveNetwork true (requires live Yandex API access)", runLive)
         // "SUNO" by V0LT: "Трек полностью создан с использованием ИИ"; Imagine Dragons — no mark
         val ai = "156022399"
         val live = "33311009"

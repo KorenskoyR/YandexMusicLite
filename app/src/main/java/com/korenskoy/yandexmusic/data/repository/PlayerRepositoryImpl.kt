@@ -30,7 +30,6 @@ import androidx.media3.common.Player
 import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.exoplayer.ExoPlayer
 import com.korenskoy.yandexmusic.data.local.LocalRules
-import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
@@ -66,7 +65,6 @@ import kotlin.math.sin
 class PlayerRepositoryImpl(
     private val playerA: ExoPlayer,
     private val playerB: ExoPlayer,
-    private val downloadManager: TrackDownloadManager,
     private val preloadManager: TrackPreloadManager,
     private val wakeLockHelper: PlaybackWakeLockHelper,
     private val journal: PlaybackJournal = PlaybackJournal(),

@@ -167,7 +167,7 @@ class SmoothNetworkInstrumentedTest {
         val downloads = TrackDownloadManager(context, okHttp)
         val preload = TrackPreloadManager(api, downloads, okHttp, NoAuth(), SoundMode(flowOf(false), {}, { true }))
         return onMain {
-            PlayerRepositoryImpl(newPlayer(lines, newRules), newPlayer(lines, newRules), downloads, preload, PlaybackWakeLockHelper(context), journal)
+            PlayerRepositoryImpl(newPlayer(lines, newRules), newPlayer(lines, newRules), preload, PlaybackWakeLockHelper(context), journal)
         }.also { repo = it }
     }
 

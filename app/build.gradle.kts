@@ -129,7 +129,15 @@ android {
         }
     }
     androidResources {
-        noCompress.addAll(listOf("tflite", "mp3"))
+        noCompress.add("mp3")
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+        resources {
+            excludes += listOf("DebugProbesKt.bin")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
