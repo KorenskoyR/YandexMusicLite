@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.domain.model
 
+import com.korenskoy.yandexmusic.data.network.TimeSync
 import kotlinx.serialization.Serializable
 
 /** Maximum offline window (24h) during which cached downloads stay playable after the last online Plus verification. */
@@ -34,19 +35,19 @@ data class UserAccount(
         get() = plusCheckedAt <= 0L
 
     /** True when the 24h offline verification grace period has elapsed. */
-    fun isPlusGraceExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isPlusGraceExpired(nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
         plusCheckedAt <= 0L || (nowMs - plusCheckedAt) > PLUS_OFFLINE_GRACE_MS
 
     /** True when the server reported an expiration timestamp that has already passed. */
-    fun isPlusSubscriptionExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isPlusSubscriptionExpired(nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
         plusExpiresAt != null && plusExpiresAt <= nowMs
 
     /** Strict Plus check: active subscription, verified online within the last 24 hours, and not expired. */
-    fun hasVerifiedActivePlus(nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun hasVerifiedActivePlus(nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
         hasPlus && !isPlusGraceExpired(nowMs) && !isPlusSubscriptionExpired(nowMs)
 
     /** True when the subscription status should be silently refreshed in background (>= 18h since last check). */
-    fun needsPreemptivePlusRefresh(nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun needsPreemptivePlusRefresh(nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
         plusCheckedAt <= 0L || (nowMs - plusCheckedAt) >= PLUS_PREEMPTIVE_REFRESH_MS
 
     /**
@@ -55,7 +56,12 @@ data class UserAccount(
      * accept either in the address of a playlist.
      */
     val hasRealUid: Boolean
-        get() = uid.isNotBlank() && uid != "me" && !uid.startsWith("temp_")
+        get() = isRealUid(uid)
+
+    companion object {
+        fun isRealUid(uid: String?): Boolean =
+            !uid.isNullOrBlank() && uid != "me" && uid != "default" && !uid.startsWith("temp_")
+    }
 
     /**
      * Sanitized user folder name suitable for directory paths in Android filesystem:

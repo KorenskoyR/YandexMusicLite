@@ -3,6 +3,8 @@ package com.korenskoy.yandexmusic.data.repository
 import android.util.Log
 import androidx.security.crypto.MasterKey
 import java.io.File
+import java.security.GeneralSecurityException
+import java.security.ProviderException
 import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
@@ -30,11 +32,16 @@ class AuthRepositoryImpl @Inject constructor(
     private val sharedPreferences: SharedPreferences = createSecurePreferences(context)
 
     private fun createSecurePreferences(context: Context): SharedPreferences {
-        val secure = try {
-            KeystoreStringPreferences(context, SECURE_PREFS_FILE, KEYSTORE_ALIAS)
-        } catch (e: Exception) {
-            Log.e("AuthRepository", "Unexpected error", e)
-            null
+        var secure: SharedPreferences? = null
+        for (attempt in 0 until KEYSTORE_INIT_ATTEMPTS) {
+            secure = try {
+                KeystoreStringPreferences(context, SECURE_PREFS_FILE, KEYSTORE_ALIAS)
+            } catch (e: Exception) {
+                Log.w("AuthRepository", "Keystore init attempt ${attempt + 1} failed", e)
+                if (attempt + 1 < KEYSTORE_INIT_ATTEMPTS) runCatching { Thread.sleep(KEYSTORE_RETRY_DELAY_MS) }
+                null
+            }
+            if (secure != null) break
         }
         // Fallback to plain SharedPreferences if Keystore is broken on this device
         if (secure == null) return context.getSharedPreferences(FALLBACK_PREFS_FILE, Context.MODE_PRIVATE)
@@ -49,7 +56,17 @@ class AuthRepositoryImpl @Inject constructor(
      */
     @Suppress("DEPRECATION")
     private fun migrateLegacyStorage(context: Context, target: SharedPreferences) {
-        if (MIGRATED_KEYS.any { target.contains(it) }) return
+        val fallbackFile = File(context.applicationInfo.dataDir, "shared_prefs/$FALLBACK_PREFS_FILE.xml")
+        if (MIGRATED_KEYS.any { target.getString(it, null) != null }) {
+            // Clean up any leftover plaintext fallback once secure storage has readable accounts.
+            if (fallbackFile.exists()) {
+                runCatching {
+                    context.getSharedPreferences(FALLBACK_PREFS_FILE, Context.MODE_PRIVATE).edit(commit = true) { clear() }
+                    context.deleteSharedPreferences(FALLBACK_PREFS_FILE)
+                }
+            }
+            return
+        }
         val legacyFile = File(context.applicationInfo.dataDir, "shared_prefs/$LEGACY_PREFS_FILE.xml")
         val legacyEncrypted = if (legacyFile.exists()) {
             try {
@@ -70,16 +87,27 @@ class AuthRepositoryImpl @Inject constructor(
         } else {
             null
         }
-        val legacyPlain = context.getSharedPreferences(FALLBACK_PREFS_FILE, Context.MODE_PRIVATE)
+        val legacyPlain = if (fallbackFile.exists()) {
+            context.getSharedPreferences(FALLBACK_PREFS_FILE, Context.MODE_PRIVATE)
+        } else {
+            null
+        }
 
         for (source in listOfNotNull(legacyEncrypted, legacyPlain)) {
             val values = MIGRATED_KEYS.mapNotNull { key -> source.getString(key, null)?.let { key to it } }
             if (values.isEmpty()) continue
-            target.edit(commit = true) { values.forEach { (key, value) -> putString(key, value) } }
-            val copied = values.all { (key, value) -> target.getString(key, null) == value }
+            val wrote = try {
+                target.edit(commit = true) { values.forEach { (key, value) -> putString(key, value) } }
+                true
+            } catch (e: Exception) {
+                Log.e("AuthRepository", "Failed writing migrated auth entries", e)
+                false
+            }
+            val copied = wrote && values.all { (key, value) -> target.getString(key, null) == value }
             if (copied) {
                 source.edit(commit = true) { clear() }
                 if (source === legacyEncrypted) context.deleteSharedPreferences(LEGACY_PREFS_FILE)
+                if (source === legacyPlain) context.deleteSharedPreferences(FALLBACK_PREFS_FILE)
             }
             return
         }
@@ -127,7 +155,7 @@ class AuthRepositoryImpl @Inject constructor(
             )
             loadedAccounts.add(migratedAccount)
             persistAccounts(loadedAccounts)
-            sharedPreferences.edit { putString(KEY_ACTIVE_UID, "me") }
+            safeEdit { putString(KEY_ACTIVE_UID, "me") }
         }
 
         val defaultUid = sharedPreferences.getString(KEY_DEFAULT_ACCOUNT_UID, null)
@@ -144,23 +172,37 @@ class AuthRepositoryImpl @Inject constructor(
         _isAuthorized.value = active != null && active.token.isNotEmpty()
     }
 
+    private fun safeEdit(commit: Boolean = false, block: SharedPreferences.Editor.() -> Unit) {
+        try {
+            sharedPreferences.edit(commit = commit, action = block)
+        } catch (e: ProviderException) {
+            Log.e("AuthRepository", "Keystore provider failed on write", e)
+        } catch (e: GeneralSecurityException) {
+            Log.e("AuthRepository", "Keystore security error on write", e)
+        } catch (e: SecurityException) {
+            Log.e("AuthRepository", "Security error on write", e)
+        } catch (e: IllegalStateException) {
+            Log.e("AuthRepository", "Illegal state on write", e)
+        }
+    }
+
     private fun persistAccounts(accounts: List<UserAccount>) {
         try {
             val raw = json.encodeToString(accounts)
-            sharedPreferences.edit { putString(KEY_ACCOUNTS_JSON, raw) }
+            safeEdit { putString(KEY_ACCOUNTS_JSON, raw) }
         } catch (e: Exception) {
             Log.e("AuthRepository", "Unexpected error", e)
         }
     }
 
     override fun getToken(): String? {
-        return _activeAccount.value?.token ?: sharedPreferences.getString(KEY_LEGACY_TOKEN, null)
+        return _activeAccount.value?.token
     }
 
     @Synchronized
     override fun saveToken(token: String) {
         if (token.isBlank()) return
-        sharedPreferences.edit { putString(KEY_LEGACY_TOKEN, token) }
+        safeEdit { putString(KEY_LEGACY_TOKEN, token) }
 
         // Check if an existing account already has this token
         val currentAccounts = _allAccounts.value.toMutableList()
@@ -185,7 +227,7 @@ class AuthRepositoryImpl @Inject constructor(
             active = newAccount
         }
 
-        sharedPreferences.edit { putString(KEY_ACTIVE_UID, active.uid) }
+        safeEdit { putString(KEY_ACTIVE_UID, active.uid) }
         persistAccounts(currentAccounts)
 
         _allAccounts.value = currentAccounts.sortedByDescending { it.lastActiveTimestamp }
@@ -213,17 +255,18 @@ class AuthRepositoryImpl @Inject constructor(
 
         val existingIndex = currentAccounts.indexOfFirst { it.uid == account.uid }
         val updated = if (existingIndex >= 0) {
-            currentAccounts[existingIndex].copy(
-                login = account.login.ifBlank { currentAccounts[existingIndex].login },
-                displayName = account.displayName.ifBlank { currentAccounts[existingIndex].displayName },
-                token = account.token.ifBlank { currentAccounts[existingIndex].token },
-                avatarUrl = account.avatarUrl ?: currentAccounts[existingIndex].avatarUrl,
+            val existing = currentAccounts[existingIndex]
+            val acceptPlus = account.plusCheckedAt > 0L && account.plusCheckedAt >= existing.plusCheckedAt
+            existing.copy(
+                login = account.login.ifBlank { existing.login },
+                displayName = account.displayName.ifBlank { existing.displayName },
+                token = account.token.ifBlank { existing.token },
+                avatarUrl = account.avatarUrl ?: existing.avatarUrl,
                 lastActiveTimestamp = System.currentTimeMillis(),
-                // The fresher word about Plus wins: an expired Plus clears, and a save that knows nothing
-                // about Plus (a new token) does not take back what the server said
-                hasPlus = if (account.plusCheckedAt >= currentAccounts[existingIndex].plusCheckedAt) account.hasPlus else currentAccounts[existingIndex].hasPlus,
-                plusCheckedAt = maxOf(account.plusCheckedAt, currentAccounts[existingIndex].plusCheckedAt),
-                plusExpiresAt = if (account.plusCheckedAt >= currentAccounts[existingIndex].plusCheckedAt) account.plusExpiresAt else currentAccounts[existingIndex].plusExpiresAt
+                // Only accept a fresher confirmed server answer (plusCheckedAt > 0); an unverified save keeps what was known.
+                hasPlus = if (acceptPlus) account.hasPlus else existing.hasPlus,
+                plusCheckedAt = if (acceptPlus) account.plusCheckedAt else existing.plusCheckedAt,
+                plusExpiresAt = if (acceptPlus) account.plusExpiresAt else existing.plusExpiresAt
             )
         } else {
             account.copy(lastActiveTimestamp = System.currentTimeMillis())
@@ -235,7 +278,7 @@ class AuthRepositoryImpl @Inject constructor(
             currentAccounts.add(updated)
         }
 
-        sharedPreferences.edit {
+        safeEdit {
             putString(KEY_ACTIVE_UID, updated.uid)
             putString(KEY_LEGACY_TOKEN, updated.token)
         }
@@ -247,6 +290,64 @@ class AuthRepositoryImpl @Inject constructor(
     }
 
     @Synchronized
+    override fun updateAccountIfPresent(
+        expectedUid: String,
+        expectedToken: String,
+        transform: (UserAccount) -> UserAccount
+    ): UserAccount? {
+        val currentAccounts = _allAccounts.value.toMutableList()
+        val matchIndex = currentAccounts.indexOfFirst { it.uid == expectedUid && it.token == expectedToken }
+        if (matchIndex < 0) return null
+        val existing = currentAccounts[matchIndex]
+        val wasActive = _activeAccount.value?.uid == expectedUid && _activeAccount.value?.token == expectedToken
+        val candidate = transform(existing)
+        if (candidate.token.isBlank()) return null
+
+        val targetIndex = currentAccounts.indexOfFirst { it.uid == candidate.uid }
+        val updated = if (targetIndex >= 0 && targetIndex != matchIndex) {
+            val mergedBase = currentAccounts[targetIndex]
+            val acceptPlus = candidate.plusCheckedAt > 0L && candidate.plusCheckedAt >= mergedBase.plusCheckedAt
+            currentAccounts.removeAt(matchIndex)
+            val resolvedIndex = currentAccounts.indexOfFirst { it.uid == candidate.uid }
+            mergedBase.copy(
+                login = candidate.login.ifBlank { mergedBase.login },
+                displayName = candidate.displayName.ifBlank { mergedBase.displayName },
+                token = candidate.token,
+                avatarUrl = candidate.avatarUrl ?: mergedBase.avatarUrl,
+                lastActiveTimestamp = maxOf(mergedBase.lastActiveTimestamp, existing.lastActiveTimestamp),
+                hasPlus = if (acceptPlus) candidate.hasPlus else mergedBase.hasPlus,
+                plusCheckedAt = if (acceptPlus) candidate.plusCheckedAt else mergedBase.plusCheckedAt,
+                plusExpiresAt = if (acceptPlus) candidate.plusExpiresAt else mergedBase.plusExpiresAt
+            ).also { currentAccounts[resolvedIndex] = it }
+        } else {
+            val acceptPlus = candidate.plusCheckedAt > 0L && candidate.plusCheckedAt >= existing.plusCheckedAt
+            candidate.copy(
+                login = candidate.login.ifBlank { existing.login },
+                displayName = candidate.displayName.ifBlank { existing.displayName },
+                avatarUrl = candidate.avatarUrl ?: existing.avatarUrl,
+                hasPlus = if (acceptPlus) candidate.hasPlus else existing.hasPlus,
+                plusCheckedAt = if (acceptPlus) candidate.plusCheckedAt else existing.plusCheckedAt,
+                plusExpiresAt = if (acceptPlus) candidate.plusExpiresAt else existing.plusExpiresAt
+            ).also { currentAccounts[matchIndex] = it }
+        }
+
+        if (_defaultAccountUid.value == expectedUid && updated.uid != expectedUid) {
+            setDefaultAccountUid(updated.uid)
+        }
+        persistAccounts(currentAccounts)
+        _allAccounts.value = currentAccounts.sortedByDescending { it.lastActiveTimestamp }
+        if (wasActive) {
+            safeEdit {
+                putString(KEY_ACTIVE_UID, updated.uid)
+                putString(KEY_LEGACY_TOKEN, updated.token)
+            }
+            _activeAccount.value = updated
+            _isAuthorized.value = updated.token.isNotEmpty()
+        }
+        return updated
+    }
+
+    @Synchronized
     override fun switchAccount(uid: String): Boolean {
         val currentAccounts = _allAccounts.value.toMutableList()
         val targetIndex = currentAccounts.indexOfFirst { it.uid == uid }
@@ -255,7 +356,7 @@ class AuthRepositoryImpl @Inject constructor(
         val target = currentAccounts[targetIndex].copy(lastActiveTimestamp = System.currentTimeMillis())
         currentAccounts[targetIndex] = target
 
-        sharedPreferences.edit {
+        safeEdit {
             putString(KEY_ACTIVE_UID, target.uid)
             putString(KEY_LEGACY_TOKEN, target.token)
         }
@@ -278,7 +379,7 @@ class AuthRepositoryImpl @Inject constructor(
 
         if (newActive?.uid == uid) {
             newActive = currentAccounts.maxByOrNull { it.lastActiveTimestamp }
-            sharedPreferences.edit {
+            safeEdit {
                 if (newActive != null) {
                     putString(KEY_ACTIVE_UID, newActive.uid)
                     putString(KEY_LEGACY_TOKEN, newActive.token)
@@ -302,7 +403,7 @@ class AuthRepositoryImpl @Inject constructor(
 
     @Synchronized
     override fun clearAllAccounts() {
-        sharedPreferences.edit {
+        safeEdit {
             remove(KEY_ACCOUNTS_JSON)
             remove(KEY_ACTIVE_UID)
             remove(KEY_DEFAULT_ACCOUNT_UID)
@@ -315,13 +416,11 @@ class AuthRepositoryImpl @Inject constructor(
         _isAuthorized.value = false
     }
 
-    override fun getDefaultAccountUid(): String? {
-        return sharedPreferences.getString(KEY_DEFAULT_ACCOUNT_UID, null)
-    }
+    override fun getDefaultAccountUid(): String? = _defaultAccountUid.value
 
     @Synchronized
     override fun setDefaultAccountUid(uid: String?) {
-        sharedPreferences.edit {
+        safeEdit {
             if (uid != null) {
                 putString(KEY_DEFAULT_ACCOUNT_UID, uid)
             } else {
@@ -352,5 +451,7 @@ class AuthRepositoryImpl @Inject constructor(
         // Deprecated androidx.security storage used up to 1.4.1; only read once for migration
         private const val LEGACY_PREFS_FILE = "auth_prefs"
         private const val FALLBACK_PREFS_FILE = "auth_prefs_fallback"
+        private const val KEYSTORE_INIT_ATTEMPTS = 2
+        private const val KEYSTORE_RETRY_DELAY_MS = 100L
     }
 }

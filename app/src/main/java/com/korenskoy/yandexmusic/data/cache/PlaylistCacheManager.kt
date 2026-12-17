@@ -46,6 +46,18 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun saveLikedTracks(userFolder: String, tracks: List<TrackDetailsDto>) =
         saveList(sanitizeUserFolder(userFolder), LIKED, tracks)
 
+    suspend fun addLikedTrack(userFolder: String, track: TrackDetailsDto): Boolean {
+        val owner = sanitizeUserFolder(userFolder)
+        return io {
+            dao().prependTrackToList(owner, LIKED, TrackEntity(track.idString, json.encodeToString(track)))
+        } == true
+    }
+
+    suspend fun removeLikedTrack(userFolder: String, trackId: String) {
+        val owner = sanitizeUserFolder(userFolder)
+        io { dao().deleteTrackFromList(owner, LIKED, trackId) }
+    }
+
     suspend fun loadLikedTracks(userFolder: String): List<TrackDetailsDto> =
         loadList(sanitizeUserFolder(userFolder), LIKED)
 
@@ -63,40 +75,52 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun loadLikesRevision(userFolder: String): Int? =
         getValue(sanitizeUserFolder(userFolder), LIKES_REVISION)?.toIntOrNull()
 
-    suspend fun saveUserPlaylists(userFolder: String, playlists: List<UserPlaylistDto>) =
-        putValue(sanitizeUserFolder(userFolder), USER_PLAYLISTS, json.encodeToString(playlists))
+    suspend fun saveUserPlaylists(userFolder: String, playlists: List<UserPlaylistDto>) {
+        val owner = sanitizeUserFolder(userFolder)
+        io { dao().putValue(ValueEntity(owner, USER_PLAYLISTS, json.encodeToString(playlists))) }
+    }
 
     suspend fun loadUserPlaylists(userFolder: String): List<UserPlaylistDto> =
-        getValue(sanitizeUserFolder(userFolder), USER_PLAYLISTS)
-            ?.let { runCatching { json.decodeFromString<List<UserPlaylistDto>>(it) }.getOrNull() }
-            .orEmpty()
+        io {
+            dao().getValue(sanitizeUserFolder(userFolder), USER_PLAYLISTS)
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylistDto>>(it) }.getOrNull() }
+        }.orEmpty()
 
     /** Other people's playlists saved to the collection. */
-    suspend fun saveSavedPlaylists(userFolder: String, playlists: List<UserPlaylistDto>) =
-        putValue(sanitizeUserFolder(userFolder), SAVED_PLAYLISTS, json.encodeToString(playlists))
+    suspend fun saveSavedPlaylists(userFolder: String, playlists: List<UserPlaylistDto>) {
+        val owner = sanitizeUserFolder(userFolder)
+        io { dao().putValue(ValueEntity(owner, SAVED_PLAYLISTS, json.encodeToString(playlists))) }
+    }
 
     suspend fun loadSavedPlaylists(userFolder: String): List<UserPlaylistDto> =
-        getValue(sanitizeUserFolder(userFolder), SAVED_PLAYLISTS)
-            ?.let { runCatching { json.decodeFromString<List<UserPlaylistDto>>(it) }.getOrNull() }
-            .orEmpty()
+        io {
+            dao().getValue(sanitizeUserFolder(userFolder), SAVED_PLAYLISTS)
+                ?.let { runCatching { json.decodeFromString<List<UserPlaylistDto>>(it) }.getOrNull() }
+        }.orEmpty()
 
     /** Albums in the collection, without their tracks. */
-    suspend fun saveLikedAlbums(userFolder: String, albums: List<AlbumDto>) =
-        putValue(sanitizeUserFolder(userFolder), LIKED_ALBUMS, json.encodeToString(albums))
+    suspend fun saveLikedAlbums(userFolder: String, albums: List<AlbumDto>) {
+        val owner = sanitizeUserFolder(userFolder)
+        io { dao().putValue(ValueEntity(owner, LIKED_ALBUMS, json.encodeToString(albums))) }
+    }
 
     suspend fun loadLikedAlbums(userFolder: String): List<AlbumDto> =
-        getValue(sanitizeUserFolder(userFolder), LIKED_ALBUMS)
-            ?.let { runCatching { json.decodeFromString<List<AlbumDto>>(it) }.getOrNull() }
-            .orEmpty()
+        io {
+            dao().getValue(sanitizeUserFolder(userFolder), LIKED_ALBUMS)
+                ?.let { runCatching { json.decodeFromString<List<AlbumDto>>(it) }.getOrNull() }
+        }.orEmpty()
 
     /** Liked artists in the user's collection. */
-    suspend fun saveLikedArtists(userFolder: String, artists: List<ArtistDto>) =
-        putValue(sanitizeUserFolder(userFolder), LIKED_ARTISTS, json.encodeToString(artists))
+    suspend fun saveLikedArtists(userFolder: String, artists: List<ArtistDto>) {
+        val owner = sanitizeUserFolder(userFolder)
+        io { dao().putValue(ValueEntity(owner, LIKED_ARTISTS, json.encodeToString(artists))) }
+    }
 
     suspend fun loadLikedArtists(userFolder: String): List<ArtistDto> =
-        getValue(sanitizeUserFolder(userFolder), LIKED_ARTISTS)
-            ?.let { runCatching { json.decodeFromString<List<ArtistDto>>(it) }.getOrNull() }
-            .orEmpty()
+        io {
+            dao().getValue(sanitizeUserFolder(userFolder), LIKED_ARTISTS)
+                ?.let { runCatching { json.decodeFromString<List<ArtistDto>>(it) }.getOrNull() }
+        }.orEmpty()
 
     /** Tracks of one playlist, stored with the revision they belong to; an older revision is replaced. */
     suspend fun savePlaylistTracks(userFolder: String, kind: String, revision: Int, tracks: List<TrackDetailsDto>) {

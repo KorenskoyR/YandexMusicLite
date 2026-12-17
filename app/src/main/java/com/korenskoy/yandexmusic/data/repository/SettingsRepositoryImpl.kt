@@ -19,6 +19,7 @@ import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.StartPage
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
+import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,6 +41,8 @@ class SettingsRepositoryImpl(
 ) : SettingsRepository {
 
     private val migrationMutex = Mutex()
+    @Volatile
+    private var legacyMigrationChecked = false
 
     private fun currentUid(): String =
         authRepository?.getActiveAccount()?.uid?.takeIf { it.isNotBlank() } ?: DEFAULT_UID
@@ -51,15 +54,23 @@ class SettingsRepositoryImpl(
     private fun profilePrefix(uid: String): String = "u_${uid}__"
 
     private suspend fun ensureMigrated(uid: String) {
-        if (uid == DEFAULT_UID) return
+        if (!UserAccount.isRealUid(uid) || legacyMigrationChecked) return
         val prefs = context.dataStore.data.first()
-        if (prefs[MIGRATED_KEY] == true) return
+        if (prefs[MIGRATED_KEY] == true) {
+            legacyMigrationChecked = true
+            return
+        }
         migrationMutex.withLock {
             val latest = context.dataStore.data.first()
-            if (latest[MIGRATED_KEY] == true) return@withLock
+            if (latest[MIGRATED_KEY] == true) {
+                legacyMigrationChecked = true
+                return@withLock
+            }
             context.dataStore.edit { editable ->
                 if (editable[MIGRATED_KEY] == true) return@edit
                 val prefix = profilePrefix(uid)
+                val legacyDark = editable[booleanPreferencesKey("dark_theme")]
+                val themeModeKey = stringPreferencesKey(prefix + "theme_mode")
                 for (name in PROFILE_BOOL_KEYS) {
                     val legacy = booleanPreferencesKey(name)
                     val value = editable[legacy] ?: continue
@@ -95,8 +106,13 @@ class SettingsRepositoryImpl(
                     if (editable[target] == null) editable[target] = value
                     editable.remove(legacy)
                 }
+                // Preserve legacy light theme preference when theme_mode was never explicitly set (D8-20).
+                if (legacyDark == false && editable[themeModeKey] == null) {
+                    editable[themeModeKey] = AppThemeMode.LIGHT.name
+                }
                 editable[MIGRATED_KEY] = true
             }
+            legacyMigrationChecked = true
         }
     }
 
@@ -153,7 +169,8 @@ class SettingsRepositoryImpl(
     override suspend fun setRoadReserveMb(megabytes: Int) {
         val uid = currentUid()
         ensureMigrated(uid)
-        context.dataStore.edit { prefs -> prefs[intPreferencesKey(profilePrefix(uid) + "road_reserve_mb")] = megabytes }
+        val clamped = megabytes.coerceAtLeast(0)
+        context.dataStore.edit { prefs -> prefs[intPreferencesKey(profilePrefix(uid) + "road_reserve_mb")] = clamped }
     }
 
     private val crossfadePref = profileInt("crossfade_seconds", SettingsRepository.DEFAULT_CROSSFADE_SECONDS, 0, SettingsRepository.MAX_CROSSFADE_SECONDS)
@@ -327,6 +344,39 @@ class SettingsRepositoryImpl(
             val keys = prefs.asMap().keys.filter { it.name.startsWith(prefix) }
             keys.forEach { prefs.remove(it) }
         }
+    }
+
+    override suspend fun migrateProfile(oldUid: String, newUid: String) {
+        val invalid = oldUid.isBlank() || newUid.isBlank() || oldUid == newUid
+        if (invalid || !UserAccount.isRealUid(newUid)) return
+        ensureMigrated(newUid)
+        val oldPrefix = profilePrefix(oldUid)
+        val newPrefix = profilePrefix(newUid)
+        context.dataStore.edit { editable ->
+            copyAndRemoveProfileKeys(editable, oldPrefix, newPrefix)
+        }
+    }
+
+    private fun copyAndRemoveProfileKeys(
+        editable: androidx.datastore.preferences.core.MutablePreferences,
+        oldPrefix: String,
+        newPrefix: String
+    ) {
+        for (name in PROFILE_BOOL_KEYS) moveKey(editable, booleanPreferencesKey(oldPrefix + name), booleanPreferencesKey(newPrefix + name))
+        for (name in PROFILE_INT_KEYS) moveKey(editable, intPreferencesKey(oldPrefix + name), intPreferencesKey(newPrefix + name))
+        for (name in PROFILE_FLOAT_KEYS) moveKey(editable, floatPreferencesKey(oldPrefix + name), floatPreferencesKey(newPrefix + name))
+        for (name in PROFILE_STRING_KEYS) moveKey(editable, stringPreferencesKey(oldPrefix + name), stringPreferencesKey(newPrefix + name))
+        for (name in PROFILE_STRING_SET_KEYS) moveKey(editable, stringSetPreferencesKey(oldPrefix + name), stringSetPreferencesKey(newPrefix + name))
+    }
+
+    private fun <T> moveKey(
+        editable: androidx.datastore.preferences.core.MutablePreferences,
+        source: Preferences.Key<T>,
+        target: Preferences.Key<T>
+    ) {
+        val value = editable[source] ?: return
+        if (editable[target] == null) editable[target] = value
+        editable.remove(source)
     }
 
     // --- Device-wide (shared) settings: physical SD / USB paths & app updates ---

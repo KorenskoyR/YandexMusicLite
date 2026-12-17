@@ -39,6 +39,12 @@ class SearchHistoryRepository @Inject constructor(
 
     suspend fun clear() = update { emptyList() }
 
+    /** Removes persisted search history for [folder] when its account is removed. */
+    suspend fun clearProfile(folder: String?) {
+        if (folder.isNullOrBlank()) return
+        context.searchHistoryStore.edit { prefs -> prefs.remove(key(folder)) }
+    }
+
     private suspend fun update(change: (List<String>) -> List<String>) {
         val k = key(authRepository.getActiveAccount()?.folderName)
         context.searchHistoryStore.edit { prefs -> prefs[k] = encode(change(decode(prefs[k]))) }

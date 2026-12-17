@@ -4,11 +4,15 @@ import android.content.Context
 import android.util.Log
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -16,6 +20,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -116,19 +121,112 @@ object OfflineRules {
     }
 }
 
-/** The kept playlists and albums, in one small JSON file of the app. */
+/** The kept playlists and albums, isolated per account folder and loaded lazily off the main thread. */
 @Singleton
-class OfflineCollections(private val file: File) {
+class OfflineCollections private constructor(
+    private val baseDir: File?,
+    private val fixedFile: File?,
+    private val folderProvider: () -> String?,
+    lazyLoad: Boolean
+) {
+    constructor(file: File) : this(baseDir = null, fixedFile = file, folderProvider = { null }, lazyLoad = false)
+
+    constructor(context: Context) : this(baseDir = context.filesDir, fixedFile = null, folderProvider = { null }, lazyLoad = false)
 
     @Inject
-    constructor(@ApplicationContext context: Context) : this(File(context.filesDir, "offline_collections.json"))
+    constructor(
+        @ApplicationContext context: Context,
+        authRepository: AuthRepository
+    ) : this(
+        baseDir = context.filesDir,
+        fixedFile = null,
+        folderProvider = { authRepository.getActiveAccount()?.folderName?.takeIf { it.isNotBlank() } },
+        lazyLoad = true
+    )
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val serializer = ListSerializer(OfflineCollection.serializer())
     private val mutex = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _all = MutableStateFlow(read())
+    @Volatile
+    private var loadedFile: File? = null
+
+    private val _all = MutableStateFlow(if (lazyLoad) emptyList() else readFile(resolveCurrentFile()))
     val all: StateFlow<List<OfflineCollection>> = _all.asStateFlow()
+
+    init {
+        if (lazyLoad) {
+            scope.launch { ensureLoaded() }
+        } else {
+            loadedFile = resolveCurrentFile()
+        }
+    }
+
+    private fun resolveCurrentFile(): File {
+        fixedFile?.let { return it }
+        val dir = requireNotNull(baseDir)
+        val folder = folderProvider()
+        return fileForFolder(dir, folder)
+    }
+
+    private fun fileForFolder(dir: File, folder: String?): File =
+        if (folder.isNullOrBlank()) File(dir, LEGACY_FILE) else File(dir, "$FILE_PREFIX$folder$FILE_SUFFIX")
+
+    suspend fun ensureLoaded() = mutex.withLock {
+        val target = resolveCurrentFile()
+        if (loadedFile == target) return@withLock
+        val loaded = withContext(Dispatchers.IO) {
+            migrateLegacyIfNeeded(target)
+            readFile(target)
+        }
+        loadedFile = target
+        _all.value = loaded
+    }
+
+    /** Reloads the list for the currently active account after switching or signing in. */
+    suspend fun reload() = mutex.withLock {
+        loadedFile = null
+        val target = resolveCurrentFile()
+        val loaded = withContext(Dispatchers.IO) {
+            migrateLegacyIfNeeded(target)
+            readFile(target)
+        }
+        loadedFile = target
+        _all.value = loaded
+    }
+
+    /** Deletes the persisted kept-collections file for [folder] when that account signs out. */
+    suspend fun clearForFolder(folder: String?) = mutex.withLock {
+        val dir = baseDir ?: return@withLock
+        if (folder.isNullOrBlank()) return@withLock
+        val target = fileForFolder(dir, folder)
+        withContext(Dispatchers.IO) {
+            target.delete()
+            File(target.path + ".tmp").delete()
+        }
+        if (loadedFile == target) {
+            loadedFile = null
+            _all.value = emptyList()
+        }
+    }
+
+    /** Track IDs kept in offline collections by any saved account other than [excludedFolder]. */
+    fun allKeptTrackIdsExcept(excludedFolder: String?): Set<String> {
+        val dir = baseDir ?: return emptySet()
+        val excludedName = if (excludedFolder.isNullOrBlank()) LEGACY_FILE else "$FILE_PREFIX$excludedFolder$FILE_SUFFIX"
+        val result = mutableSetOf<String>()
+        dir.listFiles { f -> isOtherCollectionFile(f, excludedName) }
+            .orEmpty().forEach { other ->
+                readFile(other).forEach { col -> result.addAll(col.trackIds) }
+            }
+        return result
+    }
+
+    private fun isOtherCollectionFile(file: File, excludedName: String): Boolean {
+        if (!file.isFile || file.name == excludedName) return false
+        return file.name == LEGACY_FILE || (file.name.startsWith(FILE_PREFIX) && file.name.endsWith(FILE_SUFFIX))
+    }
 
     fun get(key: String): OfflineCollection? = _all.value.firstOrNull { it.key == key }
 
@@ -137,38 +235,88 @@ class OfflineCollections(private val file: File) {
 
     /** Adds the collection, or replaces the one with the same key (keeping its place). */
     suspend fun save(collection: OfflineCollection) = mutex.withLock {
+        val target = ensureLoadedLocked()
         val now = _all.value
         val next = if (now.any { it.key == collection.key }) now.map { if (it.key == collection.key) collection else it } else now + collection
-        write(next)
+        writeLocked(target, next)
     }
 
     suspend fun remove(key: String): OfflineCollection? = mutex.withLock {
+        val target = ensureLoadedLocked()
         val removed = get(key) ?: return@withLock null
-        write(_all.value.filter { it.key != key })
+        writeLocked(target, _all.value.filter { it.key != key })
         removed
     }
 
-    suspend fun clear() = mutex.withLock { write(emptyList()) }
+    suspend fun clear() = mutex.withLock {
+        val target = ensureLoadedLocked()
+        writeLocked(target, emptyList())
+    }
 
-    private suspend fun write(list: List<OfflineCollection>) {
+    private suspend fun ensureLoadedLocked(): File {
+        val target = resolveCurrentFile()
+        if (loadedFile != target) {
+            val loaded = withContext(Dispatchers.IO) {
+                migrateLegacyIfNeeded(target)
+                readFile(target)
+            }
+            loadedFile = target
+            _all.value = loaded
+        }
+        return target
+    }
+
+    private fun migrateLegacyIfNeeded(target: File) {
+        val dir = baseDir ?: return
+        if (target.name == LEGACY_FILE || target.exists()) return
+        val legacy = File(dir, LEGACY_FILE)
+        if (!legacy.exists() || legacy.length() == 0L) return
+        if (!legacy.renameTo(target)) {
+            runCatching {
+                legacy.copyTo(target, overwrite = false)
+                legacy.delete()
+            }
+        }
+    }
+
+    private suspend fun writeLocked(target: File, list: List<OfflineCollection>) {
         _all.value = list
+        loadedFile = target
         withContext(Dispatchers.IO) {
             runCatching {
-                val tmp = File(file.path + ".tmp")
-                tmp.writeText(json.encodeToString(serializer, list))
-                if (!tmp.renameTo(file)) {
-                    file.delete()
-                    tmp.renameTo(file)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.path + ".tmp")
+                val encoded = json.encodeToString(serializer, list).toByteArray(Charsets.UTF_8)
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(encoded)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
                 }
             }.onFailure { Log.w(TAG, "Kept playlists not saved", it) }
         }
     }
 
-    private fun read(): List<OfflineCollection> = runCatching {
-        if (file.exists()) json.decodeFromString(serializer, file.readText()) else emptyList()
+    private fun readFile(target: File): List<OfflineCollection> = runCatching {
+        val tmp = File(target.path + ".tmp")
+        val source = when {
+            target.exists() && target.length() > 0L -> target
+            tmp.exists() && tmp.length() > 0L -> tmp.also { it.renameTo(target) }.takeIf { it.exists() } ?: target
+            else -> return@runCatching emptyList()
+        }
+        if (source.exists()) json.decodeFromString(serializer, source.readText()) else emptyList()
     }.onFailure { Log.w(TAG, "Kept playlists not read", it) }.getOrDefault(emptyList())
 
     private companion object {
         const val TAG = "OfflineCollections"
+        const val LEGACY_FILE = "offline_collections.json"
+        const val FILE_PREFIX = "offline_collections_"
+        const val FILE_SUFFIX = ".json"
     }
 }

@@ -42,6 +42,15 @@ class SystemEqualizer(
 
     private var isSessionOpen = false
 
+    @Volatile
+    private var cachedTarget: Target? = null
+
+    @Volatile
+    private var cachedTargetAtMs: Long = Long.MIN_VALUE
+
+    @Volatile
+    private var cachedTargetSessionId: Int = -1
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         context,
@@ -55,6 +64,7 @@ class SystemEqualizer(
             audioSessionId = id
             lastAnnounced = null
             isSessionOpen = false
+            cachedTargetSessionId = -1
         }
     }
 
@@ -78,10 +88,24 @@ class SystemEqualizer(
      * standard request. Asked each time: an equalizer installed, removed or switched off counts at once.
      */
     fun find(): Target? {
-        if (audioSessionId > 0 && runCatching { panelIntent().resolveActivity(context.packageManager) != null }.getOrDefault(false)) {
-            return Target.Panel
+        val session = audioSessionId
+        val resolved = if (session > 0 && runCatching { panelIntent().resolveActivity(context.packageManager) != null }.getOrDefault(false)) {
+            Target.Panel
+        } else {
+            runCatching { equalizerApp() }.getOrNull()
         }
-        return runCatching { equalizerApp() }.getOrNull()
+        cachedTarget = resolved
+        cachedTargetAtMs = now()
+        cachedTargetSessionId = session
+        return resolved
+    }
+
+    private fun findCached(): Target? {
+        val elapsed = now() - cachedTargetAtMs
+        if (cachedTargetSessionId == audioSessionId && elapsed in 0L..TARGET_CACHE_TTL_MS) {
+            return cachedTarget
+        }
+        return find()
     }
 
     fun isAvailable(): Boolean = find() != null
@@ -184,7 +208,7 @@ class SystemEqualizer(
     }
 
     fun open(activity: Activity? = null) {
-        val target = find() ?: return
+        val target = findCached() ?: return
         val intent = when (target) {
             Target.Panel -> panelIntent()
             is Target.App -> context.packageManager.getLaunchIntentForPackage(target.packageName) ?: return
@@ -197,8 +221,10 @@ class SystemEqualizer(
                 context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         } catch (e: ActivityNotFoundException) {
+            cachedTargetSessionId = -1
             Log.w(TAG, "No equalizer to open", e)
         } catch (e: SecurityException) {
+            cachedTargetSessionId = -1
             Log.w(TAG, "Equalizer refused to open", e)
         }
     }
@@ -232,6 +258,7 @@ class SystemEqualizer(
         private const val TAG = "SystemEqualizer"
         /** A pause at least this long is a real one, not the blink between two tracks. */
         const val RESUME_GAP_MS = 5_000L
+        private const val TARGET_CACHE_TTL_MS = 60_000L
         private const val REQUEST_CODE_PANEL = 7302
     }
 }

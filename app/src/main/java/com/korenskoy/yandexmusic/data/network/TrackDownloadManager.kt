@@ -8,6 +8,9 @@ import com.korenskoy.yandexmusic.data.download.UsbStorage
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import com.korenskoy.yandexmusic.data.download.CardStorage
@@ -41,20 +44,31 @@ data class DownloadProgressInfo(
 )
 
 @Singleton
-class TrackDownloadManager @Inject constructor(
-    @ApplicationContext private val context: Context,
-    @StreamClient private val okHttpClient: OkHttpClient,
+class TrackDownloadManager(
+    private val context: Context,
+    private val okHttpClient: OkHttpClient,
     /** Null in tests that do not need the card. */
     private val card: CardStorage? = null,
     /** Null in tests that do not need a flash drive. */
-    private val usb: UsbStorage? = null
+    private val usb: UsbStorage? = null,
+    private val lazyInit: Boolean = false
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        @StreamClient okHttpClient: OkHttpClient,
+        card: CardStorage,
+        usb: UsbStorage
+    ) : this(context, okHttpClient, card, usb, lazyInit = true)
+
     /** Where a downloaded track lives. */
     enum class Place { INTERNAL, CARD, USB }
 
-    private val tracksDir = File(context.filesDir, "tracks").apply {
-        if (!exists()) mkdirs()
-    }
+    private val tracksDir = File(context.filesDir, "tracks")
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val statsLock = Any()
+
+    private fun ensureTracksDir(): File = tracksDir.apply { if (!exists()) mkdirs() }
 
     /** The card's folder while a card is in; its files are encrypted ("<id>.enc"). */
     private fun cardDir(): File? = card?.cardTracksDir()
@@ -94,9 +108,16 @@ class TrackDownloadManager @Inject constructor(
     @Volatile
     private var savedQualities: Map<String, TrackPreloadManager.StreamQuality> = emptyMap()
 
+    @Volatile
+    private var fileSizesById: Map<String, Long> = emptyMap()
+
     init {
+        if (lazyInit) initScope.launch { initializeStorage() } else initializeStorage()
+    }
+
+    private fun initializeStorage() {
         // Remove leftover temp files from a download the previous process did not finish.
-        tracksDir.listFiles()?.filter { it.extension == "tmp" }?.forEach { it.delete() }
+        ensureTracksDir().listFiles()?.filter { it.extension == "tmp" }?.forEach { it.delete() }
         cardDir()?.listFiles()?.filter { it.extension == "tmp" }?.forEach { it.delete() }
         updateCacheStats()
     }
@@ -106,7 +127,7 @@ class TrackDownloadManager @Inject constructor(
     /** Free bytes in the app's internal track directory, or null when StatFs cannot measure. */
     @Suppress("UsableSpace")
     fun internalFreeBytes(): Long? {
-        val target = tracksDir.apply { mkdirs() }
+        val target = ensureTracksDir()
         val stat = runCatching { StatFs(target.path).availableBytes }.getOrDefault(0L)
         return maxOf(stat, target.usableSpace).takeIf { it > 0L }
     }
@@ -121,23 +142,28 @@ class TrackDownloadManager @Inject constructor(
     /** Re-reads both places, for instance after the card was put in or taken out. */
     fun refresh() = updateCacheStats()
 
-    private fun updateCacheStats() {
+    private fun updateCacheStats() = synchronized(statsLock) {
         val internal = tracksDir.listFiles()?.toList().orEmpty()
         val onCard = cardDir()?.listFiles()?.toList().orEmpty()
         val all = internal + onCard
         val files = internal.filter { it.extension == "mp3" && it.length() > 0 } +
             onCard.filter { it.extension == CardStorage.EXTENSION && it.length() > 0 }
-        usbFiles = usb?.files().orEmpty()
+        val usbEntries = usb?.files().orEmpty()
             .filter { (name, entry) -> name.endsWith(".${CardStorage.EXTENSION}") && entry.size > 0 }
             .mapKeys { (name, _) -> name.removeSuffix(".${CardStorage.EXTENSION}") }
+        usbFiles = usbEntries
         savedQualities = all.filter { it.extension == "quality" }.mapNotNull { file ->
             runCatching {
                 val (codec, kbps) = file.readText().split(':')
                 file.nameWithoutExtension to TrackPreloadManager.StreamQuality(codec, kbps.trim().toInt())
             }.getOrNull()
         }.toMap()
-        _downloadedTrackIds.value = files.map { it.nameWithoutExtension }.toSet() + usbFiles.keys
-        _cacheSizeBytes.value = files.sumOf { it.length() } + usbFiles.values.sumOf { it.size }
+        val sizes = HashMap<String, Long>(files.size + usbEntries.size)
+        for ((id, entry) in usbEntries) sizes[id] = entry.size
+        for (f in files) sizes[f.nameWithoutExtension] = f.length()
+        fileSizesById = sizes
+        _downloadedTrackIds.value = files.map { it.nameWithoutExtension }.toSet() + usbEntries.keys
+        _cacheSizeBytes.value = files.sumOf { it.length() } + usbEntries.values.sumOf { it.size }
     }
 
     fun setDownloadProgress(progress: DownloadProgressInfo?) {
@@ -152,8 +178,8 @@ class TrackDownloadManager @Inject constructor(
         return if (onCard.exists() && onCard.length() > 0) onCard else null
     }
 
-    /** How much the files of [trackIds] take on the device (disk access: call off the main thread). */
-    fun sizeOf(trackIds: Collection<String>): Long = trackIds.distinct().sumOf { getLocalTrackFile(it)?.length() ?: usbFiles[it]?.size ?: 0L }
+    /** How much the files of [trackIds] take on the device, served from the in-memory size index (no disk stat). */
+    fun sizeOf(trackIds: Collection<String>): Long = trackIds.distinct().sumOf { fileSizesById[it] ?: 0L }
 
     fun isTrackDownloaded(trackId: String): Boolean {
         return getLocalTrackFile(trackId) != null || trackId in usbFiles
@@ -206,6 +232,7 @@ class TrackDownloadManager @Inject constructor(
         replace: Boolean
     ): Boolean = withContext(Dispatchers.IO) {
         if (!replace && isTrackDownloaded(trackId)) return@withContext true
+        ensureTracksDir()
 
         val toUsb = downloadsToUsb()
         val toCard = !toUsb && downloadsToCard()
@@ -291,13 +318,8 @@ class TrackDownloadManager @Inject constructor(
                 return@withContext false
             }
 
-            // Rename after successful download
-            if (file.exists()) file.delete()
-            val renamed = tempFile.renameTo(file)
-            if (!renamed) {
-                tempFile.copyTo(file, overwrite = true)
-                tempFile.delete()
-            }
+            // Prefer atomic rename-over-target so an existing copy survives if rename fails.
+            replaceAtomically(tempFile, file)
             val qualityFile = File(dir, "$trackId.quality")
             if (quality != null) qualityFile.writeText("${quality.codec}:${quality.bitrateKbps}") else qualityFile.delete()
             // A replaced copy in the other place goes, so a track is never kept twice
@@ -318,14 +340,16 @@ class TrackDownloadManager @Inject constructor(
     }
 
     suspend fun removeTrack(trackId: String) = withContext(Dispatchers.IO) {
-        var removed = usbFiles[trackId]?.let { usb?.delete(it.uri) } == true
-        for (dir in listOfNotNull(tracksDir, cardDir())) {
-            File(dir, "$trackId.quality").delete()
-            for (file in listOf(internalFile(trackId).takeIf { dir == tracksDir }, cardFile(dir, trackId).takeIf { dir != tracksDir })) {
-                if (file != null && file.exists()) removed = file.delete() || removed
+        trackLocks.getOrPut(trackId) { Mutex() }.withLock {
+            var removed = usbFiles[trackId]?.let { usb?.delete(it.uri) } == true
+            for (dir in listOfNotNull(tracksDir, cardDir())) {
+                File(dir, "$trackId.quality").delete()
+                for (file in listOf(internalFile(trackId).takeIf { dir == tracksDir }, cardFile(dir, trackId).takeIf { dir != tracksDir })) {
+                    if (file != null && file.exists()) removed = file.delete() || removed
+                }
             }
+            if (removed) updateCacheStats()
         }
-        if (removed) updateCacheStats()
     }
 
     suspend fun clearMusicCache() = withContext(Dispatchers.IO) {
@@ -349,67 +373,23 @@ class TrackDownloadManager @Inject constructor(
      * half-way loses nothing. [onProgress] gets (moved, total). Returns false when it could not finish.
      */
     suspend fun moveAll(target: Place, onProgress: (Int, Int) -> Unit): Boolean = withContext(Dispatchers.IO) {
-        val key = card?.key()
+        ensureTracksDir()
+        val cardRef = card
+        val usbRef = usb
+        val key = cardRef?.key()
         if (target != Place.INTERNAL && key == null) return@withContext false
         val cardTracks = cardDir()
         if (target == Place.CARD && cardTracks == null) return@withContext false
-        if (target == Place.USB && usb?.present != true) return@withContext false
+        if (target == Place.USB && usbRef?.present != true) return@withContext false
         updateCacheStats()
-        // Every copy that is not in the target place yet
-        val sources = buildList {
-            if (target != Place.INTERNAL) tracksDir.listFiles { f -> f.extension == "mp3" && f.length() > 0 }.orEmpty().forEach { add(it.nameWithoutExtension to Place.INTERNAL) }
-            if (target != Place.CARD && cardTracks != null) cardTracks.listFiles { f -> f.extension == CardStorage.EXTENSION && f.length() > 0 }.orEmpty().forEach { add(it.nameWithoutExtension to Place.CARD) }
-            if (target != Place.USB && usb?.present == true) usbFiles.keys.forEach { add(it to Place.USB) }
-        }
+        val sources = collectMoveSources(target, cardTracks)
         var moved = 0
         onProgress(0, sources.size)
         for ((id, from) in sources) {
-            val temp = File(if (target == Place.CARD) cardTracks!! else tracksDir, "$id.tmp")
-            try {
-                // The plain sound, wherever it is now
-                val plain: () -> InputStream = when (from) {
-                    Place.INTERNAL -> { -> internalFile(id).inputStream() }
-                    Place.CARD -> { -> CardStorage.decryptingStream(key!!, cardFile(cardTracks!!, id)) }
-                    Place.USB -> { -> CardStorage.decryptingStream(key!!, card.openSeekable(usbFiles.getValue(id).uri)) }
-                }
-                plain().use { input ->
-                    FileOutputStream(temp).use { fos ->
-                        if (target == Place.INTERNAL) input.copyTo(fos) else CardStorage.encrypting(key!!, fos).use { input.copyTo(it) }
-                    }
-                }
-                when (target) {
-                    Place.INTERNAL, Place.CARD -> {
-                        val dest = if (target == Place.INTERNAL) internalFile(id) else cardFile(cardTracks!!, id)
-                        if (dest.exists()) dest.delete()
-                        if (!temp.renameTo(dest)) {
-                            temp.copyTo(dest, overwrite = true)
-                            temp.delete()
-                        }
-                    }
-                    Place.USB -> {
-                        val written = usb!!.put(usbName(id)) { out -> temp.inputStream().use { it.copyTo(out) } }
-                        temp.delete()
-                        if (!written) error("The flash drive refused $id")
-                    }
-                }
-                // The quality note: on the card beside a card copy, otherwise in the app's own folder
-                val qualityDir = if (target == Place.CARD) cardTracks!! else tracksDir
-                val oldQualityDir = if (from == Place.CARD) cardTracks!! else tracksDir
-                if (qualityDir != oldQualityDir) {
-                    val quality = File(oldQualityDir, "$id.quality")
-                    if (quality.exists()) quality.copyTo(File(qualityDir, "$id.quality"), overwrite = true).also { quality.delete() }
-                }
-                when (from) {
-                    Place.INTERNAL -> internalFile(id).delete()
-                    Place.CARD -> cardFile(cardTracks!!, id).delete()
-                    Place.USB -> usb?.delete(usbFiles.getValue(id).uri)
-                }
-            } catch (e: CancellationException) {
-                temp.delete()
-                throw e
-            } catch (e: Exception) {
-                Log.w("TrackDownloadManager", "Move of $id failed", e)
-                temp.delete()
+            val ok = trackLocks.getOrPut(id) { Mutex() }.withLock {
+                moveSingleTrack(id, from, target, key, cardRef, cardTracks, usbRef)
+            }
+            if (!ok) {
                 updateCacheStats()
                 return@withContext false
             }
@@ -419,6 +399,125 @@ class TrackDownloadManager @Inject constructor(
         }
         updateCacheStats()
         true
+    }
+
+    private fun collectMoveSources(target: Place, cardTracks: File?): List<Pair<String, Place>> = buildList {
+        if (target != Place.INTERNAL) {
+            tracksDir.listFiles { f -> f.extension == "mp3" && f.length() > 0 }.orEmpty()
+                .forEach { add(it.nameWithoutExtension to Place.INTERNAL) }
+        }
+        if (target != Place.CARD && cardTracks != null) {
+            cardTracks.listFiles { f -> f.extension == CardStorage.EXTENSION && f.length() > 0 }.orEmpty()
+                .forEach { add(it.nameWithoutExtension to Place.CARD) }
+        }
+        if (target != Place.USB && usb?.present == true) {
+            usbFiles.keys.forEach { add(it to Place.USB) }
+        }
+    }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    private fun moveSingleTrack(
+        id: String,
+        from: Place,
+        target: Place,
+        key: ByteArray?,
+        cardRef: CardStorage?,
+        cardTracks: File?,
+        usbRef: UsbStorage?
+    ): Boolean {
+        val tempDir = if (target == Place.CARD) cardTracks ?: return false else tracksDir
+        val temp = File(tempDir, "$id.tmp")
+        val usbEntry = if (from == Place.USB) usbFiles[id] else null
+        if (from == Place.USB && usbEntry == null) return true
+        return try {
+            val input = openPlainForMove(id, from, key, cardRef, cardTracks, usbEntry) ?: return false
+            if (!writeTempForMove(input, temp, target, key)) return false
+            if (!commitMovedFile(id, target, temp, cardTracks, usbRef)) return false
+            moveQualitySidecar(id, from, target, cardTracks)
+            when (from) {
+                Place.INTERNAL -> internalFile(id).delete()
+                Place.CARD -> cardTracks?.let { cardFile(it, id).delete() }
+                Place.USB -> usbEntry?.let { usbRef?.delete(it.uri) }
+            }
+            true
+        } catch (e: CancellationException) {
+            temp.delete()
+            throw e
+        } catch (e: Exception) {
+            Log.w("TrackDownloadManager", "Move of $id failed", e)
+            temp.delete()
+            false
+        }
+    }
+
+    private fun writeTempForMove(input: InputStream, temp: File, target: Place, key: ByteArray?): Boolean {
+        val encKey = if (target == Place.INTERNAL) null else key ?: return false
+        input.use { stream -> copyToTempFile(stream, temp, encKey) }
+        return true
+    }
+
+    private fun copyToTempFile(stream: InputStream, temp: File, encKey: ByteArray?) {
+        FileOutputStream(temp).use { fos ->
+            if (encKey == null) {
+                stream.copyTo(fos)
+            } else {
+                CardStorage.encrypting(encKey, fos).use { stream.copyTo(it) }
+            }
+        }
+    }
+
+    private fun openPlainForMove(
+        id: String,
+        from: Place,
+        key: ByteArray?,
+        cardRef: CardStorage?,
+        cardTracks: File?,
+        usbEntry: UsbStorage.Entry?
+    ): InputStream? = when (from) {
+        Place.INTERNAL -> internalFile(id).takeIf { it.isFile }?.inputStream()
+        Place.CARD -> if (key != null && cardTracks != null) CardStorage.decryptingStream(key, cardFile(cardTracks, id)) else null
+        Place.USB -> if (key != null && cardRef != null && usbEntry != null) {
+            CardStorage.decryptingStream(key, cardRef.openSeekable(usbEntry.uri))
+        } else null
+    }
+
+    private fun commitMovedFile(
+        id: String,
+        target: Place,
+        temp: File,
+        cardTracks: File?,
+        usbRef: UsbStorage?
+    ): Boolean = when (target) {
+        Place.INTERNAL -> {
+            replaceAtomically(temp, internalFile(id))
+            true
+        }
+        Place.CARD -> {
+            val dir = cardTracks ?: return false
+            replaceAtomically(temp, cardFile(dir, id))
+            true
+        }
+        Place.USB -> {
+            val written = usbRef?.put(usbName(id)) { out -> temp.inputStream().use { it.copyTo(out) } } == true
+            temp.delete()
+            written
+        }
+    }
+
+    private fun moveQualitySidecar(id: String, from: Place, target: Place, cardTracks: File?) {
+        val qualityDir = if (target == Place.CARD) cardTracks ?: return else tracksDir
+        val oldQualityDir = if (from == Place.CARD) cardTracks ?: return else tracksDir
+        if (qualityDir == oldQualityDir) return
+        val quality = File(oldQualityDir, "$id.quality")
+        if (quality.exists()) quality.copyTo(File(qualityDir, "$id.quality"), overwrite = true).also { quality.delete() }
+    }
+
+    private fun replaceAtomically(temp: File, dest: File) {
+        val renamed = temp.renameTo(dest) || (dest.delete() && temp.renameTo(dest))
+        if (!renamed) {
+            temp.copyTo(dest, overwrite = true)
+            temp.delete()
+        }
     }
 
     /** The two-place move of before: to the card or back to the internal storage. */

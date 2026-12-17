@@ -76,7 +76,11 @@ class DeviceSignIn @Inject constructor(
         val request = Request.Builder().url(url).post(form).header("Accept", "application/json").build()
         client.newCall(request).execute().use { response ->
             val body = response.body.string()
-            if (response.code >= 500) throw IOException("Server error ${response.code}")
+            if (response.code == 429 || response.code >= 500) throw IOException("Server error ${response.code}")
+            val contentType = response.header("Content-Type").orEmpty()
+            if (response.code in 200..299 && (contentType.contains("text/html", ignoreCase = true) || body.trimStart().startsWith("<"))) {
+                throw IOException("Captive portal HTML response")
+            }
             return response.code to body
         }
     }

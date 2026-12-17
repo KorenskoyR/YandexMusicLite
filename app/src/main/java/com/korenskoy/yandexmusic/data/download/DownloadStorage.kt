@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -87,6 +88,7 @@ class DownloadStorage @Inject constructor(
     private val _state = MutableStateFlow(StorageStatus())
     val state: StateFlow<StorageStatus> = _state.asStateFlow()
     private var moveJob: Job? = null
+    private var refreshJob: Job? = null
 
     init {
         scope.launch { combine(card.wanted, card.chosen, usb.wanted, usb.folder) { _, _, _, _ -> }.collectLatest { refresh() } }
@@ -113,7 +115,9 @@ class DownloadStorage @Inject constructor(
 
     /** Looks at the card and the flash drive again (put in, taken out) and re-reads what is downloaded. */
     fun refresh() {
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            usb.invalidateCache()
             val cardUsable = card.cardUsable
             val usbThere = usb.present
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).resolveActivity(context.packageManager) != null
@@ -140,7 +144,6 @@ class DownloadStorage @Inject constructor(
                     candidatePaths = candidates
                 )
             }
-            usb.invalidateCache()
             downloads.refresh()
             roadReserve.refreshPlace()
         }
@@ -152,11 +155,13 @@ class DownloadStorage @Inject constructor(
     /** Switches where new downloads go and moves what is already downloaded there. */
     fun moveTo(place: Place) {
         if (moveJob?.isActive == true) return
-        if (!reachable(place)) {
-            refresh()
-            return
+        moveJob = scope.launch {
+            if (!reachable(place)) {
+                refresh()
+                return@launch
+            }
+            move(place)
         }
-        moveJob = scope.launch { move(place) }
     }
 
     private fun reachable(place: Place): Boolean = when (place) {
@@ -213,7 +218,7 @@ class DownloadStorage @Inject constructor(
             val onDrive = card.wanted.value && !usb.wanted.value
             val before = if (onDrive) card.cardTracksDir() else null
             settings.setCardRoot(path)
-            card.chosen.first { it == path }
+            withTimeoutOrNull(FLOW_WAIT_TIMEOUT_MS) { card.chosen.first { it == path } }
             val after = card.cardTracksDir()
             when {
                 !onDrive -> if (reachable(Place.CARD)) move(Place.CARD)
@@ -242,7 +247,7 @@ class DownloadStorage @Inject constructor(
             if (!usb.keep(tree)) return@launch
             settings.setUsbFolder(tree.toString())
             // The folder flow must see the new value before the move checks the drive
-            usb.folder.first { it == tree }
+            withTimeoutOrNull(FLOW_WAIT_TIMEOUT_MS) { usb.folder.first { it == tree } }
             moveTo(Place.USB)
         }
     }
@@ -250,6 +255,10 @@ class DownloadStorage @Inject constructor(
     private suspend fun choose(place: Place) {
         settings.setDownloadsOnUsb(place == Place.USB)
         settings.setDownloadsOnSdCard(place == Place.CARD)
+    }
+
+    private companion object {
+        const val FLOW_WAIT_TIMEOUT_MS = 3_000L
     }
 }
 

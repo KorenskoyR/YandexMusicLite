@@ -86,9 +86,14 @@ class CrashLogViewModel @Inject constructor(
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             runCatching {
-                context.startActivity(
-                    Intent.createChooser(send, context.getString(R.string.crash_log_send)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                val chooser = Intent.createChooser(send, context.getString(R.string.crash_log_send)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (streamUri != null) {
+                        clipData = ClipData.newRawUri("Crash report", streamUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                context.startActivity(chooser)
             }.onFailure { err ->
                 Log.w("CrashLogViewModel", "Share sheet failed, copying summary", err)
                 runCatching {

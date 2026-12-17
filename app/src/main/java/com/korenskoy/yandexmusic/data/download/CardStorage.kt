@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.system.ErrnoException
 import android.system.OsConstants
@@ -40,6 +41,8 @@ import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.security.KeyStore
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.CipherOutputStream
 import javax.crypto.KeyGenerator
@@ -194,6 +197,7 @@ class CardStorage(
         const val EXTENSION = "enc"
         private val PROBE = byteArrayOf(0x59, 0x4D, 0x4C)
         private const val IV_BYTES = 16
+        internal const val HEADER_IV_BYTES = IV_BYTES
 
         /** Maps an IOException (or nested ErrnoException) into an actionable PathCheck diagnosis. */
         internal fun classifyIoError(error: Throwable): PathCheck {
@@ -276,6 +280,7 @@ class CardStorage(
         private val buffer = ByteArray(64 * 1024)
 
         fun read(target: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
             val read = file.read(buffer, 0, minOf(length, buffer.size))
             if (read <= 0) return -1
             return cipher.update(buffer, 0, read, target, offset)
@@ -337,11 +342,19 @@ internal object AndroidKeystoreOps : KeystoreOps {
 
 internal class KeystoreKey(
     private val prefsProvider: () -> SharedPreferences,
-    private val ops: KeystoreOps = AndroidKeystoreOps
+    private val ops: KeystoreOps = AndroidKeystoreOps,
+    private val hasEncryptedFiles: () -> Boolean = { false }
 ) {
     constructor(context: Context) : this(
-        prefsProvider = { context.getSharedPreferences("card_storage", Context.MODE_PRIVATE) }
+        prefsProvider = { context.getSharedPreferences("card_storage", Context.MODE_PRIVATE) },
+        hasEncryptedFiles = { hasEncryptedFilesOnDisk(context.applicationContext) }
     )
+
+    private sealed interface UnwrapResult {
+        data class Ok(val bytes: ByteArray) : UnwrapResult
+        data object PermanentInvalid : UnwrapResult
+        data object TransientError : UnwrapResult
+    }
 
     private val prefs by lazy(prefsProvider)
 
@@ -353,14 +366,26 @@ internal class KeystoreKey(
         cachedKey?.let { return it }
         val saved = prefs.getString(KEY, null)
         if (saved != null) {
-            unwrapSavedKey(saved)?.let {
-                cachedKey = it
-                return it
+            when (val unwrapped = unwrapSavedKey(saved)) {
+                is UnwrapResult.Ok -> {
+                    cachedKey = unwrapped.bytes
+                    return unwrapped.bytes
+                }
+                UnwrapResult.TransientError -> {
+                    // Transient AndroidKeyStore failure: preserve wrapped_key and alias so existing .enc files survive.
+                    Log.w(CardStorage.TAG, "Transient Keystore error; keeping existing wrapped card key")
+                    return null
+                }
+                UnwrapResult.PermanentInvalid -> {
+                    if (hasEncryptedFiles()) {
+                        Log.e(CardStorage.TAG, "Card key permanently invalid while encrypted files exist; refusing to wipe key")
+                        return null
+                    }
+                    cachedKey = null
+                    prefs.edit(commit = true) { remove(KEY) }
+                    ops.deleteWrapper(ALIAS)
+                }
             }
-            // Corrupted wrapper / invalidated OEM Keystore entry: wipe old alias + wrapped key and regenerate cleanly.
-            cachedKey = null
-            prefs.edit(commit = true) { remove(KEY) }
-            ops.deleteWrapper(ALIAS)
         }
         generateAndWrapKey()?.let {
             cachedKey = it
@@ -381,16 +406,34 @@ internal class KeystoreKey(
         return fallback
     }
 
-    private fun unwrapSavedKey(saved: String): ByteArray? {
-        if (!ops.hasWrapper(ALIAS)) return null
-        val wrapper = ops.getOrCreateWrapper(ALIAS) ?: return null
-        return runCatching {
-            val bytes = Base64.decode(saved, Base64.NO_WRAP)
-            require(bytes.size > 12) { "Corrupt wrapped key length" }
-            ops.decrypt(wrapper, bytes)
-        }.onFailure { err ->
-            Log.w(CardStorage.TAG, "Keystore unwrap failed, rotating card key", err)
-        }.getOrNull()
+    private fun unwrapSavedKey(saved: String): UnwrapResult {
+        if (!ops.hasWrapper(ALIAS)) return UnwrapResult.PermanentInvalid
+        val wrapper = ops.getOrCreateWrapper(ALIAS) ?: return UnwrapResult.TransientError
+        val bytes = try {
+            Base64.decode(saved, Base64.NO_WRAP)
+        } catch (e: IllegalArgumentException) {
+            Log.w(CardStorage.TAG, "Corrupt base64 wrapped key", e)
+            return UnwrapResult.PermanentInvalid
+        }
+        if (bytes.size <= 12) return UnwrapResult.PermanentInvalid
+        return try {
+            UnwrapResult.Ok(ops.decrypt(wrapper, bytes))
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            Log.w(CardStorage.TAG, "Keystore wrapper permanently invalidated", e)
+            UnwrapResult.PermanentInvalid
+        } catch (e: AEADBadTagException) {
+            Log.w(CardStorage.TAG, "Wrapped key failed GCM authentication", e)
+            UnwrapResult.PermanentInvalid
+        } catch (e: BadPaddingException) {
+            Log.w(CardStorage.TAG, "Wrapped key padding invalid", e)
+            UnwrapResult.PermanentInvalid
+        } catch (e: IllegalArgumentException) {
+            Log.w(CardStorage.TAG, "Wrapped key malformed", e)
+            UnwrapResult.PermanentInvalid
+        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            Log.w(CardStorage.TAG, "Transient Keystore unwrap failure", e)
+            UnwrapResult.TransientError
+        }
     }
 
     private fun generateAndWrapKey(): ByteArray? {
@@ -414,6 +457,13 @@ internal class KeystoreKey(
         const val ALIAS = "yandex_music_lite_card"
         const val KEY = "wrapped_key"
         const val FALLBACK_KEY = "fallback_key"
+
+        fun hasEncryptedFilesOnDisk(context: Context): Boolean = runCatching {
+            context.getExternalFilesDirs(null).drop(1).filterNotNull().any { root ->
+                val tracks = File(root, "tracks")
+                tracks.isDirectory && tracks.list()?.any { it.endsWith(".${CardStorage.EXTENSION}") } == true
+            }
+        }.getOrDefault(false)
     }
 }
 
@@ -477,13 +527,28 @@ internal class EncryptedFileDataSource(private val card: CardStorage) : BaseData
             // The card or the flash drive was taken out
             throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
         }
-        val length = CardStorage.plainLength(raf.length)
+        val rawLength = try {
+            raf.length
+        } catch (e: Exception) {
+            runCatching { raf.close() }
+            throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        }
+        if (rawLength < CardStorage.HEADER_IV_BYTES) {
+            runCatching { raf.close() }
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        }
+        val length = CardStorage.plainLength(rawLength)
         if (dataSpec.position > length) {
-            raf.close()
+            runCatching { raf.close() }
             throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
+        reader = try {
+            CardStorage.decrypting(key, raf, dataSpec.position)
+        } catch (e: Exception) {
+            runCatching { raf.close() }
+            throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        }
         file = raf
-        reader = CardStorage.decrypting(key, raf, dataSpec.position)
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) minOf(dataSpec.length, length - dataSpec.position) else length - dataSpec.position
         opened = true
         transferStarted(dataSpec)

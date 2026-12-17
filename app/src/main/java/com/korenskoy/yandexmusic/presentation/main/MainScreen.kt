@@ -123,6 +123,10 @@ fun MainScreen(
     tabSignal: Pair<Int, String>? = null,
     /** The steering wheel's voice button: each new value listens once, whatever tab is open. */
     voiceSignal: Int = 0,
+    /** An update notification tap: each new value opens or checks updates bypassing the 6h schedule. */
+    openUpdateSignal: Int = 0,
+    /** Opens the account switcher/management dialog hosted above the Plus gate when provided. */
+    onOpenAccounts: (() -> Unit)? = null,
     accountVm: AccountViewModel = hiltViewModel(),
     searchVm: SearchViewModel = hiltViewModel(),
     playlistsVm: PlaylistsViewModel = hiltViewModel(),
@@ -172,6 +176,9 @@ fun MainScreen(
     val swipeToClose by viewModel.swipeToCloseMiniPlayer.collectAsStateWithLifecycle()
     val animationMode by viewModel.animationMode.collectAsStateWithLifecycle()
     var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openUpdateSignal) {
+        if (openUpdateSignal > 0) updateVm.openFromNotification()
+    }
     LaunchedEffect(openPlayerSignal) {
         if (openPlayerSignal == 0) return@LaunchedEffect
         // Opened from the notification, the widget or the assistant before the session is back (the app was closed):
@@ -226,6 +233,7 @@ fun MainScreen(
     // Nothing to show: a stale "expanded" would open an empty player with the next track
     LaunchedEffect(currentTrack == null) { if (currentTrack == null) isPlayerExpanded = false }
     var showAccountDialog by remember { mutableStateOf(false) }
+    val openAccounts = onOpenAccounts ?: { showAccountDialog = true }
     var showCrashLog by remember { mutableStateOf(false) }
     var startupPickerHandled by rememberSaveable { mutableStateOf(false) }
     var qualityDetails by remember { mutableStateOf<PlaybackController.QualityDetails?>(null) }
@@ -397,7 +405,7 @@ fun MainScreen(
                             MainTab.SEARCH -> SearchTab(viewModel, searchVm, catalogVm, now)
                             MainTab.LIBRARY -> LibraryTab(
                                 viewModel, accountVm, playlistsVm, updateVm, crashVm, now,
-                                onOpenAccounts = { showAccountDialog = true },
+                                onOpenAccounts = openAccounts,
                                 onOpenCrashLog = { showCrashLog = true },
                                 onAddAccount = onNavigateToAuth,
                                 onOpenAlbum = { id, title -> catalogVm.openAlbum(id, title) }
@@ -406,7 +414,7 @@ fun MainScreen(
                             MainTab.CAR -> CarTab(
                                 viewModel, radioVm, searchVm, catalogVm, now, progress, isLandscape, onExit = { chosenTab = previousTab },
                                 accountVm = accountVm, updateVm = updateVm, crashVm = crashVm,
-                                onOpenAccounts = { showAccountDialog = true },
+                                onOpenAccounts = openAccounts,
                                 onOpenCrashLog = { showCrashLog = true },
                                 onAddAccount = onNavigateToAuth,
                                 playlistsVm = playlistsVm,
@@ -558,14 +566,16 @@ fun MainScreen(
                     )
                 }
                 UpdateHost(updateVm)
-                AccountHost(
-                    accountVm,
-                    showManagement = showAccountDialog,
-                    onCloseManagement = { showAccountDialog = false },
-                    startupPickerHandled = startupPickerHandled,
-                    onStartupPickerHandled = { startupPickerHandled = true },
-                    onAddAccount = onNavigateToAuth
-                )
+                if (onOpenAccounts == null) {
+                    AccountHost(
+                        accountVm,
+                        showManagement = showAccountDialog,
+                        onCloseManagement = { showAccountDialog = false },
+                        startupPickerHandled = startupPickerHandled,
+                        onStartupPickerHandled = { startupPickerHandled = true },
+                        onAddAccount = onNavigateToAuth
+                    )
+                }
             }
         }
     }

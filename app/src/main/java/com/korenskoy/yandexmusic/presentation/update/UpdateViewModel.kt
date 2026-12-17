@@ -1,7 +1,8 @@
 package com.korenskoy.yandexmusic.presentation.update
 
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.drop
 import com.korenskoy.yandexmusic.data.updater.UpdateCheckWorker
 import com.korenskoy.yandexmusic.data.updater.UpdateSchedule
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /** In-app updates from GitHub releases: check, download (with the SHA-256 check) and install. */
@@ -76,45 +78,119 @@ class UpdateViewModel @Inject constructor(
     val permissionSettingsFailed: StateFlow<Boolean> = _permissionSettingsFailed.asStateFlow()
 
     private var downloadedApkFile: File? = null
+    private var pendingExpectedSha256: String? = null
+    private var checkJob: Job? = null
+    private var installJob: Job? = null
 
     init {
         // Silent check on launch, after a delay for network readiness
         viewModelScope.launch {
             delay(5000L)
-            if (settingsRepository.autoCheckUpdates.first()) checkForUpdates(silent = true)
-        }
-        // A check that failed (no network at that second: in a car it comes later) is made again once the network is
-        // back, not only at the next start, which on a head unit may be weeks away
-        networkMonitor.isConnectedFlow
-            .drop(1)
-            .filter { it }
-            .onEach {
-                if (settingsRepository.autoCheckUpdates.first() && UpdateSchedule.lastFailed(context)) {
-                    delay(NETWORK_SETTLE_MS)
-                    checkForUpdates(silent = true)
-                }
+            if (settingsRepository.autoCheckUpdates.first() && UpdateSchedule.dueNow(context)) {
+                checkForUpdates(silent = true)
             }
+        }
+        // Surface updates discovered by UpdateCheckWorker while the app is open.
+        updateManager.foundUpdate
+            .filterNotNull()
+            .onEach { available -> handleBackgroundUpdate(available) }
             .launchIn(viewModelScope)
+        // A check that failed (no network at that second: in a car it comes later) is made again once the network is
+        // back; collectLatest cancels the settle wait when connectivity drops again.
+        viewModelScope.launch {
+            networkMonitor.isConnectedFlow
+                .drop(1)
+                .distinctUntilChanged()
+                .collectLatest { connected ->
+                    if (connected && settingsRepository.autoCheckUpdates.first() && UpdateSchedule.lastFailed(context)) {
+                        delay(NETWORK_SETTLE_MS)
+                        checkForUpdates(silent = true)
+                    }
+                }
+        }
         settingsRepository.autoCheckUpdates
             .distinctUntilChanged()
             .onEach { enabled ->
                 if (enabled) UpdateCheckWorker.plan(context) else UpdateCheckWorker.cancel(context)
             }
             .launchIn(viewModelScope)
-        // Leftover update files and install sessions from an earlier run
+        // Leftover update files and install sessions from an earlier run; keep the APK if returning from permission settings.
         viewModelScope.launch(Dispatchers.IO) {
-            updateManager.cleanupUpdateFiles()
+            restorePendingPermissionApkOrClean()
             if (!installer.busy) installer.abandonLeftovers()
         }
         // A refused install is remembered too: next time the file is offered at once
         installer.state.onEach { state ->
             val version = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.versionName
-            if (state is InstallState.Failed && version != null) prefs.edit { putString(FAILED_VERSION, version) }
+            when (state) {
+                is InstallState.Confirming -> startWatchdog(CONFIRMING_TIMEOUT_MS)
+                is InstallState.Failed -> {
+                    watchdog?.cancel()
+                    if (version != null) prefs.edit { putString(FAILED_VERSION, version) }
+                }
+                is InstallState.NoAnswer, null -> watchdog?.cancel()
+                is InstallState.Started -> Unit
+            }
         }.launchIn(viewModelScope)
     }
 
+    private suspend fun handleBackgroundUpdate(available: UpdateCheckResult.UpdateAvailable) {
+        val busy = _downloadProgress.value in 0f..2f || installer.busy
+        if (busy) return
+        val skipped = settingsRepository.skippedUpdateVersion.first()
+        updateManager.consumeFoundUpdate()
+        if (skipped != available.versionName) {
+            _checkResult.value = available
+            _statusMessage.value = null
+        }
+    }
+
+    private suspend fun restorePendingPermissionApkOrClean() {
+        val pendingPerm = prefs.getBoolean(KEY_AWAITING_PERMISSION, false)
+        val pendingVersion = prefs.getString(KEY_PENDING_VERSION, null)
+        val apk = File(File(context.cacheDir, "updates"), GitHubUpdateManager.APK_NAME)
+        val hasPendingApk = pendingPerm && !pendingVersion.isNullOrBlank()
+        if (hasPendingApk && apk.isFile && apk.length() > 0L) {
+            val pendingSha = prefs.getString(KEY_PENDING_SHA256, null)
+            val pendingUrl = prefs.getString(KEY_PENDING_URL, "").orEmpty()
+            updateManager.cleanupUpdateFiles(preserveApk = true)
+            withContext(Dispatchers.Main.immediate) {
+                downloadedApkFile = apk
+                pendingExpectedSha256 = pendingSha
+                awaitingPermission = true
+                _downloadProgress.value = 2f
+                if (_checkResult.value == null) {
+                    _checkResult.value = UpdateCheckResult.UpdateAvailable(
+                        versionName = pendingVersion,
+                        title = "Yandex Music Lite v$pendingVersion",
+                        changelog = context.getString(R.string.update_notes_default),
+                        apkDownloadUrl = pendingUrl,
+                        apkSizeBytes = apk.length(),
+                        apkSha256 = pendingSha
+                    )
+                }
+            }
+            return
+        }
+        clearAwaitingPermission()
+        updateManager.cleanupUpdateFiles()
+    }
+
+    /** Called when the user taps the background update notification: bypasses the 6h schedule. */
+    fun openFromNotification() {
+        val pending = updateManager.consumeFoundUpdate()
+        if (pending != null) {
+            _checkResult.value = pending
+            _statusMessage.value = null
+            return
+        }
+        checkForUpdates(silent = false)
+    }
+
     fun checkForUpdates(silent: Boolean = false) {
-        viewModelScope.launch {
+        if (silent && checkJob?.isActive == true) return
+        checkJob?.cancel()
+        checkJob = viewModelScope.launch {
             if (!UpdatePolicy.allowAutoCheck(settingsRepository.autoCheckUpdates.first(), silent)) return@launch
             if (!silent) {
                 _statusMessage.value = context.getString(R.string.update_status_checking)
@@ -161,6 +237,7 @@ class UpdateViewModel @Inject constructor(
             }
             result.onSuccess { file ->
                 downloadedApkFile = file
+                pendingExpectedSha256 = expectedSha256
                 _downloadProgress.value = 2f
                 installDownloaded()
             }.onFailure { err ->
@@ -173,43 +250,44 @@ class UpdateViewModel @Inject constructor(
     fun installDownloaded(forceSystemInstall: Boolean = false) {
         val file = downloadedApkFile ?: return
         // One update, one install: a second press or event while one is under way starts nothing
-        if (installer.busy) return
+        if (installer.busy || installJob?.isActive == true) return
+        val expectedSha256 = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.apkSha256 ?: pendingExpectedSha256
 
-        // A broken, foreign or older package is never installed; forceSystemInstall only lets the
-        // system installer handle a signing-key change (it will ask the user to reinstall)
-        val preCheck = updateManager.checkApkCompatibility(file)
-        if (preCheck is ApkInstallPreCheck.CorruptedApk) {
-            _statusMessage.value = context.getString(R.string.update_status_package_failed, preCheck.reason)
-            return
-        }
-        if (!forceSystemInstall && preCheck is ApkInstallPreCheck.SignatureMismatch) {
-            _isSignatureMismatch.value = true
-            _statusMessage.value = context.getString(R.string.update_status_reinstall)
-            return
-        }
-
-        // A signing-key change needs the system's own "reinstall" path; otherwise the session, which answers back
-        if (preCheck is ApkInstallPreCheck.SignatureMismatch) {
-            updateManager.installApk(file).onFailure { err -> _statusMessage.value = err.localizedMessage }
-            return
-        }
-        if (!updateManager.canRequestPackageInstalls()) {
-            openInstallPermissionSettings()
-            if (!_permissionSettingsFailed.value) {
-                _statusMessage.value = context.getString(R.string.update_err_allow_install)
+        installJob = viewModelScope.launch {
+            // A broken, foreign or older package is never installed; forceSystemInstall only lets the
+            // system installer handle a signing-key change (it will ask the user to reinstall).
+            val preCheck = withContext(Dispatchers.IO) {
+                updateManager.checkApkCompatibility(file, expectedSha256)
             }
-            return
-        }
-        // Nothing playing holds the app while Android replaces it (a head unit's media source may restart it)
-        playbackController.pause()
-        playbackController.persistNow()
-        _statusMessage.value = null
-        viewModelScope.launch {
+            if (preCheck is ApkInstallPreCheck.CorruptedApk) {
+                _statusMessage.value = context.getString(R.string.update_status_package_failed, preCheck.reason)
+                return@launch
+            }
+            if (!forceSystemInstall && preCheck is ApkInstallPreCheck.SignatureMismatch) {
+                _isSignatureMismatch.value = true
+                _statusMessage.value = context.getString(R.string.update_status_reinstall)
+                return@launch
+            }
+            if (preCheck is ApkInstallPreCheck.SignatureMismatch) {
+                updateManager.installApk(file).onFailure { err -> _statusMessage.value = err.localizedMessage }
+                return@launch
+            }
+            if (!updateManager.canRequestPackageInstalls()) {
+                openInstallPermissionSettings()
+                if (!_permissionSettingsFailed.value) {
+                    _statusMessage.value = context.getString(R.string.update_err_allow_install)
+                }
+                return@launch
+            }
+            // Nothing playing holds the app while Android replaces it (a head unit's media source may restart it)
+            playbackController.pause()
+            playbackController.persistNow()
+            _statusMessage.value = null
             installer.install(file)
                 .onSuccess {
                     // No confirmation asked within a moment: it installs by itself, so the clock starts now
                     delay(CONFIRM_GRACE_MS)
-                    if (installer.state.value == InstallState.Started) startWatchdog()
+                    if (installer.state.value == InstallState.Started) startWatchdog(NO_ANSWER_MS)
                 }
                 .onFailure {
                     // A unit that refuses sessions: the system installer the old way
@@ -226,7 +304,11 @@ class UpdateViewModel @Inject constructor(
     fun onAppResumed() {
         _hasInstallPermission.value = updateManager.canRequestPackageInstalls()
         if (_hasInstallPermission.value) _permissionSettingsFailed.value = false
-        if (installer.state.value == InstallState.Confirming) startWatchdog()
+        installer.flushPendingConfirmation()
+        if (installer.state.value == InstallState.Confirming) {
+            watchdog?.cancel()
+            startWatchdog(NO_ANSWER_MS)
+        }
         // Open for long (a head unit's app runs for days): looked for again, quietly, every few hours
         val busy = _downloadProgress.value in 0f..2f || installer.busy
         if (!busy && UpdateSchedule.dueNow(context)) {
@@ -236,7 +318,7 @@ class UpdateViewModel @Inject constructor(
         }
         // Back from the permission screen the app sent the user to: the install goes on, once
         if (InstallGate.installOnReturn(awaitingPermission, _downloadProgress.value >= 2f, updateManager.canRequestPackageInstalls(), installer.busy)) {
-            awaitingPermission = false
+            clearAwaitingPermission()
             installDownloaded()
         }
     }
@@ -244,11 +326,11 @@ class UpdateViewModel @Inject constructor(
     /** The app sent the user to "allow installs from this source": only that return continues the install. */
     private var awaitingPermission = false
 
-    private fun startWatchdog() {
+    private fun startWatchdog(timeoutMs: Long = NO_ANSWER_MS) {
         if (watchdog?.isActive == true) return
         val version = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.versionName
         watchdog = viewModelScope.launch {
-            delay(NO_ANSWER_MS)
+            delay(timeoutMs)
             installer.noAnswer()
             if (installer.state.value == InstallState.NoAnswer && version != null) prefs.edit { putString(FAILED_VERSION, version) }
         }
@@ -284,13 +366,32 @@ class UpdateViewModel @Inject constructor(
 
     fun openInstallPermissionSettings() {
         awaitingPermission = true
+        val available = _checkResult.value as? UpdateCheckResult.UpdateAvailable
+        prefs.edit {
+            putBoolean(KEY_AWAITING_PERMISSION, true)
+            if (available != null) {
+                putString(KEY_PENDING_VERSION, available.versionName)
+                putString(KEY_PENDING_SHA256, available.apkSha256)
+                putString(KEY_PENDING_URL, available.apkDownloadUrl)
+            }
+        }
         val opened = updateManager.openInstallPermissionSettings()
         if (!opened) {
-            awaitingPermission = false
+            clearAwaitingPermission()
             _permissionSettingsFailed.value = true
             _statusMessage.value = context.getString(R.string.update_err_settings_unavailable)
         } else {
             _permissionSettingsFailed.value = false
+        }
+    }
+
+    private fun clearAwaitingPermission() {
+        awaitingPermission = false
+        prefs.edit {
+            remove(KEY_AWAITING_PERMISSION)
+            remove(KEY_PENDING_VERSION)
+            remove(KEY_PENDING_SHA256)
+            remove(KEY_PENDING_URL)
         }
     }
 
@@ -314,8 +415,10 @@ class UpdateViewModel @Inject constructor(
 
     fun dismiss() {
         // Closing the window stops a download in flight: it used to run on to the end unseen
-        awaitingPermission = false
+        clearAwaitingPermission()
         watchdog?.cancel()
+        installJob?.cancel()
+        installJob = null
         installer.reset()
         downloadJob?.cancel()
         downloadJob = null
@@ -327,6 +430,10 @@ class UpdateViewModel @Inject constructor(
 
     private companion object {
         const val PREFS = "update_install"
+        const val KEY_AWAITING_PERMISSION = "awaiting_permission"
+        const val KEY_PENDING_VERSION = "pending_version"
+        const val KEY_PENDING_SHA256 = "pending_sha256"
+        const val KEY_PENDING_URL = "pending_url"
 
         /** The network that came back is given this long before the check goes out. */
         private const val NETWORK_SETTLE_MS = 10_000L
@@ -337,5 +444,8 @@ class UpdateViewModel @Inject constructor(
 
         /** An install that has not finished this long after it was confirmed has hung. */
         const val NO_ANSWER_MS = 120_000L
+
+        /** Upper bound while the confirmation dialog is open before releasing the busy session. */
+        const val CONFIRMING_TIMEOUT_MS = 5 * 60_000L
     }
 }

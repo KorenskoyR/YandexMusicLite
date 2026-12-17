@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -98,7 +99,7 @@ class ProfileSettingsMigrationTest {
         auth.setActive(accB)
         assertEquals(3, settings.crossfadeSeconds.first())
         assertEquals(AppThemeMode.DARK, settings.themeMode.first())
-        assertFalse(eq.state.value.settings.enabled)
+        assertFalse(withTimeout(2_000L) { eq.state.first { !it.settings.enabled } }.settings.enabled)
         assertEquals(emptySet<String>(), radio.favoriteStationIds.first())
         assertEquals(null, radio.lastStationId.first())
 
@@ -122,7 +123,8 @@ class ProfileSettingsMigrationTest {
         auth.setActive(accA)
         assertEquals(9, settings.crossfadeSeconds.first())
         assertEquals(AppThemeMode.LIGHT, settings.themeMode.first())
-        assertEquals(4.5f, eq.state.value.settings.gains[0], 0.01f)
+        val restoredGain = withTimeout(2_000L) { eq.state.first { it.settings.enabled } }.settings.gains[0]
+        assertEquals(4.5f, restoredGain, 0.01f)
         assertTrue("frisky" in radio.favoriteStationIds.first())
         assertEquals("content://usb/tree/1", settings.usbFolder.first())
     }

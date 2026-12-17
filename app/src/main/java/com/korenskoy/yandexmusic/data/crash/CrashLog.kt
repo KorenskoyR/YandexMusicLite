@@ -6,7 +6,10 @@ import android.os.Build
 import com.korenskoy.yandexmusic.BuildConfig
 import com.korenskoy.yandexmusic.data.player.AppPresence
 import com.korenskoy.yandexmusic.data.player.CallAndAssistantWatch
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
@@ -49,6 +52,12 @@ object CrashLog {
 
     fun record(context: Context, thread: Thread, error: Throwable, now: Date = Date()) {
         val dir = File(context.filesDir, DIR).apply { mkdirs() }
+        val target = File(dir, "crash_%015d.txt".format(Locale.US, now.time))
+        if (error is OutOfMemoryError) {
+            recordMinimalOom(target, thread, error, now)
+            pruneOldReports(dir)
+            return
+        }
         val rawStack = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
         val stack = truncateStackTrace(rawStack)
         val text = buildString {
@@ -70,10 +79,40 @@ object CrashLog {
                 append(it)
             }
         }
-        File(dir, "crash_" + now.time + ".txt").writeText(redact(text))
-        // The oldest reports go first
-        dir.listFiles()?.sortedByDescending { it.name }?.drop(MAX_REPORTS)?.forEach { it.delete() }
+        target.writeText(redact(text))
+        pruneOldReports(dir)
     }
+
+    private fun recordMinimalOom(target: File, thread: Thread, error: OutOfMemoryError, now: Date) {
+        BufferedWriter(OutputStreamWriter(FileOutputStream(target), Charsets.UTF_8), 2048).use { w ->
+            w.write("Time: ")
+            w.write(now.time.toString())
+            w.newLine()
+            w.write("Version: ")
+            w.write(BuildConfig.VERSION_NAME)
+            w.newLine()
+            w.write("Thread: ")
+            w.write(thread.name)
+            w.newLine()
+            w.newLine()
+            val pw = PrintWriter(w)
+            pw.println(error.javaClass.name)
+            val trace = error.stackTrace
+            val limit = minOf(trace.size, 64)
+            for (i in 0 until limit) {
+                pw.print("\tat ")
+                pw.println(trace[i].toString())
+            }
+            pw.flush()
+        }
+    }
+
+    private fun pruneOldReports(dir: File) {
+        dir.listFiles()?.sortedByDescending(::reportTimestamp)?.drop(MAX_REPORTS)?.forEach { it.delete() }
+    }
+
+    private fun reportTimestamp(file: File): Long =
+        file.name.removePrefix("crash_").removeSuffix(".txt").toLongOrNull() ?: file.lastModified()
 
     /** "Память: свободно 812 МБ из 3 712, мало: нет; приложение 143 из 512 МБ". */
     private fun memoryLine(context: Context): String {
@@ -95,9 +134,9 @@ object CrashLog {
     /** Newest first. */
     fun reports(context: Context): List<Report> =
         File(context.filesDir, DIR).listFiles { f -> f.name.startsWith("crash_") }.orEmpty()
-            .sortedByDescending { it.name }
+            .sortedByDescending(::reportTimestamp)
             .map { file ->
-                val time = file.name.removePrefix("crash_").removeSuffix(".txt").toLongOrNull()?.let { Date(it) } ?: Date(file.lastModified())
+                val time = Date(reportTimestamp(file))
                 val summary = file.useLines { lines -> lines.dropWhile { it.isNotBlank() }.firstOrNull { it.isNotBlank() } }.orEmpty()
                 Report(file, time, summary)
             }
@@ -107,6 +146,7 @@ object CrashLog {
 
     fun clear(context: Context) {
         File(context.filesDir, DIR).deleteRecursively()
+        File(File(context.cacheDir, "updates"), "crash_report.txt").delete()
     }
 
     /** Records a caught critical error into the playback journal (with OAuth token redaction). */
@@ -136,9 +176,17 @@ object CrashLog {
         }
     }
 
-    /** OAuth tokens (y0_…, "OAuth …", access_token=…) never get into a report. */
+    private val yandexTokenRegex = Regex("""\b(y\d_|AQAD)[A-Za-z0-9_\-]+""")
+    private val authSchemeRegex = Regex("""(?i)\b(OAuth|Bearer)\s+[A-Za-z0-9_\-.]+""")
+    private val sensitiveHeaderRegex = Regex("""(?im)^(\s*(?:Authorization|Cookie|Set-Cookie)\s*:\s*).+$""")
+    private val sensitiveParamRegex = Regex(
+        """(?i)\b(access_token|refresh_token|client_secret|device_code|encraw_key|sign|Session_id|sessionid2)\s*=\s*[^&\s;'"\r\n]+"""
+    )
+
+    /** OAuth tokens, headers, cookies and sensitive query/fragment parameters never get into a report. */
     internal fun redact(text: String): String = text
-        .replace(Regex("""\by0_[A-Za-z0-9_\-]+"""), "y0_***")
-        .replace(Regex("""(?i)(OAuth\s+)[A-Za-z0-9_\-.]+"""), "$1***")
-        .replace(Regex("""(?i)(access_token=)[^&\s]+"""), "$1***")
+        .replace(yandexTokenRegex) { m -> m.groupValues[1] + "***" }
+        .replace(authSchemeRegex, "$1 ***")
+        .replace(sensitiveHeaderRegex, "$1***")
+        .replace(sensitiveParamRegex, "$1=***")
 }

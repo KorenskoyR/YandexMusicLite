@@ -175,6 +175,9 @@ interface SettingsRepository {
     /** Removes all per-profile settings belonging to [uid] without touching device-wide storage paths. */
     suspend fun clearProfileSettings(uid: String) {}
 
+    /** Copies any per-profile settings saved under provisional [oldUid] to resolved [newUid] and clears [oldUid]. */
+    suspend fun migrateProfile(oldUid: String, newUid: String) {}
+
     companion object {
         const val MAX_SAFE_INSET_DP = 1200
         const val DEFAULT_CROSSFADE_SECONDS = 3

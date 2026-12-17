@@ -60,7 +60,10 @@ object NetworkModule {
         val cache = Cache(File(context.cacheDir, "http_cache"), cacheSize)
 
         return OkHttpClient.Builder()
-            .addInterceptor { chain ->
+            .addInterceptor(authInterceptor)
+            .addInterceptor(loggingInterceptor)
+            // Network interceptor so cached OkHttp responses never rewind TimeSync with stale Date headers.
+            .addNetworkInterceptor { chain ->
                 val request = chain.request()
                 val response = chain.proceed(request)
                 if (AuthInterceptor.isYandexHost(request.url.host)) {
@@ -68,8 +71,6 @@ object NetworkModule {
                 }
                 response
             }
-            .addInterceptor(authInterceptor)
-            .addInterceptor(loggingInterceptor)
             .connectionPool(ConnectionPool(5, 3, TimeUnit.MINUTES))
             .cache(cache)
             .connectTimeout(15, TimeUnit.SECONDS)
