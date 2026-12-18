@@ -406,7 +406,13 @@ class WidgetRenderAuditTest {
             intArrayOf(280, 68, 280, 144, 136, 144),
             intArrayOf(580, 124, 580, 268, 268, 268),
             intArrayOf(500, 112, 500, 232, 232, 232),
-            intArrayOf(420, 96, 420, 208, 200, 208)
+            intArrayOf(420, 96, 420, 208, 200, 208),
+            // Compact 4x1 Issue #67 grids (keep synced with devices_and_dpi.json for CI without .gemini/)
+            intArrayOf(250, 40, 250, 110, 110, 110),
+            intArrayOf(280, 44, 280, 144, 136, 144),
+            intArrayOf(320, 48, 320, 150, 150, 150),
+            intArrayOf(320, 56, 320, 160, 160, 160),
+            intArrayOf(360, 48, 360, 150, 150, 150)
         )
         val out = linkedSetOf<Profile>()
         for (g in grids) {
@@ -428,6 +434,11 @@ class WidgetRenderAuditTest {
             Profile("line", 320, 72),
             Profile("line", 250, 64),
             Profile("line", 180, 60),
+            Profile("line", 250, 40),
+            Profile("line", 280, 44),
+            Profile("line", 320, 48),
+            Profile("line", 320, 56),
+            Profile("line", 360, 48),
             Profile("player", 472, 353),
             Profile("player", 540, 250),
             Profile("player", 320, 160),
@@ -445,6 +456,8 @@ class WidgetRenderAuditTest {
             Profile("cover", 110, 110)
         )
         val lightCaptureTargets = setOf(
+            Profile("line", 250, 40),
+            Profile("line", 320, 48),
             Profile("line", 320, 72),
             Profile("line", 472, 157),
             Profile("player", 320, 160),
@@ -473,7 +486,8 @@ class WidgetRenderAuditTest {
                     "player" -> true
                     else -> p.w >= 160 && p.h >= 160
                 }
-                val captureWave = (stateName == "nothing" || stateName == "nothing_light") && p == Profile("player", 472, 353)
+                val captureWave = (stateName == "nothing" || stateName == "nothing_light") &&
+                    (p == Profile("player", 472, 353) || p == Profile("line", 250, 40))
                 val targetSet = if (now.isLightTheme) lightCaptureTargets else captureTargets
                 val capture = (doCapture || captureWave) && p in targetSet &&
                     !(stateName == "playing_light" && p !in lightCaptureTargets)

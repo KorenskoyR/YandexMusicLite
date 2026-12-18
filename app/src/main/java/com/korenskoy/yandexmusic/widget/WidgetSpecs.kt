@@ -99,33 +99,40 @@ private val COVER_STAGES = listOf(COVER_LARGE, COVER_MEDIUM, COVER_COMPACT, COVE
 
 internal fun lineSpec(w: Float, h: Float, fontScale: Float, hasTrack: Boolean, canReact: Boolean): LineSpec {
     val cardH = minOf(h, 96f)
+    val compact = cardH < 58f
     val padV = when {
         cardH >= 80f -> 10f
         cardH >= 58f -> 8f
-        else -> 5f
+        cardH >= 48f -> 4f
+        else -> 2f
     }
     val padH = if (cardH >= 80f) 12f else 10f
     val inner = (cardH - 2f * padV).coerceAtLeast(28f)
     val avail = (w - 2f * padH).coerceAtLeast(36f)
     val coverGap = if (w >= 340f) 12f else 10f
     val gap = if (w >= 340f) 6f else 4f
+    val compactKnob = minOf(inner, (cardH * 0.75f).toInt().toFloat().coerceIn(28f, 36f))
+    val compactChip = minOf(inner, (compactKnob - 4f).coerceIn(24f, 32f))
+    val compactCover = minOf(inner, (cardH - 8f).coerceIn(28f, 40f))
+    val titleH = widgetLineDp(15f, fontScale)
+    val artistH = widgetLineDp(12f, fontScale)
 
     if (!hasTrack) {
-        val knob = (inner * 0.72f).coerceIn(36f, 50f).coerceAtMost(avail)
+        val knob = (if (compact) compactKnob else (inner * 0.72f).coerceIn(36f, 50f)).coerceAtMost(avail)
         val textAvail = (avail - knob - 8f).coerceAtLeast(0f)
         val showText = avail - knob - 8f >= 64f
-        val showArtist = showText && widgetLineDp(15f, fontScale) + widgetLineDp(12f, fontScale) <= inner
+        val showArtist = showText && (!compact || cardH >= 48f) && titleH + artistH <= inner
         return LineSpec(
-            padH = padH, padV = padV, cardH = cardH, knob = knob, chip = 34f, cover = 0f,
+            padH = padH, padV = padV, cardH = cardH, knob = knob, chip = if (compact) compactChip else 34f, cover = 0f,
             coverGap = coverGap, gap = gap, showCover = false, showHeart = false,
             showPrev = false, showNext = false, showText = showText, showArtist = showArtist,
             showProgress = false, textW = textAvail
         )
     }
 
-    var knob = (inner * 0.72f).coerceIn(36f, 50f)
-    var chip = (knob - 8f).coerceIn(32f, 42f)
-    var cover = inner.coerceIn(36f, 76f)
+    var knob = if (compact) compactKnob else (inner * 0.72f).coerceIn(36f, 50f)
+    var chip = if (compact) compactChip else (knob - 8f).coerceIn(32f, 42f)
+    var cover = if (compact) compactCover else inner.coerceIn(36f, 76f)
     var showHeart = canReact
     var showCover = true
     var showPrev = true
@@ -152,15 +159,13 @@ internal fun lineSpec(w: Float, h: Float, fontScale: Float, hasTrack: Boolean, c
     if (avail - fixedW() < minTitleBudget) showCover = false
     if (avail - fixedW() < 64f) showPrev = false
     if (avail - fixedW() < 64f) {
-        knob = 36f
-        chip = 32f
+        knob = minOf(knob, 36f)
+        chip = minOf(chip, 32f)
     }
 
     val textW = (avail - fixedW()).coerceAtLeast(0f)
-    val titleH = widgetLineDp(15f, fontScale)
-    val artistH = widgetLineDp(12f, fontScale)
-    val showProgress = titleH + artistH + 9f <= inner
-    val showArtist = showProgress || titleH + artistH <= inner
+    val showProgress = (!compact || cardH >= 54f) && titleH + artistH + 9f <= inner
+    val showArtist = (!compact || cardH >= 48f) && (showProgress || titleH + artistH <= inner)
     return LineSpec(
         padH = padH, padV = padV, cardH = cardH, knob = knob, chip = chip, cover = cover,
         coverGap = coverGap, gap = gap, showCover = showCover, showHeart = showHeart,

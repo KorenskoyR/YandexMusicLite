@@ -22,11 +22,24 @@ class WidgetSpecTest {
                             val sp = lineSpec(w.toFloat(), h.toFloat(), fs, hasTrack, canReact)
                             assertTrue("cardH <= 96 for $w x $h", sp.cardH <= 96f)
                             assertTrue("cardH <= h for $w x $h", sp.cardH <= h + 0.01f)
-                            assertTrue("knob in 36..50 for $w x $h", sp.knob in 36f..50f)
+                            val inner = sp.cardH - 2f * sp.padV
+                            assertTrue("2*padV + inner <= cardH for $w x $h", 2f * sp.padV + inner <= sp.cardH + 0.01f)
+                            assertTrue("knob ${sp.knob} <= inner $inner for $w x $h", sp.knob <= inner + 0.01f)
+                            if (sp.showCover) assertTrue("cover ${sp.cover} <= inner $inner for $w x $h", sp.cover <= inner + 0.01f)
+                            if (sp.cardH < 58f) {
+                                assertTrue("compact knob ${sp.knob} in 28..36 for $w x $h", sp.knob in 28f..36f)
+                                assertTrue("compact knob ${sp.knob} <= 0.76*cardH for $w x $h", sp.knob <= sp.cardH * 0.76f + 0.01f)
+                                if (sp.showHeart || sp.showPrev || sp.showNext) {
+                                    assertTrue("compact chip ${sp.chip} in 24..32 for $w x $h", sp.chip in 24f..32f)
+                                    assertTrue("compact chip ${sp.chip} <= inner $inner for $w x $h", sp.chip <= inner + 0.01f)
+                                }
+                            } else {
+                                assertTrue("knob in 36..50 for $w x $h", sp.knob in 36f..50f)
+                                if (sp.showHeart) assertTrue("chip >= 32", sp.chip >= 32f)
+                                if (sp.showPrev) assertTrue("prev chip >= 32", sp.chip >= 32f)
+                                if (sp.showNext) assertTrue("next chip >= 32", sp.chip >= 32f)
+                            }
                             if (sp.showHeart) assertTrue("heart only with canReact", canReact && hasTrack)
-                            if (sp.showHeart) assertTrue("chip >= 32", sp.chip >= 32f)
-                            if (sp.showPrev) assertTrue("prev chip >= 32", sp.chip >= 32f)
-                            if (sp.showNext) assertTrue("next chip >= 32", sp.chip >= 32f)
                             if (hasTrack) {
                                 val usedW = 2f * sp.padH +
                                     (if (sp.showCover) sp.cover + sp.coverGap else 0f) +
@@ -137,6 +150,23 @@ class WidgetSpecTest {
         // Player 250x110: symmetric 3 bottom buttons + header heart + artist visible
         val p250 = playerSpec(250f, 110f, 1.0f, canReact = true, isRadio = false)
         assertTrue("250x110 keeps symmetric buttons and artist", !p250.showDislike && !p250.showLike && p250.headerLike && p250.showArtist)
+
+        // Compact 4x1 Issue #67 heights (40..56 dp)
+        for ((cw, ch) in listOf(250 to 40, 280 to 44, 320 to 48, 320 to 56, 360 to 48)) {
+            val sp = lineSpec(cw.toFloat(), ch.toFloat(), 1.0f, hasTrack = true, canReact = true)
+            val inner = sp.cardH - 2f * sp.padV
+            assertTrue("$cw x $ch knob=${sp.knob} <= inner=$inner", sp.knob <= inner)
+            assertTrue("$cw x $ch knob=${sp.knob} <= 0.76*h", sp.knob <= ch * 0.76f)
+            assertTrue("$cw x $ch chip=${sp.chip} <= inner=$inner", sp.chip <= inner)
+            assertTrue("$cw x $ch cover=${sp.cover} <= inner=$inner", sp.cover <= inner)
+            assertTrue("$cw x $ch showCover && showPrev && showNext", sp.showCover && sp.showPrev && sp.showNext)
+            val empty = lineSpec(cw.toFloat(), ch.toFloat(), 1.0f, hasTrack = false, canReact = false)
+            assertTrue("$cw x $ch empty knob=${empty.knob} <= inner=$inner", empty.knob <= inner)
+            assertTrue("$cw x $ch empty showText", empty.showText)
+        }
+        assertFalse("250x40 hides artist", lineSpec(250f, 40f, 1.0f, hasTrack = true, canReact = true).showArtist)
+        assertTrue("320x48 shows artist", lineSpec(320f, 48f, 1.0f, hasTrack = true, canReact = true).showArtist)
+        assertTrue("320x56 shows progress", lineSpec(320f, 56f, 1.0f, hasTrack = true, canReact = true).showProgress)
 
         // Line 250x64: text gets >= 64 dp; Line 472x157 shows heart + proportioned knob
         val l250 = lineSpec(250f, 64f, 1.0f, hasTrack = true, canReact = true)
