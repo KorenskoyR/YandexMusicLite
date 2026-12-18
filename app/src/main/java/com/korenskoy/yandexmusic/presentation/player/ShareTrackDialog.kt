@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -141,8 +142,9 @@ fun ShareTrackDialog(
             contentAlignment = Alignment.Center
         ) {
             val compactWidth = maxWidth < 340.dp
+            val wrapUrl = maxWidth < 360.dp
             val compactHeight = maxHeight < 460.dp
-            val qrSize = if (compactHeight) 144.dp else 184.dp
+            val qrSize = minOf(if (compactHeight) 144.dp else 184.dp, (maxWidth - 60.dp).coerceAtLeast(100.dp))
             val coverUrl = track.coverUri.toCoverUrl(CoverSize.Small)
 
             AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
@@ -251,13 +253,16 @@ fun ShareTrackDialog(
 
                 Spacer(Modifier.height(if (compactHeight) 10.dp else 14.dp))
 
+                val linkShape = if (wrapUrl) RoundedCornerShape(20.dp) else CircleShape
+                val copyButtonLabel = stringResource(R.string.share_track_copy)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(CircleShape)
+                        .heightIn(min = 44.dp)
+                        .clip(linkShape)
                         .background(palette.pillFill)
-                        .border(1.dp, palette.glassBorder, CircleShape)
-                        .clickable(role = Role.Button, onClick = copyAction)
+                        .border(1.dp, palette.glassBorder, linkShape)
+                        .clickable(role = Role.Button, onClickLabel = copyButtonLabel, onClick = copyAction)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -265,14 +270,15 @@ fun ShareTrackDialog(
                         text = url,
                         color = palette.textSecondary,
                         fontSize = 12.sp,
-                        maxLines = 1,
+                        lineHeight = 16.sp,
+                        maxLines = if (wrapUrl) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = stringResource(R.string.share_track_copy),
+                        contentDescription = copyButtonLabel,
                         tint = palette.textPrimary,
                         modifier = Modifier.size(16.dp)
                     )

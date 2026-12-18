@@ -123,9 +123,11 @@ internal fun ColumnScope.SupportPage() {
                 UsdtCard(QR_WIDE, stacked = true, modifier = Modifier.weight(1f))
             }
         } else {
+            val stacked = maxWidth < STACK_CARD
+            val qr = if (stacked) (maxWidth - 40.dp).coerceIn(QR_MIN, QR_NARROW) else QR_NARROW
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                YooMoneyCard(QR_NARROW, stacked = false, modifier = Modifier.fillMaxWidth())
-                UsdtCard(QR_NARROW, stacked = false, modifier = Modifier.fillMaxWidth())
+                YooMoneyCard(qr, stacked = stacked, modifier = Modifier.fillMaxWidth())
+                UsdtCard(qr, stacked = stacked, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -295,7 +297,9 @@ private fun copyAddress(context: Context): Boolean {
 }
 
 private val WIDE = 560.dp
+private val STACK_CARD = 250.dp
 private val ONE_LINE = 300.dp
 private val QR_WIDE = 168.dp
 private val QR_NARROW = 128.dp
+private val QR_MIN = 96.dp
 private const val COPIED_MS = 2_500L
