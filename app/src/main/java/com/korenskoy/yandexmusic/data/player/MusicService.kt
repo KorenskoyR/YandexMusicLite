@@ -64,7 +64,11 @@ import com.korenskoy.yandexmusic.data.start.BackgroundStartMode
 import com.korenskoy.yandexmusic.data.start.StartBackgroundCoordinator
 
 internal object MusicServiceFocusRules {
+    private const val LOW_VOLUME_LOG_THRESHOLD = 0.05f
+
     fun shouldHoldFocus(isPlaying: Boolean, isStarting: Boolean): Boolean = isPlaying || isStarting
+
+    fun shouldLogExternalVolume(volume: Float): Boolean = volume < LOW_VOLUME_LOG_THRESHOLD
 }
 
 internal object ForegroundPromiseRules {
@@ -787,10 +791,45 @@ class MusicService : MediaLibraryService() {
             override fun seekToNextMediaItem() {
                 seekToNext()
             }
+            override fun setVolume(volume: Float) {
+                if (MusicServiceFocusRules.shouldLogExternalVolume(volume)) {
+                    logExternalVolumeChange("setVolume=$volume")
+                }
+                super.setVolume(volume)
+            }
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun setDeviceVolume(volume: Int) {
+                if (volume <= 0) logExternalVolumeChange("setDeviceVolume=$volume")
+                @Suppress("DEPRECATION")
+                super.setDeviceVolume(volume)
+            }
+            override fun setDeviceVolume(volume: Int, flags: Int) {
+                if (volume <= 0) logExternalVolumeChange("setDeviceVolume=$volume flags=$flags")
+                super.setDeviceVolume(volume, flags)
+            }
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun setDeviceMuted(muted: Boolean) {
+                if (muted) logExternalVolumeChange("setDeviceMuted=true")
+                @Suppress("DEPRECATION")
+                super.setDeviceMuted(muted)
+            }
+            override fun setDeviceMuted(muted: Boolean, flags: Int) {
+                if (muted) logExternalVolumeChange("setDeviceMuted=true flags=$flags")
+                super.setDeviceMuted(muted, flags)
+            }
             override fun seekToPreviousMediaItem() {
                 seekToPrevious()
             }
         }
+    }
+
+    private fun logExternalVolumeChange(change: String) {
+        val pkg = mediaLibrarySession?.controllerForCurrentRequest?.packageName ?: "unknown"
+        journal.record(
+            PlaybackJournal.Kind.SERVICE,
+            title = playbackController.currentTrack.value?.title,
+            detail = "ext $change · $pkg"
+        )
     }
 
     private fun sendLegacyMediaBroadcast(action: String, track: TrackDetailsDto, playing: Boolean) {

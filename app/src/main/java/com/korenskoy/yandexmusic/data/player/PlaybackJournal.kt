@@ -21,20 +21,32 @@ class PlaybackJournal private constructor(
     private val store: JournalStore?,
     /** How the app's previous run ended, if it ended after the given time; null when Android does not say. */
     private val exitSince: (Long) -> ProcessExit?,
-    loadAsync: Boolean
+    loadAsync: Boolean,
+    private val streamVolumeProvider: () -> Pair<Int, Int>? = { null }
 ) {
     constructor(
         now: () -> Long = System::currentTimeMillis,
         store: JournalStore? = null,
         exitSince: (Long) -> ProcessExit? = { null }
-    ) : this(now, store, exitSince, loadAsync = false)
+    ) : this(now, store, exitSince, loadAsync = false, streamVolumeProvider = { null })
 
     @Inject
     constructor(@ApplicationContext context: Context) : this(
         System::currentTimeMillis,
         FileJournalStore(File(context.filesDir, FILE_NAME)),
         ProcessExits(context)::lastSince,
-        loadAsync = true
+        loadAsync = true,
+        streamVolumeProvider = {
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                if (am != null) {
+                    am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) to
+                        am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
     ) {
         // A crash report tells what the player did just before
         com.korenskoy.yandexmusic.data.crash.CrashLog.recentPlayback = ::recentForCrash
@@ -266,10 +278,23 @@ class PlaybackJournal private constructor(
 
     /** The playing track sounds (again): a pause the listener did not ask for is over, and how long it was is told. */
     @Synchronized
-    fun onPlaying(title: String?) {
+    fun onPlaying(title: String?, volumeDetail: String? = null) {
         val pause = lastPause ?: return
         lastPause = null
-        if (!pause.cause.byListener) record(Kind.RESUMED, title, valueMs = now() - pause.atMs, count = pause.cause.ordinal)
+        val pausedMs = (now() - pause.atMs).coerceAtLeast(0L)
+        if (!pause.cause.byListener) record(Kind.RESUMED, title, valueMs = pausedMs, count = pause.cause.ordinal)
+        if (pausedMs > VOLUME_SNAPSHOT_PAUSE_MS) {
+            val detail = volumeDetail ?: streamVolumeProvider()?.let { (cur, max) -> "vol=?/?/$cur/$max" }
+            if (detail != null) record(Kind.SERVICE, title = title, detail = detail)
+        }
+    }
+
+    /** Formats vol=<logical>/<duck>/<streamCur>/<streamMax> using the current STREAM_MUSIC snapshot when available. */
+    fun formatVolumeSnapshot(logical: Float, duck: Float): String {
+        val stream = streamVolumeProvider()
+        val cur = stream?.first ?: -1
+        val max = stream?.second ?: -1
+        return String.format(java.util.Locale.US, "vol=%.2f/%.2f/%d/%d", logical, duck, cur, max)
     }
 
     /** What the last pause was, while the music has not played since. */
@@ -460,6 +485,7 @@ class PlaybackJournal private constructor(
         /** A pause said this long before the player paused is still the one meant. */
         const val EXPECT_MS = 2_000L
         const val UNDERRUN_MERGE_MS = 60_000L
+        const val VOLUME_SNAPSHOT_PAUSE_MS = 60_000L
 
         /** The headphones or the Bluetooth back within this: the music plays on by itself. */
         const val OUTPUT_BLIP_MS = 15_000L
