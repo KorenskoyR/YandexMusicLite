@@ -339,11 +339,13 @@ class PlayerRepositoryImpl(
                         val wasZeroVolume = player.volume <= 0f
                         val restedMs = afterRest.staleFor()
                         afterRest.onPlaying()
-                        val steadyPlayback = !isCrossfading && outgoingPlayer == null
+                        val steadyPlayback = !isCrossfading && outgoingPlayer == null && !awaitingIncoming
                         if (steadyPlayback) ensureActiveLogicalVolumeFull(player)
+                        val logical = logicalVolume[playerIdx]
+                        val duck = duckFactor
                         journal.onPlaying(
                             player.mediaMetadata.title?.toString(),
-                            volumeDetail = journal.formatVolumeSnapshot(logicalVolume[playerIdx], duckFactor)
+                            volumeDetailProvider = { journal.formatVolumeSnapshot(logical, duck) }
                         )
                         if (wasZeroVolume && restedMs != null && steadyPlayback) {
                             reopenAfterRestIfLoaded(player, restedMs)
@@ -900,7 +902,9 @@ class PlayerRepositoryImpl(
         val trackId = _currentTrackId.value ?: player.currentMediaItem?.mediaId ?: return
         val positionMs = player.currentPosition.coerceAtLeast(0L)
         journal.record(PlaybackJournal.Kind.REOPENED_AFTER_REST, title = player.mediaMetadata.title?.toString(), valueMs = restedMs)
-        _playbackErrorEvent.tryEmit(PlaybackFailure(trackId, positionMs, "STALE_AFTER_REST", streamHostOf(player)))
+        _playbackErrorEvent.tryEmit(
+            PlaybackFailure(trackId, positionMs, com.korenskoy.yandexmusic.data.player.PlaybackController.STALE_AFTER_REST, streamHostOf(player))
+        )
     }
 
     private fun indexOf(player: ExoPlayer) = if (player === playerA) 0 else 1

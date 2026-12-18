@@ -1217,6 +1217,7 @@ class MusicService : MediaLibraryService() {
         AppPresence.playerServiceRunning = false
         serviceScope.cancel()
         focus.abandon()
+        equalizer.onAnnounced = {}
         equalizer.close()
         mediaLibrarySession?.run {
             removeSession(this)
