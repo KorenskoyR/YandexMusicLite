@@ -238,6 +238,7 @@
             android:exported="true"
             android:label="@string/external_control_entry"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
             android:excludeFromRecents="true"
             android:noHistory="true">
             <intent-filter>

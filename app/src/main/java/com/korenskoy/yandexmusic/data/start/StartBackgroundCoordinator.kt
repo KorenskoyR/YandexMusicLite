@@ -132,6 +132,7 @@ class StartBackgroundCoordinator internal constructor(
         fun isPlusBlocked(): Boolean
         suspend fun awaitRestoredSession()
         fun hasCurrentTrack(): Boolean
+        fun isPlaying(): Boolean
         fun isActiveTrackWave(): Boolean
         suspend fun startMusic(): StartMusic
         suspend fun prepareIdleSession()
@@ -144,6 +145,7 @@ class StartBackgroundCoordinator internal constructor(
         UNAUTHORIZED,
         NO_PLUS,
         IDLE_READY,
+        ALREADY_PLAYING,
         STARTED_PLAY,
         STARTED_WAVE
     }
@@ -239,13 +241,13 @@ class StartBackgroundCoordinator internal constructor(
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
-            .putExtra(MainActivity.EXTRA_START_MINIMIZED, true)
             .putExtra(MusicService.EXTRA_BG_MODE, mode.name)
             .putExtra(MusicService.EXTRA_BG_SIGNAL, signal)
         if (allowActivityFallback && launcher.canDrawOverlay(context)) {
             try {
                 gateway.recordAutostart("$signal · ${mode.name} · fallback minimized activity")
-                launcher.launchActivity(context, openIntent)
+                val minimizedIntent = Intent(openIntent).putExtra(MainActivity.EXTRA_START_MINIMIZED, true)
+                launcher.launchActivity(context, minimizedIntent)
                 return RequestResult.FALLBACK_ACTIVITY
             } catch (launchErr: ActivityNotFoundException) {
                 Log.w(TAG, "Could not launch minimized MainActivity", launchErr)
@@ -291,15 +293,20 @@ class StartBackgroundCoordinator internal constructor(
                 Outcome.STARTED_WAVE
             }
             BackgroundStartMode.PLAY_FROM_SETTINGS -> {
-                val startMusic = withTimeoutOrNull(SETTINGS_TIMEOUT_MS) { gateway.startMusic() } ?: StartMusic.CONTINUE
-                if (startMusic == StartMusic.WAVE && !gateway.isActiveTrackWave()) {
-                    gateway.playMyVibe()
-                    gateway.recordAutostart("$signal · PLAY_FROM_SETTINGS · wave")
-                    Outcome.STARTED_WAVE
+                if (gateway.isPlaying()) {
+                    gateway.recordAutostart("$signal · PLAY_FROM_SETTINGS · already playing")
+                    Outcome.ALREADY_PLAYING
                 } else {
-                    gateway.play()
-                    gateway.recordAutostart("$signal · PLAY_FROM_SETTINGS · play")
-                    Outcome.STARTED_PLAY
+                    val startMusic = withTimeoutOrNull(SETTINGS_TIMEOUT_MS) { gateway.startMusic() } ?: StartMusic.CONTINUE
+                    if (startMusic == StartMusic.WAVE && !gateway.isActiveTrackWave()) {
+                        gateway.playMyVibe()
+                        gateway.recordAutostart("$signal · PLAY_FROM_SETTINGS · wave")
+                        Outcome.STARTED_WAVE
+                    } else {
+                        gateway.play()
+                        gateway.recordAutostart("$signal · PLAY_FROM_SETTINGS · play")
+                        Outcome.STARTED_PLAY
+                    }
                 }
             }
         }
@@ -333,6 +340,8 @@ class StartBackgroundCoordinator internal constructor(
         override suspend fun awaitRestoredSession() = playbackController.get().awaitRestoredSession()
 
         override fun hasCurrentTrack(): Boolean = playbackController.get().currentTrack.value != null
+
+        override fun isPlaying(): Boolean = playbackController.get().isPlaying.value
 
         override fun isActiveTrackWave(): Boolean {
             val controller = playbackController.get()

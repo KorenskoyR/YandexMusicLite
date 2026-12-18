@@ -262,4 +262,31 @@ class MusicServiceForegroundAndMediaButtonTest {
             source.contains("promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)")
         )
     }
+
+    @Test
+    fun idleForegroundStateAndBackgroundStartPendingRaceAreGuarded() {
+        val serviceFile = File("src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
+        val source = serviceFile.readText()
+
+        val enterIdleBody = source.substringAfter("private fun enterBackgroundIdleState()").substringBefore("private fun stopAfterRejectedBackgroundStart()")
+        val ongoingIdx = enterIdleBody.indexOf("if (isPlaybackOngoing)")
+        val removeCallbacksIdx = enterIdleBody.indexOf("promiseWatchHandler.removeCallbacksAndMessages(null)")
+        assertTrue("enterBackgroundIdleState must remove promise callbacks only after isPlaybackOngoing check", ongoingIdx in 0 until removeCallbacksIdx)
+        val onSuccessBody = enterIdleBody.substringAfter(".onSuccess {").substringBefore("}.onFailure")
+        assertTrue("enterBackgroundIdleState .onSuccess must clear promiseForegroundActive so IDLE->play is not sticky", onSuccessBody.contains("promiseForegroundActive = false"))
+
+        val stopBody = source.substringAfter("private fun stopAfterRejectedBackgroundStart()").substringBefore("private fun keepTheForegroundPromise(")
+        assertTrue("stopAfterRejectedBackgroundStart must check promiseForegroundActive || backgroundIdleActive", stopBody.contains("promiseForegroundActive || backgroundIdleActive"))
+
+        val handleBgBody = source.substringAfter("private fun handleBackgroundStart(").substringBefore("private fun enterBackgroundIdleState()")
+        assertTrue("handleBackgroundStart finally must guard backgroundStartPending with Job identity", handleBgBody.contains("backgroundStartJob === coroutineContext[Job]"))
+
+        val onStartBody = source.substringAfter("override fun onStartCommand(").substringBefore("private fun handleBackgroundStart(")
+        assertTrue("Leaving IDLE without keepTheForegroundPromise must re-arm watchThePromise", onStartBody.contains("else if (clearedIdle && !isPlaybackOngoing)"))
+
+        val onUpdateBody = source.substringAfter("override fun onUpdateNotification(").substringBefore("override fun onStartCommand(")
+        assertTrue("onUpdateNotification must clear promiseForegroundActive once player takes over", onUpdateBody.contains("hasPlayerTakenOver") && onUpdateBody.contains("promiseForegroundActive = false"))
+    }
 }

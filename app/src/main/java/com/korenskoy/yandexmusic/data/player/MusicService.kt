@@ -58,6 +58,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import com.korenskoy.yandexmusic.data.start.BackgroundStartMode
@@ -955,7 +956,13 @@ class MusicService : MediaLibraryService() {
     private var backgroundIdleActive = false
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        if (isPlaybackOngoing) backgroundIdleActive = false
+        if (isPlaybackOngoing) {
+            backgroundIdleActive = false
+            if (ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value)) {
+                promiseForegroundActive = false
+                AppPresence.foregroundPromiseActive = false
+            }
+        }
         val keepForeground = startInForegroundRequired ||
             promiseForegroundActive ||
             backgroundIdleActive ||
@@ -972,16 +979,23 @@ class MusicService : MediaLibraryService() {
         val bgSignal = intent?.getStringExtra(EXTRA_BG_SIGNAL).orEmpty().ifBlank { "bg" }
         var isDownWakeKey = false
         var handledLocally = false
+        var clearedIdle = false
         if (bgMode != null) {
             backgroundStartPending = true
-            if (bgMode != BackgroundStartMode.IDLE) backgroundIdleActive = false
+            if (bgMode != BackgroundStartMode.IDLE && backgroundIdleActive) {
+                backgroundIdleActive = false
+                clearedIdle = true
+            }
             handledLocally = true
         }
         // On cold start without a loaded track, let PLAY/PLAY_PAUSE fall through to MediaLibraryService -> onPlaybackResumption
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
             val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             if (key != null) {
-                backgroundIdleActive = false
+                if (backgroundIdleActive) {
+                    backgroundIdleActive = false
+                    clearedIdle = true
+                }
                 isDownWakeKey = key.action == KeyEvent.ACTION_DOWN && MediaButtonRules.shouldWakeStoppedService(key.keyCode)
                 if (key.action == KeyEvent.ACTION_DOWN) {
                     journal.record(PlaybackJournal.Kind.MEDIA_KEY, detail = getString(R.string.journal_key_at_start, KeyEvent.keyCodeToString(key.keyCode)))
@@ -1000,6 +1014,10 @@ class MusicService : MediaLibraryService() {
         // right after super.onStartCommand() so Media3 sets resumptionPending before any watcher check.
         if (ForegroundPromiseRules.shouldPromoteImmediately(fromFgsExtra, Build.VERSION.SDK_INT, isDownWakeKey, isPlaybackOngoing, promiseForegroundActive)) {
             keepTheForegroundPromise(fromFgsExtra)
+        } else if (clearedIdle && !isPlaybackOngoing) {
+            promiseForegroundActive = true
+            promiseWatchHandler.removeCallbacksAndMessages(null)
+            promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)
         }
         if (bgMode != null) {
             if (fromFgsExtra && !promiseForegroundActive) {
@@ -1022,7 +1040,9 @@ class MusicService : MediaLibraryService() {
                     onStopService = { stopAfterRejectedBackgroundStart() }
                 )
             } finally {
-                backgroundStartPending = false
+                if (backgroundStartJob === coroutineContext[Job]) {
+                    backgroundStartPending = false
+                }
             }
         }
     }
@@ -1030,7 +1050,6 @@ class MusicService : MediaLibraryService() {
     @SuppressLint("InlinedApi")
     private fun enterBackgroundIdleState() {
         backgroundIdleActive = true
-        promiseWatchHandler.removeCallbacksAndMessages(null)
         val track = playbackController.currentTrack.value
         mediaLibrarySession?.let { session ->
             session.setMediaButtonPreferences(
@@ -1041,6 +1060,7 @@ class MusicService : MediaLibraryService() {
             backgroundIdleActive = false
             return
         }
+        promiseWatchHandler.removeCallbacksAndMessages(null)
         val open = Intent(this, com.korenskoy.yandexmusic.MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val tap = PendingIntent.getActivity(this, PROMISE_NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -1055,7 +1075,7 @@ class MusicService : MediaLibraryService() {
         runCatching {
             ServiceCompat.startForeground(this, PROMISE_NOTIFICATION_ID, readyNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }.onSuccess {
-            promiseForegroundActive = true
+            promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
             AppPresence.playerServiceInForeground = true
         }.onFailure { err ->
@@ -1066,10 +1086,11 @@ class MusicService : MediaLibraryService() {
     }
 
     private fun stopAfterRejectedBackgroundStart() {
+        val wasForeground = promiseForegroundActive || backgroundIdleActive
         backgroundIdleActive = false
         backgroundStartPending = false
         promiseWatchHandler.removeCallbacksAndMessages(null)
-        if (promiseForegroundActive) {
+        if (wasForeground) {
             promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
             AppPresence.playerServiceInForeground = false
