@@ -71,6 +71,7 @@ class SettingsAutoStartUiTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h2400dp-port-xhdpi")
     fun allThreeModesAndNoteRenderWithoutOverflowAt360dp() {
         val picked = mutableListOf<AutoStartMode>()
         compose.setContent {
@@ -84,11 +85,11 @@ class SettingsAutoStartUiTest {
             }
         }
         for (label in listOf("Открывать экран", "В фоне без музыки", "В фоне с музыкой")) {
-            compose.onNodeWithText(label, useUnmergedTree = true).performScrollTo().assertIsDisplayed().assertNoTextOverflow(label)
+            compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed().assertNoTextOverflow(label)
         }
-        compose.onNodeWithText("В фоне с музыкой").performScrollTo().performClick()
+        compose.onNodeWithText("В фоне с музыкой").performClick()
         assertEquals(listOf(AutoStartMode.BACKGROUND_PLAY), picked)
-        compose.onNodeWithText("На Android 8+ для запуска после сна", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("На Android 8+ для запуска после сна", substring = true).assertIsDisplayed()
     }
 
     @Test
