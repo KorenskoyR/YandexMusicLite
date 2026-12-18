@@ -335,26 +335,7 @@ class MusicService : MediaLibraryService() {
                 }
         }
 
-        // Legacy broadcasts expected by Chinese OEM head units (Lixiang, Changan, Geely, FYT) for launcher widgets/cluster.
-        var lastBroadcastTrackId: String? = null
-        serviceScope.launch {
-            combine(playbackController.currentTrack, playerRepository.isPlaying) { track, playing -> track to playing }
-                .distinctUntilChanged()
-                .collect { (track, playing) ->
-                    if (track != null) {
-                        val action = if (track.idString != lastBroadcastTrackId) {
-                            lastBroadcastTrackId = track.idString
-                            "com.android.music.metachanged"
-                        } else {
-                            "com.android.music.playstatechanged"
-                        }
-                        sendLegacyMediaBroadcast(action, track, playing)
-                        if (action == "com.android.music.metachanged") {
-                            sendLegacyMediaBroadcast("com.android.music.playstatechanged", track, playing)
-                        }
-                    }
-                }
-        }
+        observeLegacyMediaBroadcasts(serviceScope, playbackController, playerRepository)
 
         // Equalizer apps hear about the session when the sound starts and after a real pause, never per track
         equalizer.onAnnounced = { journal.recordEqAnnounce() }
@@ -427,15 +408,7 @@ class MusicService : MediaLibraryService() {
      * What took the sound, as far as Android tells another app: a call, a voice chat, a navigator, an assistant,
      * a notification or an alarm, a game; otherwise some other app with sound.
      */
-    private fun soundTakenBy(): String {
-        val am = audioManager ?: return SoundTaker.APP
-        val mode = am.mode
-        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) return SoundTaker.CALL
-        if (mode == AudioManager.MODE_IN_COMMUNICATION) return SoundTaker.VOICE_CHAT
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return SoundTaker.APP
-        val usages = runCatching { am.activePlaybackConfigurations.map { it.audioAttributes.usage } }.getOrDefault(emptyList())
-        return SoundTaker.byUsages(usages)
-    }
+    private fun soundTakenBy(): String = resolveSoundTaker(audioManager)
 
     private fun abandonSystemAudioFocus() {
         try {
@@ -461,187 +434,21 @@ class MusicService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val sessionCallback = object : MediaLibrarySession.Callback {
-            /**
-             * The service is exported, so any installed app may connect. The system, Bluetooth and this
-             * app are trusted; other apps (widgets, watch/car launchers) get transport controls only.
-             */
-            override fun onConnect(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo
-            ): MediaSession.ConnectionResult {
-                if (controller.isTrusted || controller.packageName == packageName || isAllowedCarHost(controller.packageName)) {
-                    // Everything, plus the heart and "Не нравится" of the notification and the car
-                    val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
-                        .add(SessionButtons.LIKE)
-                        .add(SessionButtons.LIKED)
-                        .add(SessionButtons.DISLIKE)
-                        .build()
-                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                        .setAvailableSessionCommands(commands)
-                        .build()
-                }
-                val transportOnly = Player.Commands.Builder()
-                    .addAll(
-                        Player.COMMAND_PLAY_PAUSE,
-                        Player.COMMAND_STOP,
-                        Player.COMMAND_PREPARE,
-                        Player.COMMAND_SEEK_TO_NEXT,
-                        Player.COMMAND_SEEK_TO_PREVIOUS,
-                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                        Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                        Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
-                        Player.COMMAND_GET_METADATA,
-                        Player.COMMAND_GET_TIMELINE
-                    )
-                    .build()
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
-                    .setAvailablePlayerCommands(transportOnly)
-                    .setAvailableSessionCommands(SessionCommands.EMPTY)
-                    .build()
-            }
-
-            override fun onMediaButtonEvent(
-                session: MediaSession,
-                controllerInfo: MediaSession.ControllerInfo,
-                mediaButtonEvent: Intent
-            ): Boolean {
-                val keyEvent = IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-                    ?: return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
-                // Let Media3 detect multi-tap (double=next, triple=prev) on wired/BT HEADSETHOOK buttons.
-                if (keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
-                    return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
-                }
-                return if (handleMediaKeyEvent(keyEvent, controllerInfo.packageName)) {
-                    true
-                } else {
-                    super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
-                }
-            }
-
-            override fun onGetLibraryRoot(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<MediaItem>> =
-                Futures.immediateFuture(LibraryResult.ofItem(libraryTree.root(), params))
-
-            override fun onGetChildren(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                parentId: String,
-                page: Int,
-                pageSize: Int,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture {
-                if (playbackController.isPlusBlocked()) {
-                    return@libraryFuture LibraryResult.ofError(SessionError.ERROR_SESSION_PREMIUM_ACCOUNT_REQUIRED)
-                }
-                val children = libraryTree.children(parentId)
-                    ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-                val safePage = page.coerceAtLeast(0).toLong()
-                val safeSize = pageSize.coerceIn(1, MAX_LIBRARY_PAGE_SIZE).toLong()
-                val from = (safePage * safeSize).coerceAtMost(children.size.toLong()).toInt()
-                val to = (from.toLong() + safeSize).coerceAtMost(children.size.toLong()).toInt()
-                LibraryResult.ofItemList(children.subList(from, to), params)
-            }
-
-            override fun onGetItem(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                mediaId: String
-            ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture {
-                libraryTree.item(mediaId)?.let { LibraryResult.ofItem(it, null) }
-                    ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-            }
-
-            // A car or another browser picked an item: PlaybackController builds the real queue,
-            // the forwarding player ignores the metadata-only items it is then given.
-            override fun onSetMediaItems(
-                mediaSession: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                mediaItems: MutableList<MediaItem>,
-                startIndex: Int,
-                startPositionMs: Long
-            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-                val index = if (startIndex in mediaItems.indices) startIndex else 0
-                serviceScope.launch {
-                    try {
-                        if (playbackController.isPlusBlocked()) {
-                            future.setException(IllegalStateException("Yandex Plus required"))
-                            return@launch
-                        }
-                        val picked = mediaItems.getOrNull(index)
-                        val start = libraryTree.startAction(picked?.mediaId.orEmpty(), picked?.requestMetadata?.searchQuery)
-                        if (start != null) {
-                            pendingStart = start
-                            pendingStartAtMs = SystemClock.elapsedRealtime()
-                            future.set(MediaSession.MediaItemsWithStartPosition(mediaItems, index, startPositionMs))
-                        } else {
-                            future.setException(UnsupportedOperationException("Unknown media item"))
-                        }
-                    } catch (e: CancellationException) {
-                        future.cancel(false)
-                        throw e
-                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                        Log.e(TAG, "onSetMediaItems failed", e)
-                        future.setException(e)
-                    }
-                }
-                return future
-            }
-
-            override fun onCustomCommand(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                customCommand: SessionCommand,
-                args: Bundle
-            ): ListenableFuture<SessionResult> {
-                val track = playbackController.currentTrack.value
-                    ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
-                val action = customCommand.customAction
-                when {
-                    // The heart, liked or not: the same as the app's heart
-                    SessionButtons.isHeart(action) -> reactions.toggleLike(track)
-                    action == SessionButtons.DISLIKE.customAction -> reactions.dislike(track)
-                    else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
-                }
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-
-            // Headset/Bluetooth Play or the system media card when the app process is not running
-            override fun onPlaybackResumption(
-                mediaSession: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                isForPlayback: Boolean
-            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-                resumptionPending = true
-                serviceScope.launch {
-                    try {
-                        val resumable = try {
-                            playbackController.prepareResumption(startPlayback = isForPlayback)
-                        } finally {
-                            resumptionPending = false
-                        }
-                        if (resumable == null) {
-                            future.setException(UnsupportedOperationException("No saved session to resume"))
-                        } else {
-                            future.set(MediaSession.MediaItemsWithStartPosition(listOf(resumable.first), 0, resumable.second))
-                        }
-                    } catch (e: CancellationException) {
-                        future.cancel(false)
-                        throw e
-                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                        Log.e(TAG, "onPlaybackResumption failed", e)
-                        future.setException(e)
-                    }
-                }
-                return future
-            }
-        }
+        val sessionCallback = buildMediaLibrarySessionCallback(
+            ownPackage = packageName,
+            libraryTree = libraryTree,
+            playbackController = playbackController,
+            reactions = reactions,
+            serviceScope = serviceScope,
+            handleMediaKeyEvent = ::handleMediaKeyEvent,
+            libraryFuture = ::libraryFuture,
+            itemFuture = ::libraryFuture,
+            onPendingStart = { start ->
+                pendingStart = start
+                pendingStartAtMs = SystemClock.elapsedRealtime()
+            },
+            onResumptionPendingChanged = { resumptionPending = it }
+        )
 
         if (mediaLibrarySession == null) {
             val session = MediaLibrarySession.Builder(this, forwardingPlayer, sessionCallback)
@@ -666,163 +473,28 @@ class MusicService : MediaLibraryService() {
         }
     }
 
-    private fun <T : Any> libraryFuture(block: suspend () -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> {
-        val future = SettableFuture.create<LibraryResult<T>>()
-        serviceScope.launch(Dispatchers.IO) {
-            try {
-                future.set(block())
-            } catch (e: CancellationException) {
-                future.cancel(false)
-                throw e
-            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                Log.e("MusicService", "Browse request failed", e)
-                future.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))
-            }
-        }
-        return future
-    }
+    private fun <T : Any> libraryFuture(block: suspend () -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> =
+        runLibraryFuture(serviceScope, block)
 
     /**
      * Transport commands from the notification, lock screen and headsets go through the
      * [PlaybackController], so they get the same queue, crossfade and error recovery as the app UI.
      */
-    private fun createForwardingPlayer(activePlayer: Player): ForwardingPlayer {
-        return object : ForwardingPlayer(activePlayer) {
-            override fun getAvailableCommands(): Player.Commands {
-                return super.getAvailableCommands().buildUpon()
-                    .add(Player.COMMAND_PLAY_PAUSE)
-                    .add(Player.COMMAND_STOP)
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .add(Player.COMMAND_SET_REPEAT_MODE)
-                    .add(Player.COMMAND_SET_SHUFFLE_MODE)
-                    .build()
-            }
-
-            override fun isCommandAvailable(command: Int): Boolean =
-                availableCommands.contains(command)
-
-            override fun getPlayWhenReady(): Boolean =
-                super.getPlayWhenReady() || playbackController.isStarting.value || playerRepository.isAwaitingIncoming
-
-            override fun isPlaying(): Boolean =
-                super.isPlaying() || playerRepository.isAwaitingIncoming
-
-            override fun play() {
-                noteKey(R.string.journal_key_play)
-                startPendingOrPlay()
-            }
-            override fun pause() {
-                noteKey(R.string.journal_key_pause)
-                val pkg = mediaLibrarySession?.controllerForCurrentRequest?.packageName
-                handlePauseCommand(pkg)
-            }
-            override fun stop() {
-                noteKey(R.string.journal_key_pause)
-                pendingStart = null
-                val pkg = mediaLibrarySession?.controllerForCurrentRequest?.packageName
-                if (playerRepository.isPlaying.value || playbackController.isStarting.value) {
-                    journal.recordExplicitStop(StopCause.USER_DEVICE, playbackController.currentTrack.value?.title, pkg)
-                }
-                // Car head units (e.g. Voyah Free, Issue #46) send TransportControls.stop() when locking/leaving the car.
-                playbackController.pause(StopCause.USER_DEVICE, pkg)
-                playerRepository.stop()
-                focus.abandon()
-                equalizer.close()
-                playbackController.persistNow()
-            }
-            override fun getShuffleModeEnabled(): Boolean = playbackController.shuffled.value
-            override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
-                val track = playbackController.currentTrack.value
-                val supports = PlaybackQueue.supportsRepeatAndShuffle(playbackController.currentSource.value, track?.isRadio == true)
-                if (supports && shuffleModeEnabled != playbackController.shuffled.value) {
-                    playbackController.toggleShuffle()
-                }
-            }
-            override fun getRepeatMode(): Int = when (playbackController.repeatMode.value) {
-                RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-                RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-                RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-            }
-            override fun setRepeatMode(repeatMode: Int) {
-                val track = playbackController.currentTrack.value
-                if (!PlaybackQueue.supportsRepeatAndShuffle(playbackController.currentSource.value, track?.isRadio == true)) return
-                val mode = when (repeatMode) {
-                    Player.REPEAT_MODE_ONE -> RepeatMode.ONE
-                    Player.REPEAT_MODE_ALL -> RepeatMode.ALL
-                    else -> RepeatMode.OFF
-                }
-                playbackController.setRepeatMode(mode)
-            }
-            override fun setPlayWhenReady(playWhenReady: Boolean) {
-                if (playWhenReady) {
-                    noteKey(R.string.journal_key_play)
-                    startPendingOrPlay()
-                } else {
-                    pause()
-                }
-            }
-            override fun prepare() {
-                // A failed/idle stream is re-resolved by the controller on play()
-            }
-            // The queue belongs to PlaybackController; external controllers (resumption, system UI)
-            // must not replace the loaded stream with metadata-only items.
-            override fun setMediaItem(mediaItem: MediaItem) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: MutableList<MediaItem>) = Unit
-            override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
-            override fun seekTo(positionMs: Long) {
-                playbackController.seekTo(positionMs)
-            }
-            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-                playbackController.seekTo(positionMs)
-            }
-            override fun seekToNext() {
-                noteKey(R.string.journal_key_next)
-                playbackController.playNext()
-            }
-            override fun seekToPrevious() {
-                noteKey(R.string.journal_key_prev)
-                playbackController.playPrev()
-            }
-            override fun seekToNextMediaItem() {
-                seekToNext()
-            }
-            override fun setVolume(volume: Float) {
-                if (MusicServiceFocusRules.shouldLogExternalVolume(volume)) {
-                    logExternalVolumeChange("setVolume=$volume")
-                }
-                super.setVolume(volume)
-            }
-            @Suppress("OVERRIDE_DEPRECATION")
-            override fun setDeviceVolume(volume: Int) {
-                if (volume <= 0) logExternalVolumeChange("setDeviceVolume=$volume")
-                @Suppress("DEPRECATION")
-                super.setDeviceVolume(volume)
-            }
-            override fun setDeviceVolume(volume: Int, flags: Int) {
-                if (volume <= 0) logExternalVolumeChange("setDeviceVolume=$volume flags=$flags")
-                super.setDeviceVolume(volume, flags)
-            }
-            @Suppress("OVERRIDE_DEPRECATION")
-            override fun setDeviceMuted(muted: Boolean) {
-                if (muted) logExternalVolumeChange("setDeviceMuted=true")
-                @Suppress("DEPRECATION")
-                super.setDeviceMuted(muted)
-            }
-            override fun setDeviceMuted(muted: Boolean, flags: Int) {
-                if (muted) logExternalVolumeChange("setDeviceMuted=true flags=$flags")
-                super.setDeviceMuted(muted, flags)
-            }
-            override fun seekToPreviousMediaItem() {
-                seekToPrevious()
-            }
-        }
-    }
+    private fun createForwardingPlayer(activePlayer: Player): ForwardingPlayer =
+        buildMusicForwardingPlayer(
+            activePlayer = activePlayer,
+            playbackController = playbackController,
+            playerRepository = playerRepository,
+            journal = journal,
+            focus = focus,
+            equalizer = equalizer,
+            noteKey = ::noteKey,
+            startPendingOrPlay = ::startPendingOrPlay,
+            clearPendingStart = { pendingStart = null },
+            currentControllerPackage = { mediaLibrarySession?.controllerForCurrentRequest?.packageName },
+            handlePauseCommand = ::handlePauseCommand,
+            logExternalVolumeChange = ::logExternalVolumeChange
+        )
 
     private fun logExternalVolumeChange(change: String) {
         val pkg = mediaLibrarySession?.controllerForCurrentRequest?.packageName ?: "unknown"
@@ -831,24 +503,6 @@ class MusicService : MediaLibraryService() {
             title = playbackController.currentTrack.value?.title,
             detail = "ext $change · $pkg"
         )
-    }
-
-    private fun sendLegacyMediaBroadcast(action: String, track: TrackDetailsDto, playing: Boolean) {
-        runCatching {
-            val intent = Intent(action).apply {
-                putExtra("id", track.idString.toLongOrNull() ?: track.idString.hashCode().toLong())
-                putExtra("artist", track.artists.joinToString { it.name ?: "" }.ifBlank { "Unknown Artist" })
-                putExtra("album", track.albums.firstOrNull()?.title.orEmpty())
-                putExtra("track", track.title.orEmpty())
-                putExtra("duration", track.durationMs ?: 0L)
-                putExtra("position", playerRepository.progress.value)
-                putExtra("playing", playing)
-                putExtra("isplaying", playing)
-                putExtra("package", packageName)
-                putExtra("packageName", packageName)
-            }
-            sendBroadcast(intent)
-        }
     }
 
     private fun handlePauseCommand(sourceLabel: String?) {
@@ -878,16 +532,8 @@ class MusicService : MediaLibraryService() {
      * where it came from: the first song after a head unit's sleep did not answer the wheel, and only such a line
      * tells whether the press reached the app at all. The app's own screens are not written.
      */
-    private fun noteKey(what: Int) {
-        val session = mediaLibrarySession
-        val controller = session?.controllerForCurrentRequest
-        // Media buttons (a wheel, a headset) and the shade come through the session's own notification controller,
-        // which is this app's package: told apart from the app's own screens, which are not written
-        val viaButtonsOrShade = controller != null && session.isMediaNotificationController(controller)
-        if (controller?.packageName == packageName && !viaButtonsOrShade) return
-        val from = if (viaButtonsOrShade) getString(R.string.journal_key_buttons) else controller?.packageName
-        journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(what), from).joinToString(" · "))
-    }
+    private fun noteKey(what: Int) =
+        recordSessionKey(mediaLibrarySession, packageName, what, journal, playbackController.currentTrack.value?.title)
 
     private fun handleMediaKeyEvent(keyEvent: KeyEvent, callerPackage: String? = null): Boolean {
         val action = MediaButtonRules.routeAction(keyEvent.keyCode)
@@ -901,47 +547,18 @@ class MusicService : MediaLibraryService() {
         lastMediaKeyCode = keyEvent.keyCode
         lastMediaKeyAtMs = nowMs
         val sourceLabel = callerPackage ?: "media_button"
-        when (action) {
-            MediaButtonAction.PLAY -> {
-                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_play), sourceLabel).joinToString(" · "))
-                startPendingOrPlay()
-            }
-            MediaButtonAction.PAUSE -> {
-                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
-                handlePauseCommand(sourceLabel)
-            }
-            MediaButtonAction.PLAY_PAUSE -> {
-                if (MediaButtonRules.shouldToggleToPause(playerRepository.isPlaying.value, playbackController.isStarting.value)) {
-                    journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
-                    handlePauseCommand(sourceLabel)
-                } else {
-                    journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_play), sourceLabel).joinToString(" · "))
-                    startPendingOrPlay()
-                }
-            }
-            MediaButtonAction.STOP -> {
-                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
-                pendingStart = null
-                if (playerRepository.isPlaying.value || playbackController.isStarting.value) {
-                    journal.recordExplicitStop(StopCause.USER_DEVICE, playbackController.currentTrack.value?.title, sourceLabel)
-                }
-                playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
-                playerRepository.stop()
-                focus.abandon()
-                equalizer.close()
-                playbackController.persistNow()
-            }
-            MediaButtonAction.NEXT -> {
-                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_next), sourceLabel).joinToString(" · "))
-                playbackController.playNext()
-            }
-            MediaButtonAction.PREVIOUS -> {
-                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = playbackController.currentTrack.value?.title, detail = listOfNotNull(getString(R.string.journal_key_prev), sourceLabel).joinToString(" · "))
-                playbackController.playPrev()
-            }
-            MediaButtonAction.IGNORE -> return false
-        }
-        return true
+        return dispatchMediaKeyAction(
+            action = action,
+            sourceLabel = sourceLabel,
+            playbackController = playbackController,
+            playerRepository = playerRepository,
+            journal = journal,
+            focus = focus,
+            equalizer = equalizer,
+            startPendingOrPlay = ::startPendingOrPlay,
+            handlePauseCommand = ::handlePauseCommand,
+            clearPendingStart = { pendingStart = null }
+        )
     }
 
     @Inject
@@ -1061,17 +678,7 @@ class MusicService : MediaLibraryService() {
             return
         }
         promiseWatchHandler.removeCallbacksAndMessages(null)
-        val open = Intent(this, com.korenskoy.yandexmusic.MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val tap = PendingIntent.getActivity(this, PROMISE_NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val readyNote = NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(track?.title ?: getString(R.string.app_name))
-            .setContentText(getString(R.string.notification_bg_ready))
-            .setContentIntent(tap)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setSilent(true)
-            .build()
+        val readyNote = buildIdleReadyNotification(track?.title)
         runCatching {
             ServiceCompat.startForeground(this, PROMISE_NOTIFICATION_ID, readyNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }.onSuccess {
@@ -1107,12 +714,7 @@ class MusicService : MediaLibraryService() {
     @SuppressLint("InlinedApi")
     private fun keepTheForegroundPromise(fromFgsExtra: Boolean = false) {
         if (!fromFgsExtra && ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value) && promiseForegroundActive) return
-        val note = NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.notification_preparing))
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setSilent(true)
-            .build()
+        val note = buildPromiseNotification()
         val result = runCatching {
             ServiceCompat.startForeground(this, PROMISE_NOTIFICATION_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }
@@ -1233,29 +835,6 @@ class MusicService : MediaLibraryService() {
         const val EXTRA_BG_MODE = "com.korenskoy.yandexmusic.extra.BG_MODE"
         const val EXTRA_BG_SIGNAL = "com.korenskoy.yandexmusic.extra.BG_SIGNAL"
 
-        private fun focusChangeName(change: Int): String = when (change) {
-            AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
-            AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "CAN_DUCK"
-            else -> "FOCUS_$change"
-        }
-
-        private fun focusResultName(result: Int): String = when (result) {
-            AudioManager.AUDIOFOCUS_REQUEST_FAILED -> "FAILED"
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> "DELAYED"
-            else -> result.toString()
-        }
-
-        /** Android Auto and the Automotive OS / head-unit launchers: allowed to browse and pick what to play. */
-        private val CAR_HOSTS = setOf("com.google.android.projection.gearhead", "com.android.car.media")
-        private val CAR_HOST_PREFIXES = listOf("com.syu.", "com.fyt.", "com.teyes.", "com.dudu.", "com.ts.", "com.tw.")
-
-        private fun isAllowedCarHost(pkg: String?): Boolean {
-            if (pkg.isNullOrBlank()) return false
-            return pkg in CAR_HOSTS || CAR_HOST_PREFIXES.any { pkg.startsWith(it) }
-        }
-
         /** When to look who took the sound: at once it may not play yet; a navigator speaks within seconds. */
         private val SOUND_TAKER_WAITS_MS = longArrayOf(700L, 2_000L, 4_000L)
 
@@ -1265,8 +844,544 @@ class MusicService : MediaLibraryService() {
         private const val EQ_CLOSE_DELAY_MS = 2_500L
         private const val RECENT_DEVICE_PAUSE_WATCH_MS = 3_000L
         private const val PENDING_START_TTL_MS = 10_000L
-        private const val MAX_LIBRARY_PAGE_SIZE = 200
-        private const val PROMISE_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
+        internal const val MAX_LIBRARY_PAGE_SIZE = 200
+        internal const val PROMISE_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
         private const val TAG = "MusicService"
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun buildMediaLibrarySessionCallback(
+    ownPackage: String,
+    libraryTree: MediaLibraryTree,
+    playbackController: PlaybackController,
+    reactions: TrackReactions,
+    serviceScope: CoroutineScope,
+    handleMediaKeyEvent: (KeyEvent, String?) -> Boolean,
+    libraryFuture: (suspend () -> LibraryResult<ImmutableList<MediaItem>>) -> ListenableFuture<LibraryResult<ImmutableList<MediaItem>>>,
+    itemFuture: (suspend () -> LibraryResult<MediaItem>) -> ListenableFuture<LibraryResult<MediaItem>>,
+    onPendingStart: (() -> Unit) -> Unit,
+    onResumptionPendingChanged: (Boolean) -> Unit
+): MediaLibraryService.MediaLibrarySession.Callback = object : MediaLibraryService.MediaLibrarySession.Callback {
+    override fun onConnect(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo
+    ): MediaSession.ConnectionResult = buildSessionConnectionResult(session, controller, ownPackage)
+
+    override fun onMediaButtonEvent(
+        session: MediaSession,
+        controllerInfo: MediaSession.ControllerInfo,
+        mediaButtonEvent: Intent
+    ): Boolean {
+        val keyEvent = IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+            ?: return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
+        if (keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK) {
+            return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
+        }
+        return if (handleMediaKeyEvent(keyEvent, controllerInfo.packageName)) {
+            true
+        } else {
+            super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
+        }
+    }
+
+    override fun onGetLibraryRoot(
+        session: MediaLibraryService.MediaLibrarySession,
+        browser: MediaSession.ControllerInfo,
+        params: MediaLibraryService.LibraryParams?
+    ): ListenableFuture<LibraryResult<MediaItem>> =
+        Futures.immediateFuture(LibraryResult.ofItem(libraryTree.root(), params))
+
+    override fun onGetChildren(
+        session: MediaLibraryService.MediaLibrarySession,
+        browser: MediaSession.ControllerInfo,
+        parentId: String,
+        page: Int,
+        pageSize: Int,
+        params: MediaLibraryService.LibraryParams?
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture {
+        if (playbackController.isPlusBlocked()) {
+            return@libraryFuture LibraryResult.ofError(SessionError.ERROR_SESSION_PREMIUM_ACCOUNT_REQUIRED)
+        }
+        val children = libraryTree.children(parentId)
+            ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+        val safePage = page.coerceAtLeast(0).toLong()
+        val safeSize = pageSize.coerceIn(1, MusicService.MAX_LIBRARY_PAGE_SIZE).toLong()
+        val from = (safePage * safeSize).coerceAtMost(children.size.toLong()).toInt()
+        val to = (from.toLong() + safeSize).coerceAtMost(children.size.toLong()).toInt()
+        LibraryResult.ofItemList(children.subList(from, to), params)
+    }
+
+    override fun onGetItem(
+        session: MediaLibraryService.MediaLibrarySession,
+        browser: MediaSession.ControllerInfo,
+        mediaId: String
+    ): ListenableFuture<LibraryResult<MediaItem>> = itemFuture {
+        libraryTree.item(mediaId)?.let { LibraryResult.ofItem(it, null) }
+            ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+    }
+
+    override fun onSetMediaItems(
+        mediaSession: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        mediaItems: MutableList<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        val index = if (startIndex in mediaItems.indices) startIndex else 0
+        serviceScope.launch {
+            try {
+                if (playbackController.isPlusBlocked()) {
+                    future.setException(IllegalStateException("Yandex Plus required"))
+                    return@launch
+                }
+                val picked = mediaItems.getOrNull(index)
+                val start = libraryTree.startAction(picked?.mediaId.orEmpty(), picked?.requestMetadata?.searchQuery)
+                if (start != null) {
+                    onPendingStart(start)
+                    future.set(MediaSession.MediaItemsWithStartPosition(mediaItems, index, startPositionMs))
+                } else {
+                    future.setException(UnsupportedOperationException("Unknown media item"))
+                }
+            } catch (e: CancellationException) {
+                future.cancel(false)
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                Log.e("MusicService", "onSetMediaItems failed", e)
+                future.setException(e)
+            }
+        }
+        return future
+    }
+
+    override fun onCustomCommand(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        customCommand: SessionCommand,
+        args: Bundle
+    ): ListenableFuture<SessionResult> {
+        val track = playbackController.currentTrack.value
+            ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+        val action = customCommand.customAction
+        when {
+            SessionButtons.isHeart(action) -> reactions.toggleLike(track)
+            action == SessionButtons.DISLIKE.customAction -> reactions.dislike(track)
+            else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+        }
+        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+    }
+
+    override fun onPlaybackResumption(
+        mediaSession: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        isForPlayback: Boolean
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        onResumptionPendingChanged(true)
+        serviceScope.launch {
+            try {
+                val resumable = try {
+                    playbackController.prepareResumption(startPlayback = isForPlayback)
+                } finally {
+                    onResumptionPendingChanged(false)
+                }
+                if (resumable == null) {
+                    future.setException(UnsupportedOperationException("No saved session to resume"))
+                } else {
+                    future.set(MediaSession.MediaItemsWithStartPosition(listOf(resumable.first), 0, resumable.second))
+                }
+            } catch (e: CancellationException) {
+                future.cancel(false)
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                Log.e("MusicService", "onPlaybackResumption failed", e)
+                future.setException(e)
+            }
+        }
+        return future
+    }
+}
+
+private fun android.content.Context.observeLegacyMediaBroadcasts(
+    scope: CoroutineScope,
+    playbackController: PlaybackController,
+    playerRepository: PlayerRepository
+) {
+    var lastBroadcastTrackId: String? = null
+    scope.launch {
+        combine(playbackController.currentTrack, playerRepository.isPlaying) { track, playing -> track to playing }
+            .distinctUntilChanged()
+            .collect { (track, playing) ->
+                if (track != null) {
+                    val action = if (track.idString != lastBroadcastTrackId) {
+                        lastBroadcastTrackId = track.idString
+                        "com.android.music.metachanged"
+                    } else {
+                        "com.android.music.playstatechanged"
+                    }
+                    sendLegacyMediaBroadcast(action, track, playing, playerRepository.progress.value)
+                    if (action == "com.android.music.metachanged") {
+                        sendLegacyMediaBroadcast("com.android.music.playstatechanged", track, playing, playerRepository.progress.value)
+                    }
+                }
+            }
+    }
+}
+
+private fun android.content.Context.dispatchMediaKeyAction(
+    action: MediaButtonAction,
+    sourceLabel: String,
+    playbackController: PlaybackController,
+    playerRepository: PlayerRepository,
+    journal: PlaybackJournal,
+    focus: FocusPolicy,
+    equalizer: SystemEqualizer,
+    startPendingOrPlay: () -> Unit,
+    handlePauseCommand: (String?) -> Unit,
+    clearPendingStart: () -> Unit
+): Boolean {
+    val title = playbackController.currentTrack.value?.title
+    when (action) {
+        MediaButtonAction.PLAY -> {
+            journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_play), sourceLabel).joinToString(" · "))
+            startPendingOrPlay()
+        }
+        MediaButtonAction.PAUSE -> {
+            journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
+            handlePauseCommand(sourceLabel)
+        }
+        MediaButtonAction.PLAY_PAUSE -> {
+            if (MediaButtonRules.shouldToggleToPause(playerRepository.isPlaying.value, playbackController.isStarting.value)) {
+                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
+                handlePauseCommand(sourceLabel)
+            } else {
+                journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_play), sourceLabel).joinToString(" · "))
+                startPendingOrPlay()
+            }
+        }
+        MediaButtonAction.STOP -> {
+            journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
+            clearPendingStart()
+            if (playerRepository.isPlaying.value || playbackController.isStarting.value) {
+                journal.recordExplicitStop(StopCause.USER_DEVICE, title, sourceLabel)
+            }
+            playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
+            playerRepository.stop()
+            focus.abandon()
+            equalizer.close()
+            playbackController.persistNow()
+        }
+        MediaButtonAction.NEXT -> {
+            journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_next), sourceLabel).joinToString(" · "))
+            playbackController.playNext()
+        }
+        MediaButtonAction.PREVIOUS -> {
+            journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_prev), sourceLabel).joinToString(" · "))
+            playbackController.playPrev()
+        }
+        MediaButtonAction.IGNORE -> return false
+    }
+    return true
+}
+
+@OptIn(UnstableApi::class)
+private fun android.content.Context.recordSessionKey(
+    session: MediaLibraryService.MediaLibrarySession?,
+    ownPackage: String,
+    what: Int,
+    journal: PlaybackJournal,
+    title: String?
+) {
+    val controller = session?.controllerForCurrentRequest
+    val viaButtonsOrShade = controller != null && session.isMediaNotificationController(controller)
+    if (controller?.packageName == ownPackage && !viaButtonsOrShade) return
+    val from = if (viaButtonsOrShade) getString(R.string.journal_key_buttons) else controller?.packageName
+    journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(what), from).joinToString(" · "))
+}
+
+@OptIn(UnstableApi::class)
+private fun <T : Any> runLibraryFuture(
+    scope: CoroutineScope,
+    block: suspend () -> LibraryResult<T>
+): ListenableFuture<LibraryResult<T>> {
+    val future = SettableFuture.create<LibraryResult<T>>()
+    scope.launch(Dispatchers.IO) {
+        try {
+            future.set(block())
+        } catch (e: CancellationException) {
+            future.cancel(false)
+            throw e
+        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            Log.e("MusicService", "Browse request failed", e)
+            future.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))
+        }
+    }
+    return future
+}
+
+private fun resolveSoundTaker(am: AudioManager?): String {
+    if (am == null) return SoundTaker.APP
+    val mode = am.mode
+    if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) return SoundTaker.CALL
+    if (mode == AudioManager.MODE_IN_COMMUNICATION) return SoundTaker.VOICE_CHAT
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return SoundTaker.APP
+    val usages = runCatching { am.activePlaybackConfigurations.map { it.audioAttributes.usage } }.getOrDefault(emptyList())
+    return SoundTaker.byUsages(usages)
+}
+
+@OptIn(UnstableApi::class)
+private fun buildSessionConnectionResult(
+    session: MediaSession,
+    controller: MediaSession.ControllerInfo,
+    ownPackage: String
+): MediaSession.ConnectionResult {
+    if (controller.isTrusted || controller.packageName == ownPackage || isAllowedCarHost(controller.packageName)) {
+        val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+            .add(SessionButtons.LIKE)
+            .add(SessionButtons.LIKED)
+            .add(SessionButtons.DISLIKE)
+            .build()
+        return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+            .setAvailableSessionCommands(commands)
+            .build()
+    }
+    val transportOnly = Player.Commands.Builder()
+        .addAll(
+            Player.COMMAND_PLAY_PAUSE,
+            Player.COMMAND_STOP,
+            Player.COMMAND_PREPARE,
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_GET_METADATA,
+            Player.COMMAND_GET_TIMELINE
+        )
+        .build()
+    return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+        .setAvailablePlayerCommands(transportOnly)
+        .setAvailableSessionCommands(SessionCommands.EMPTY)
+        .build()
+}
+
+private val CAR_HOSTS = setOf("com.google.android.projection.gearhead", "com.android.car.media")
+private val CAR_HOST_PREFIXES = listOf("com.syu.", "com.fyt.", "com.teyes.", "com.dudu.", "com.ts.", "com.tw.")
+
+private fun isAllowedCarHost(pkg: String?): Boolean {
+    if (pkg.isNullOrBlank()) return false
+    return pkg in CAR_HOSTS || CAR_HOST_PREFIXES.any { pkg.startsWith(it) }
+}
+
+private fun focusChangeName(change: Int): String = when (change) {
+    AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
+    AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "CAN_DUCK"
+    else -> "FOCUS_$change"
+}
+
+private fun focusResultName(result: Int): String = when (result) {
+    AudioManager.AUDIOFOCUS_REQUEST_FAILED -> "FAILED"
+    AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> "DELAYED"
+    else -> result.toString()
+}
+
+private fun android.content.Context.sendLegacyMediaBroadcast(
+    action: String,
+    track: TrackDetailsDto,
+    playing: Boolean,
+    positionMs: Long
+) {
+    runCatching {
+        val intent = Intent(action).apply {
+            putExtra("id", track.idString.toLongOrNull() ?: track.idString.hashCode().toLong())
+            putExtra("artist", track.artists.joinToString { it.name ?: "" }.ifBlank { "Unknown Artist" })
+            putExtra("album", track.albums.firstOrNull()?.title.orEmpty())
+            putExtra("track", track.title.orEmpty())
+            putExtra("duration", track.durationMs ?: 0L)
+            putExtra("position", positionMs)
+            putExtra("playing", playing)
+            putExtra("isplaying", playing)
+            putExtra("package", packageName)
+            putExtra("packageName", packageName)
+        }
+        sendBroadcast(intent)
+    }
+}
+
+private fun android.content.Context.buildIdleReadyNotification(trackTitle: String?) =
+    NotificationCompat.Builder(this, MusicService.PLAYBACK_CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle(trackTitle ?: getString(R.string.app_name))
+        .setContentText(getString(R.string.notification_bg_ready))
+        .setContentIntent(
+            PendingIntent.getActivity(
+                this,
+                MusicService.PROMISE_NOTIFICATION_ID,
+                Intent(this, com.korenskoy.yandexmusic.MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        )
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setSilent(true)
+        .build()
+
+private fun android.content.Context.buildPromiseNotification() =
+    NotificationCompat.Builder(this, MusicService.PLAYBACK_CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle(getString(R.string.notification_preparing))
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setSilent(true)
+        .build()
+
+@OptIn(UnstableApi::class)
+private fun buildMusicForwardingPlayer(
+    activePlayer: Player,
+    playbackController: PlaybackController,
+    playerRepository: PlayerRepository,
+    journal: PlaybackJournal,
+    focus: FocusPolicy,
+    equalizer: SystemEqualizer,
+    noteKey: (Int) -> Unit,
+    startPendingOrPlay: () -> Unit,
+    clearPendingStart: () -> Unit,
+    currentControllerPackage: () -> String?,
+    handlePauseCommand: (String?) -> Unit,
+    logExternalVolumeChange: (String) -> Unit
+): ForwardingPlayer = object : ForwardingPlayer(activePlayer) {
+    override fun getAvailableCommands(): Player.Commands =
+        super.getAvailableCommands().buildUpon()
+            .add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_STOP)
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .add(Player.COMMAND_SET_REPEAT_MODE)
+            .add(Player.COMMAND_SET_SHUFFLE_MODE)
+            .build()
+
+    override fun isCommandAvailable(command: Int): Boolean =
+        availableCommands.contains(command)
+
+    override fun getPlayWhenReady(): Boolean =
+        super.getPlayWhenReady() || playbackController.isStarting.value || playerRepository.isAwaitingIncoming
+
+    override fun isPlaying(): Boolean =
+        super.isPlaying() || playerRepository.isAwaitingIncoming
+
+    override fun play() {
+        noteKey(R.string.journal_key_play)
+        startPendingOrPlay()
+    }
+    override fun pause() {
+        noteKey(R.string.journal_key_pause)
+        handlePauseCommand(currentControllerPackage())
+    }
+    override fun stop() {
+        noteKey(R.string.journal_key_pause)
+        clearPendingStart()
+        val pkg = currentControllerPackage()
+        if (playerRepository.isPlaying.value || playbackController.isStarting.value) {
+            journal.recordExplicitStop(StopCause.USER_DEVICE, playbackController.currentTrack.value?.title, pkg)
+        }
+        // Car head units (e.g. Voyah Free, Issue #46) send TransportControls.stop() when locking/leaving the car.
+        playbackController.pause(StopCause.USER_DEVICE, pkg)
+        playerRepository.stop()
+        focus.abandon()
+        equalizer.close()
+        playbackController.persistNow()
+    }
+    override fun getShuffleModeEnabled(): Boolean = playbackController.shuffled.value
+    override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
+        val track = playbackController.currentTrack.value
+        val supports = PlaybackQueue.supportsRepeatAndShuffle(playbackController.currentSource.value, track?.isRadio == true)
+        if (supports && shuffleModeEnabled != playbackController.shuffled.value) {
+            playbackController.toggleShuffle()
+        }
+    }
+    override fun getRepeatMode(): Int = when (playbackController.repeatMode.value) {
+        RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+        RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+    }
+    override fun setRepeatMode(repeatMode: Int) {
+        val track = playbackController.currentTrack.value
+        if (!PlaybackQueue.supportsRepeatAndShuffle(playbackController.currentSource.value, track?.isRadio == true)) return
+        val mode = when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+            Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+            else -> RepeatMode.OFF
+        }
+        playbackController.setRepeatMode(mode)
+    }
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady) {
+            noteKey(R.string.journal_key_play)
+            startPendingOrPlay()
+        } else {
+            pause()
+        }
+    }
+    override fun prepare() {
+        // A failed/idle stream is re-resolved by the controller on play()
+    }
+    // The queue belongs to PlaybackController; external controllers (resumption, system UI)
+    // must not replace the loaded stream with metadata-only items.
+    override fun setMediaItem(mediaItem: MediaItem) = Unit
+    override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
+    override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>) = Unit
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) = Unit
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
+    override fun seekTo(positionMs: Long) {
+        playbackController.seekTo(positionMs)
+    }
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        playbackController.seekTo(positionMs)
+    }
+    override fun seekToNext() {
+        noteKey(R.string.journal_key_next)
+        playbackController.playNext()
+    }
+    override fun seekToPrevious() {
+        noteKey(R.string.journal_key_prev)
+        playbackController.playPrev()
+    }
+    override fun seekToNextMediaItem() {
+        seekToNext()
+    }
+    override fun setVolume(volume: Float) {
+        if (MusicServiceFocusRules.shouldLogExternalVolume(volume)) {
+            logExternalVolumeChange("setVolume=$volume")
+        }
+        super.setVolume(volume)
+    }
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun setDeviceVolume(volume: Int) {
+        if (volume <= 0) logExternalVolumeChange("setDeviceVolume=$volume")
+        @Suppress("DEPRECATION")
+        super.setDeviceVolume(volume)
+    }
+    override fun setDeviceVolume(volume: Int, flags: Int) {
+        if (volume <= 0) logExternalVolumeChange("setDeviceVolume=$volume flags=$flags")
+        super.setDeviceVolume(volume, flags)
+    }
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun setDeviceMuted(muted: Boolean) {
+        if (muted) logExternalVolumeChange("setDeviceMuted=true")
+        @Suppress("DEPRECATION")
+        super.setDeviceMuted(muted)
+    }
+    override fun setDeviceMuted(muted: Boolean, flags: Int) {
+        if (muted) logExternalVolumeChange("setDeviceMuted=true flags=$flags")
+        super.setDeviceMuted(muted, flags)
+    }
+    override fun seekToPreviousMediaItem() {
+        seekToPrevious()
     }
 }
