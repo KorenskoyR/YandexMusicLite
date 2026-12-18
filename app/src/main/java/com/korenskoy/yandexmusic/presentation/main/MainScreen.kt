@@ -186,7 +186,9 @@ fun MainScreen(
             val keepTrackWave = viewModel.waveSeed.value != null &&
                 viewModel.currentSource.value == com.korenskoy.yandexmusic.data.player.PlaylistSource.VIBE &&
                 viewModel.currentTrack.value != null
-            viewModel.waveKnob(waveActive = keepTrackWave)
+            if (!(keepTrackWave && viewModel.isPlaying.value)) {
+                viewModel.waveKnob(waveActive = keepTrackWave)
+            }
         }
     }
     LaunchedEffect(tabSignal) {
