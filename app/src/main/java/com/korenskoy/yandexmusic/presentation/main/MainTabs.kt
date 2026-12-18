@@ -851,6 +851,7 @@ internal fun settingsHost(
             onStartMusicChange = settingsVm::setStartMusic,
             onBluetoothAutoplayChange = settingsVm::setBluetoothAutoplay,
             onAutoStartChange = settingsVm::setAutoStart,
+            onAutoStartModeChange = settingsVm::setAutoStartMode,
             onSkipExplicitChange = settingsVm::setSkipExplicit,
             onSkipAiChange = settingsVm::setSkipAi,
             onReserveChange = settingsVm::setReserveMb,

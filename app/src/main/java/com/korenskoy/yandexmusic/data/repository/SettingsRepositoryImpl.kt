@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
@@ -70,7 +71,9 @@ class SettingsRepositoryImpl(
                 if (editable[MIGRATED_KEY] == true) return@edit
                 val prefix = profilePrefix(uid)
                 val legacyDark = editable[booleanPreferencesKey("dark_theme")]
+                val legacyAutoStart = editable[booleanPreferencesKey("auto_start_with_device")]
                 val themeModeKey = stringPreferencesKey(prefix + "theme_mode")
+                val autoStartModeKey = stringPreferencesKey(prefix + "auto_start_mode")
                 for (name in PROFILE_BOOL_KEYS) {
                     val legacy = booleanPreferencesKey(name)
                     val value = editable[legacy] ?: continue
@@ -109,6 +112,9 @@ class SettingsRepositoryImpl(
                 // Preserve legacy light theme preference when theme_mode was never explicitly set (D8-20).
                 if (legacyDark == false && editable[themeModeKey] == null) {
                     editable[themeModeKey] = AppThemeMode.LIGHT.name
+                }
+                if (legacyAutoStart == true && editable[autoStartModeKey] == null) {
+                    editable[autoStartModeKey] = AutoStartMode.FOREGROUND.name
                 }
                 editable[MIGRATED_KEY] = true
             }
@@ -263,9 +269,43 @@ class SettingsRepositoryImpl(
     override val bluetoothAutoplay = bluetoothPref.first
     override suspend fun setBluetoothAutoplay(enabled: Boolean) = bluetoothPref.second(enabled)
 
-    private val autoStartPref = profileBool("auto_start_with_device", false)
-    override val autoStartWithDevice = autoStartPref.first
-    override suspend fun setAutoStartWithDevice(enabled: Boolean) = autoStartPref.second(enabled)
+    override val autoStartMode: Flow<AutoStartMode> = profileFlow { prefs, prefix ->
+        val raw = prefs[stringPreferencesKey(prefix + "auto_start_mode")]
+        val parsed = AutoStartMode.entries.firstOrNull { it.name == raw }
+        if (parsed != null) return@profileFlow parsed
+        val legacy = prefs[booleanPreferencesKey(prefix + "auto_start_with_device")] ?: false
+        if (legacy) AutoStartMode.FOREGROUND else AutoStartMode.OFF
+    }
+
+    override suspend fun setAutoStartMode(mode: AutoStartMode) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val prefix = profilePrefix(uid)
+        context.dataStore.edit { editable ->
+            editable[stringPreferencesKey(prefix + "auto_start_mode")] = mode.name
+            editable[booleanPreferencesKey(prefix + "auto_start_with_device")] = mode != AutoStartMode.OFF
+        }
+    }
+
+    override val autoStartWithDevice: Flow<Boolean> = autoStartMode.map { it != AutoStartMode.OFF }.distinctUntilChanged()
+
+    override suspend fun setAutoStartWithDevice(enabled: Boolean) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val prefix = profilePrefix(uid)
+        context.dataStore.edit { editable ->
+            editable[booleanPreferencesKey(prefix + "auto_start_with_device")] = enabled
+            val modeKey = stringPreferencesKey(prefix + "auto_start_mode")
+            if (!enabled) {
+                editable[modeKey] = AutoStartMode.OFF.name
+            } else {
+                val existing = editable[modeKey]?.let { name -> AutoStartMode.entries.firstOrNull { it.name == name } }
+                if (existing == null || existing == AutoStartMode.OFF) {
+                    editable[modeKey] = AutoStartMode.FOREGROUND.name
+                }
+            }
+        }
+    }
 
     private val explicitPref = profileBool("skip_explicit", false)
     override val skipExplicit = explicitPref.first
@@ -435,7 +475,7 @@ class SettingsRepositoryImpl(
         val PROFILE_FLOAT_KEYS = listOf("ui_scale_manual")
         val PROFILE_STRING_KEYS = listOf(
             "start_music", "start_page", "last_tab", "car_under_cover", "car_layout",
-            "animation_mode", "mini_on_wave", "theme_mode", "theme_schedule_type"
+            "animation_mode", "mini_on_wave", "theme_mode", "theme_schedule_type", "auto_start_mode"
         )
         val PROFILE_STRING_SET_KEYS = listOf("preferred_genres")
     }

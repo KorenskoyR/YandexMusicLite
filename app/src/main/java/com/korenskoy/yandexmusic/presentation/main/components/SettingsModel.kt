@@ -9,6 +9,7 @@ import com.korenskoy.yandexmusic.data.player.AppEqualizer
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
@@ -85,6 +86,7 @@ data class SettingsUiState(
     val bluetoothAutoplay: Boolean = false,
     /** «Запуск с устройством». */
     val autoStart: Boolean = false,
+    val autoStartMode: AutoStartMode = AutoStartMode.OFF,
     val skipExplicit: Boolean = false,
     val skipAi: Boolean = false,
     val reserveMb: Int = 100,
@@ -143,6 +145,7 @@ data class SettingsActions(
     val onStartMusicChange: (StartMusic) -> Unit = {},
     val onBluetoothAutoplayChange: (Boolean) -> Unit = {},
     val onAutoStartChange: (Boolean) -> Unit = {},
+    val onAutoStartModeChange: (AutoStartMode) -> Unit = {},
     val onSkipExplicitChange: (Boolean) -> Unit = {},
     val onSkipAiChange: (Boolean) -> Unit = {},
     val onReserveChange: (Int) -> Unit = {},

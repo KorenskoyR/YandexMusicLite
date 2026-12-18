@@ -53,6 +53,7 @@ import com.korenskoy.yandexmusic.data.player.SoundMode
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.StartPage
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
@@ -98,7 +99,7 @@ class SettingsViewModel @Inject constructor(
         val equalizer: SystemEqualizer.Target?,
         val ai: Boolean = false,
         val appEqualizer: AppEqualizer.State = AppEqualizer.State(),
-        val autoStart: Boolean = false,
+        val autoStartMode: AutoStartMode = AutoStartMode.OFF,
         val pauseOnHuSleep: Boolean = true,
         val censorEnabled: Boolean = true,
         val censorTrackCount: Int = 0,
@@ -158,10 +159,10 @@ class SettingsViewModel @Inject constructor(
             combine(soundMode.compatible, settings.crossfadeSeconds, settings.normalizeVolume, ::Triple),
             combine(settings.startMusic, settings.bluetoothAutoplay, settings.skipExplicit, ::Triple),
             equalizerFound,
-            combine(settings.skipAi, settings.autoStartWithDevice, settings.pauseOnHeadUnitSleep, ::Triple),
+            combine(settings.skipAi, settings.autoStartMode, settings.pauseOnHeadUnitSleep, ::Triple),
             appEqualizer.state
-        ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStart, pauseSleep), appEq ->
-            Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStart, pauseSleep)
+        ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStartMode, pauseSleep), appEq ->
+            Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStartMode, pauseSleep)
         },
         censorUi
     ) { s, (censorEnabled, censorCount, refreshing) ->
@@ -220,7 +221,8 @@ class SettingsViewModel @Inject constructor(
             appEqualizer = s.appEqualizer,
             startMusic = s.startMusic,
             bluetoothAutoplay = s.bluetooth,
-            autoStart = s.autoStart,
+            autoStart = s.autoStartMode != AutoStartMode.OFF,
+            autoStartMode = s.autoStartMode,
             skipExplicit = s.explicit,
             skipAi = s.ai,
             reserveMb = lib.reserveMb,
@@ -369,6 +371,11 @@ class SettingsViewModel @Inject constructor(
     fun setAutoStart(enabled: Boolean) {
         save { setAutoStartWithDevice(enabled) }
         if (enabled && !DeviceStartReceiver.mayOpenItself(context)) askToOpenItself()
+    }
+
+    fun setAutoStartMode(mode: AutoStartMode) {
+        save { setAutoStartMode(mode) }
+        if (mode == AutoStartMode.FOREGROUND && !DeviceStartReceiver.mayOpenItself(context)) askToOpenItself()
     }
 
     private fun askToOpenItself() {

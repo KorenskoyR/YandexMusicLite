@@ -7,10 +7,12 @@ import com.korenskoy.yandexmusic.domain.model.StartPage
 import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 interface SettingsRepository {
     val isDarkTheme: Flow<Boolean>
@@ -99,6 +101,13 @@ interface SettingsRepository {
     /** Open the app when the device (the head unit) starts. Off unless switched on. */
     val autoStartWithDevice: Flow<Boolean>
     suspend fun setAutoStartWithDevice(enabled: Boolean)
+
+    /** How the app launches when the device (the head unit) boots or wakes from sleep. */
+    val autoStartMode: Flow<AutoStartMode>
+        get() = autoStartWithDevice.map { if (it) AutoStartMode.FOREGROUND else AutoStartMode.OFF }
+    suspend fun setAutoStartMode(mode: AutoStartMode) {
+        setAutoStartWithDevice(mode != AutoStartMode.OFF)
+    }
 
     /** Skip tracks the service marks as explicit in the wave and when moving on by itself. */
     val skipExplicit: Flow<Boolean>
