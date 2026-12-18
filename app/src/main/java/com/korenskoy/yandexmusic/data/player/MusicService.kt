@@ -113,6 +113,7 @@ class MusicService : MediaLibraryService() {
 
     private var focusAbandonJob: Job? = null
     private var eqCloseJob: Job? = null
+    private var callResumeFallbackJob: Job? = null
     private var callAndAssistantWatch: CallAndAssistantWatch? = null
 
     /** The sound shared with other apps: the rules are in [FocusPolicy], Android's side is here. */
@@ -161,6 +162,17 @@ class MusicService : MediaLibraryService() {
             equalizer.announce(force = true)
         }
         override fun duck(on: Boolean) = playerRepository.setDucked(on)
+        override fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) {
+            callResumeFallbackJob?.cancel()
+            callResumeFallbackJob = serviceScope.launch {
+                delay(delayMs)
+                action()
+            }
+        }
+        override fun cancelCallResumeFallback() {
+            callResumeFallbackJob?.cancel()
+            callResumeFallbackJob = null
+        }
     })
 
     /** Item picked in a car/browser; started by the play command that follows the selection. */
@@ -383,9 +395,10 @@ class MusicService : MediaLibraryService() {
             val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(playbackAttributes)
                 .setAcceptsDelayedFocusGain(true)
-                // Ensure Android 8-16 always delivers AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK to FocusPolicy
-                // (so navigation prompts duck cleanly while active voice assistants trigger a silent pause).
-                .setWillPauseWhenDucked(true)
+                // Keep standard ducking contract (matches official YM and 1.17.2-1.17.4) so OEM stacks such as
+                // Geely/Flyme CarAudioService do not convert MAY_DUCK radar/nav alerts into a pause (#66);
+                // Alice (#57) is paused via AudioRecordingCallback (fresh unmuted VOICE_RECOGNITION) and CAN_DUCK.
+                .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(audioFocusChangeListener, focusHandler)
                 .build()
                 .also { focusRequest = it }
