@@ -79,7 +79,14 @@ import com.korenskoy.yandexmusic.presentation.main.waveShelfOf
 import com.korenskoy.yandexmusic.presentation.player.FullScreenPlayer
 import com.korenskoy.yandexmusic.presentation.radio.RadioScreen
 import com.korenskoy.yandexmusic.ui.theme.YandexMusicTheme
+import com.korenskoy.yandexmusic.DeviceMatrixFiles
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
@@ -101,7 +108,7 @@ import kotlin.math.min
  * interface scale at 80% and 120%. On each, every button is wholly on the screen (or reachable by scrolling),
  * not covered by another, at least 40 dp to hit, and no text is cut.
  *
- * Sharded into 8 test classes ([LayoutAuditPart1Test]..[LayoutAuditPart8Test]) over the 136 geometry clusters
+ * Sharded into 8 test classes ([LayoutAuditPart1Test]..[LayoutAuditPart8Test]) over the 138 geometry clusters
  * loaded dynamically from `devices_and_dpi.json` (with CI fallback), so `-PtestForks=8` runs all clusters cleanly.
  */
 abstract class LayoutAuditBase(private val screen: String, private val qualifiers: String, private val scale: Float) {
@@ -710,7 +717,8 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
 }
 
 internal object LayoutAuditMatrix {
-    private val QUALIFIER_REGEX = Regex("""^w\d+dp-h\d+dp-(port|land)-.+$""")
+    internal val QUALIFIER_REGEX = Regex("""^w\d+dp-h\d+dp-(port|land)-.+$""")
+    private val json = Json { ignoreUnknownKeys = true }
 
     private val SCREENS = listOf(
         "wave_paused", "wave_playing", "wave_mini", "wave_tune", "player", "player_lyrics", "track_menu", "mini_player",
@@ -729,7 +737,7 @@ internal object LayoutAuditMatrix {
         "share_track", "share_track_light", "update_light", "account_management_light", "equalizer_light"
     )
 
-    private val FALLBACK_SIZES = listOf(
+    internal val FALLBACK_SIZES = listOf(
             // Phones (StatCounter: 360×800, 393×873, 412×915, 384×854, 360×780 the most common Android viewports)
             "w360dp-h800dp-port-xhdpi" to 1f,
             "w393dp-h873dp-port-xxhdpi" to 1f,
@@ -825,38 +833,129 @@ internal object LayoutAuditMatrix {
             "w900dp-h460dp-land-mdpi" to 1.35f,
             "w1906dp-h1620dp-land-mdpi" to 1f,
             "w480dp-h720dp-port-mdpi" to 1f,
-            "w320dp-h480dp-port-hdpi" to 1f
+            "w320dp-h480dp-port-hdpi" to 1f,
+            // 1.17.5 full v3.0 matrix sync (58 clusters previously skipped in FALLBACK_SIZES):
+            // head_unit (8)
+            "w2000dp-h1200dp-land-mdpi" to 1f,
+            "w1143dp-h686dp-land-xhdpi" to 1f,
+            "w1024dp-h576dp-land-hdpi" to 1f,
+            "w1280dp-h480dp-land-hdpi" to 1f,
+            "w1024dp-h600dp-land-mdpi" to 1.2f,
+            "w1024dp-h384dp-land-hdpi" to 1f,
+            "w1600dp-h600dp-land-mdpi" to 1f,
+            "w800dp-h1333dp-port-hdpi" to 1f,
+            // split (12)
+            "w667dp-h800dp-port-hdpi" to 1f,
+            "w467dp-h800dp-port-hdpi" to 1f,
+            "w867dp-h800dp-land-hdpi" to 1f,
+            "w640dp-h480dp-land-mdpi" to 1f,
+            "w720dp-h640dp-land-hdpi" to 1f,
+            "w768dp-h512dp-land-mdpi" to 1f,
+            "w960dp-h540dp-land-mdpi" to 1f,
+            "w1280dp-h1080dp-land-mdpi" to 1f,
+            "w640dp-h1080dp-port-mdpi" to 1f,
+            "w427dp-h720dp-port-hdpi" to 1f,
+            "w576dp-h720dp-port-mdpi" to 1f,
+            "w1344dp-h720dp-land-mdpi" to 1f,
+            // oem_car (17)
+            "w1440dp-h540dp-land-mdpi" to 1f,
+            "w1706dp-h480dp-land-hdpi" to 1f,
+            "w1560dp-h700dp-land-mdpi" to 1f,
+            "w1040dp-h467dp-land-hdpi" to 1f,
+            "w1280dp-h640dp-land-mdpi" to 1f,
+            "w1258dp-h1152dp-land-hdpi" to 1f,
+            "w944dp-h864dp-land-xhdpi" to 1f,
+            "w864dp-h944dp-port-xhdpi" to 1f,
+            "w833dp-h1041dp-port-hdpi" to 1f,
+            "w1600dp-h800dp-land-hdpi" to 1f,
+            "w1280dp-h1024dp-land-mdpi" to 1f,
+            "w1536dp-h960dp-land-xhdpi" to 1f,
+            "w1280dp-h800dp-land-hdpi" to 1f,
+            "w1600dp-h1000dp-land-xhdpi" to 1f,
+            "w800dp-h1280dp-port-hdpi" to 1f,
+            "w880dp-h360dp-land-xhdpi" to 1f,
+            "w640dp-h853dp-port-hdpi" to 1f,
+            // phone (6)
+            "w280dp-h500dp-port-hdpi" to 1f,
+            "w320dp-h711dp-port-xxxhdpi" to 1f,
+            "w360dp-h800dp-port-xhdpi" to 1.2f,
+            "w444dp-h986dp-port-xxhdpi" to 1f,
+            "w480dp-h1040dp-port-xxxhdpi" to 1f,
+            "w412dp-h1005dp-port-xxhdpi" to 1f,
+            // phone_land (1)
+            "w1005dp-h412dp-land-xxhdpi" to 1f,
+            // foldable (5)
+            "w345dp-h848dp-port-xxhdpi" to 1f,
+            "w841dp-h701dp-land-xxhdpi" to 1f,
+            "w355dp-h352dp-port-xxxhdpi" to 1f,
+            "w191dp-h360dp-port-xhdpi" to 1f,
+            "w1061dp-h744dp-land-xxxhdpi" to 1f,
+            // tablet (7)
+            "w601dp-h1007dp-port-tvdpi" to 1f,
+            "w711dp-h1138dp-port-xxhdpi" to 1f,
+            "w1138dp-h711dp-land-xxhdpi" to 1f,
+            "w1440dp-h960dp-land-xhdpi" to 1f,
+            "w1400dp-h1000dp-land-xhdpi" to 1f,
+            "w1480dp-h924dp-land-xhdpi" to 1f,
+            "w924dp-h1480dp-port-xhdpi" to 1f,
+            // desktop_freeform (2)
+            "w1720dp-h720dp-land-xhdpi" to 1f,
+            "w1920dp-h1080dp-land-xhdpi" to 1f
         )
 
-    private val ALL_SIZES: List<Pair<String, Float>> by lazy {
-        val candidates = listOf(
-            java.io.File("../.gemini/devices/devices_and_dpi.json"),
-            java.io.File(".gemini/devices/devices_and_dpi.json")
-        )
-        val jsonFile = candidates.firstOrNull { it.isFile }
+    internal data class LoadedMatrix(
+        val sourceFile: java.io.File?,
+        val jsonProfiles: List<Pair<String, Float>>,
+        val allSizes: List<Pair<String, Float>>
+    )
+
+    internal fun loadDevicesJson(file: java.io.File): List<Pair<String, Float>> {
+        val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+        val devices = requireNotNull(root["devices"]) { "Missing 'devices' array in ${file.path}" }.jsonArray
+        require(devices.isNotEmpty()) { "Empty 'devices' array in ${file.path}" }
         val loaded = linkedSetOf<Pair<String, Float>>()
-        if (jsonFile != null) {
-            runCatching {
-                val root = org.json.JSONObject(jsonFile.readText(Charsets.UTF_8))
-                val devices = root.optJSONArray("devices")
-                if (devices != null) {
-                    for (i in 0 until devices.length()) {
-                        val entry = devices.optJSONObject(i) ?: continue
-                        val q = entry.optString("qualifiers", "").trim()
-                        if (!QUALIFIER_REGEX.matches(q)) continue
-                        val s = entry.optDouble("scale", 1.0).toFloat()
-                        loaded.add(q to s)
-                    }
-                }
+        val duplicates = mutableListOf<String>()
+        for ((index, element) in devices.withIndex()) {
+            val entry = element.jsonObject
+            val qualifiers = entry["qualifiers"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: error("Missing 'qualifiers' at devices[$index] in ${file.path}")
+            require(QUALIFIER_REGEX.matches(qualifiers)) {
+                "Invalid qualifiers '$qualifiers' at devices[$index] in ${file.path}"
+            }
+            val scaleElement = entry["scale"]
+            val scale = if (scaleElement == null) {
+                1f
+            } else {
+                scaleElement.jsonPrimitive.floatOrNull
+                    ?: error("Invalid numeric 'scale' at devices[$index] ($qualifiers) in ${file.path}")
+            }
+            val pair = qualifiers to scale
+            if (!loaded.add(pair)) {
+                duplicates.add("$qualifiers x$scale (index $index)")
             }
         }
-        if (loaded.isNotEmpty()) {
-            loaded.addAll(FALLBACK_SIZES)
-            loaded.toList()
-        } else {
-            FALLBACK_SIZES
+        check(duplicates.isEmpty() && loaded.size == devices.size) {
+            "Expected ${devices.size} unique (qualifiers, scale) profiles in ${file.path}, got ${loaded.size}; duplicates: ${duplicates.joinToString()}"
         }
+        return loaded.toList()
     }
+
+    internal val loaded: LoadedMatrix by lazy {
+        val jsonFile = DeviceMatrixFiles.findDevicesJson()
+        if (jsonFile == null) {
+            // Only CI without the gitignored .gemini/ directory falls back to the synced list.
+            return@lazy LoadedMatrix(sourceFile = null, jsonProfiles = emptyList(), allSizes = FALLBACK_SIZES.distinct())
+        }
+        // Fail loudly on any parse/schema/count error when devices_and_dpi.json exists on disk.
+        val fromJson = loadDevicesJson(jsonFile)
+        val merged = linkedSetOf<Pair<String, Float>>()
+        merged.addAll(fromJson)
+        merged.addAll(FALLBACK_SIZES)
+        LoadedMatrix(sourceFile = jsonFile, jsonProfiles = fromJson, allSizes = merged.toList())
+    }
+
+    internal val ALL_SIZES: List<Pair<String, Float>>
+        get() = loaded.allSizes
 
     fun casesForShard(shardIndex: Int, shardCount: Int = 8): List<Array<Any>> {
         val shardSizes = ALL_SIZES.filterIndexed { index, _ -> index % shardCount == shardIndex }
