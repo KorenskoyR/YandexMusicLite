@@ -159,7 +159,7 @@ class MusicService : MediaLibraryService() {
         override fun resume() {
             eqCloseJob?.cancel()
             playbackController.play()
-            equalizer.announce(force = true)
+            equalizer.announce(force = false)
         }
         override fun duck(on: Boolean) = playerRepository.setDucked(on)
         override fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) {
@@ -211,7 +211,7 @@ class MusicService : MediaLibraryService() {
         val gainedAfterInterrupt = focusChange == AudioManager.AUDIOFOCUS_GAIN && !focus.lastGainWasFromDuckOnly
         if (gainedAfterInterrupt && focus.hasFocus && playerRepository.isPlaying.value) {
             eqCloseJob?.cancel()
-            equalizer.announce(force = true)
+            equalizer.announce(force = false)
         }
     }
 
@@ -352,6 +352,7 @@ class MusicService : MediaLibraryService() {
         }
 
         // Equalizer apps hear about the session when the sound starts and after a real pause, never per track
+        equalizer.onAnnounced = { journal.recordEqAnnounce() }
         equalizer.keepAnnounced(serviceScope, playerRepository.isPlaying)
 
 

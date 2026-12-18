@@ -148,7 +148,9 @@ class PlaybackJournal private constructor(
         val outputStalls: Int = 0,
         val outputStalledMs: Long = 0L,
         /** The track's time went back without a seek. */
-        val positionJumps: Int = 0
+        val positionJumps: Int = 0,
+        /** Number of ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION broadcasts sent in this window (#59). */
+        val eqAnnounces: Int = 0
     ) {
         /** The wave played in this hour: its lines are shown. */
         val waveUsed: Boolean get() = waveOffered > 0 || waveRepeats > 0
@@ -176,6 +178,7 @@ class PlaybackJournal private constructor(
     private var playingSince = 0L
     private var killNotice: Event? = null
     private var lastPlayedPublishAt = 0L
+    private var eqAnnounces = 0
 
     init {
         val backingStore = store
@@ -312,11 +315,23 @@ class PlaybackJournal private constructor(
     @Synchronized
     fun takeKillNotice(): Event? = killNotice.also { killNotice = null }
 
+    /** Counts an emitted ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION broadcast for #59 diagnostics. */
+    @Synchronized
+    fun recordEqAnnounce() {
+        eqAnnounces++
+        publish(save = false)
+    }
+
+    /** Compact diagnostic header line included at the top of encoded journal output and crash reports. */
+    @Synchronized
+    fun diagnosticHeader(): String = "eqAnnounces=$eqAnnounces"
+
     @Synchronized
     fun clear() {
         events.clear()
         played.clear()
         lastPause = null
+        eqAnnounces = 0
         publish()
     }
 
@@ -348,7 +363,8 @@ class PlaybackJournal private constructor(
                 slowStarts = count(Kind.SLOW_START),
                 outputStalls = count(Kind.OUTPUT_STALL),
                 outputStalledMs = events.filter { it.kind == Kind.OUTPUT_STALL }.sumOf { it.valueMs },
-                positionJumps = count(Kind.POSITION_BACK)
+                positionJumps = count(Kind.POSITION_BACK),
+                eqAnnounces = eqAnnounces
             ),
             events.filter { it.notable }.takeLast(MAX_SHOWN)
         )
@@ -376,9 +392,10 @@ class PlaybackJournal private constructor(
         val snap = synchronized(this) {
             Quad(playing, playingSince, played.toList(), events.toList())
         }
+        val header = diagnosticHeader()
         return buildString {
             appendLine(VERSION)
-            appendLine(listOf("S", if (snap.playing) 1 else 0, snap.since, now()).joinToString(SEP))
+            appendLine(listOf("S", if (snap.playing) 1 else 0, snap.since, now(), header).joinToString(SEP))
             snap.played.forEach { (at, ms) -> appendLine(listOf("P", at, ms).joinToString(SEP)) }
             snap.events.forEach { e ->
                 appendLine(listOf("E", e.atMs, e.kind.name, e.valueMs, e.count, clean(e.title), clean(e.detail)).joinToString(SEP))
