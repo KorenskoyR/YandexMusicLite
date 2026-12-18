@@ -2417,6 +2417,10 @@ class PlaybackController @Inject constructor(
     private fun onPlaybackFailure(failure: PlaybackFailure) {
         val current = _currentTrack.value ?: return
         if (failure.trackId != current.idString) return // stale event from a track we already left
+        if (failure.reason == STALE_AFTER_REST) {
+            reopenAfterRest(current, failure.positionMs)
+            return
+        }
         if (current.isLocal) {
             onLocalFailure(current, failure)
             return
@@ -2536,6 +2540,37 @@ class PlaybackController @Inject constructor(
                 playNext()
             }
         }
+    }
+
+    private fun reopenAfterRest(current: TrackDetailsDto, positionMs: Long) {
+        val trackId = current.idString
+        if (current.isLocal) {
+            resolveAndPlay(current, crossfade = false, startPositionMs = positionMs)
+            return
+        }
+        if (current.isRadio) {
+            if (!isOffline()) resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
+            return
+        }
+        if (playingCopyId == trackId && reserve.has(trackId)) {
+            playCopy(current, crossfade = false, startPositionMs = positionMs)
+            return
+        }
+        if (preloadManager.hasPlayableCopy(trackId)) {
+            resolveAndPlay(current, crossfade = false, startPositionMs = positionMs)
+            return
+        }
+        if (isOffline()) {
+            if (reserve.has(trackId)) {
+                playCopy(current, crossfade = false, startPositionMs = positionMs)
+            }
+            return
+        }
+        if (RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(trackId)) == TrackOrigin.UNAVAILABLE) {
+            return
+        }
+        preloadManager.evictUrl(trackId)
+        resolveAndPlay(current, crossfade = false, startPositionMs = positionMs)
     }
 
     /**
@@ -3034,6 +3069,8 @@ class PlaybackController @Inject constructor(
         /** [PlaybackJournal.Kind.WAVE_STUCK]'s detail: why the wave got nothing new. */
         /** media3 found the player stuck: playing, and the output took no sound for 10 s. */
         const val STUCK_OUTPUT = "ERROR_CODE_TIMEOUT"
+        /** Player resumed after deep sleep with zero volume; reopen cleanly without degrading or skipping. */
+        const val STALE_AFTER_REST = "STALE_AFTER_REST"
         /** A track the service took out of its catalogue: skipped, the link is not to blame. */
         const val TRACK_UNAVAILABLE = "TRACK_UNAVAILABLE"
         const val WAVE_STUCK_OFFLINE = "offline"

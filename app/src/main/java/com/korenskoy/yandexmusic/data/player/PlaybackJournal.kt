@@ -278,13 +278,13 @@ class PlaybackJournal private constructor(
 
     /** The playing track sounds (again): a pause the listener did not ask for is over, and how long it was is told. */
     @Synchronized
-    fun onPlaying(title: String?, volumeDetail: String? = null) {
+    fun onPlaying(title: String?, volumeDetail: String? = null, volumeDetailProvider: (() -> String?)? = null) {
         val pause = lastPause ?: return
         lastPause = null
         val pausedMs = (now() - pause.atMs).coerceAtLeast(0L)
         if (!pause.cause.byListener) record(Kind.RESUMED, title, valueMs = pausedMs, count = pause.cause.ordinal)
         if (pausedMs > VOLUME_SNAPSHOT_PAUSE_MS) {
-            val detail = volumeDetail ?: streamVolumeProvider()?.let { (cur, max) -> "vol=?/?/$cur/$max" }
+            val detail = volumeDetail ?: volumeDetailProvider?.invoke() ?: streamVolumeProvider()?.let { (cur, max) -> "vol=?/?/$cur/$max" }
             if (detail != null) record(Kind.SERVICE, title = title, detail = detail)
         }
     }

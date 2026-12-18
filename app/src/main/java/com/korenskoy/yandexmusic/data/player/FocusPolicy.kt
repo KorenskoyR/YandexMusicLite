@@ -307,9 +307,11 @@ class FocusPolicy(private val actions: Actions) {
         }
         when (actions.request()) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                actions.cancelCallResumeFallback()
                 focusRegisteredInSystem = true
                 hasFocus = true
                 lostForAWhile = false
+                transientLossFromSystem = false
                 isDucked = false
                 actions.duck(false)
                 // Playing already: nothing to bring back later
@@ -326,8 +328,10 @@ class FocusPolicy(private val actions: Actions) {
                 actions.pause(StopCause.FOCUS_DENIED)
             }
             else -> {
+                actions.cancelCallResumeFallback()
                 hasFocus = true // no AudioManager: nothing to share with
                 lostForAWhile = false
+                transientLossFromSystem = false
                 isDucked = false
                 actions.duck(false)
             }

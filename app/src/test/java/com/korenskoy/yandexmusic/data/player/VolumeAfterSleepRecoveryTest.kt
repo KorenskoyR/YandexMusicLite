@@ -52,6 +52,8 @@ class VolumeAfterSleepRecoveryTest {
         var assistantActive = false
         var callOrAssistantActive = false
         var ducked = false
+        var cancelFallbackCalls = 0
+        var scheduledFallback: (() -> Unit)? = null
         val events = mutableListOf<String>()
 
         override fun request(): Int = AUDIOFOCUS_REQUEST_GRANTED
@@ -62,6 +64,8 @@ class VolumeAfterSleepRecoveryTest {
         override fun pause(cause: StopCause) { playing = false; events += "pause:$cause" }
         override fun resume() { playing = true; events += "resume" }
         override fun duck(on: Boolean) { ducked = on; events += "duck:$on" }
+        override fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) { scheduledFallback = action }
+        override fun cancelCallResumeFallback() { cancelFallbackCalls++; scheduledFallback = null }
     }
 
     private class FakeExoState {
@@ -310,5 +314,98 @@ class VolumeAfterSleepRecoveryTest {
         assertTrue(source.contains("override fun setVolume(volume: Float)"))
         assertTrue(source.contains("override fun setDeviceMuted("))
         assertTrue(source.contains("override fun setDeviceVolume("))
+        val onDestroyBody = source.substringAfter("override fun onDestroy()").substringBefore("companion object")
+        assertTrue("onDestroy must clear equalizer.onAnnounced callback", onDestroyBody.contains("equalizer.onAnnounced = {}"))
+    }
+
+    @Test
+    fun focusPolicyOnWantsToPlayCancelsCallFallbackAndClearsTransientLossFlag() {
+        val world = FakeFocusWorld().apply { playing = true }
+        val policy = FocusPolicy(world)
+        policy.onWantsToPlay(true)
+
+        // System LOSS_TRANSIENT during a call sets transientLossFromSystem = true and schedules fallback when call ends.
+        world.callOrAssistantActive = true
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        world.callOrAssistantActive = false
+        policy.onExternalCallOrAssistantEnded(isAssistantOnly = false)
+        assertTrue("Expected deferred fallback while waiting for GAIN", world.scheduledFallback != null)
+
+        // User manually presses Play -> granted must cancel pending fallback and reset transientLossFromSystem.
+        val cancelsBefore = world.cancelFallbackCalls
+        world.playing = true
+        policy.onWantsToPlay(true)
+        assertTrue("Expected cancelCallResumeFallback on GRANTED", world.cancelFallbackCalls > cancelsBefore)
+        assertEquals(null, world.scheduledFallback)
+
+        // A subsequent MCU-only call (no system LOSS_TRANSIENT) must resume immediately without scheduling a 1.5s fallback.
+        policy.onExternalCallOrAssistantStarted()
+        policy.onExternalCallOrAssistantEnded(isAssistantOnly = false)
+        assertEquals("Stale transientLossFromSystem must not delay MCU-only call resume", null, world.scheduledFallback)
+        assertTrue(policy.hasFocus)
+    }
+
+    @Test
+    fun journalSkipsLazyVolumeProviderWhenNotAfterLongPause() {
+        var now = 1_000_000L
+        var providerCalls = 0
+        val journal = PlaybackJournal(now = { now })
+
+        // No prior pause
+        journal.onPlaying("Track A", volumeDetailProvider = { providerCalls++; "vol=1.00/1.00/5/15" })
+        assertEquals(0, providerCalls)
+
+        // Short pause (<= 60s)
+        journal.expectPause(StopCause.USER_APP)
+        journal.onPaused("Track A")
+        now += 60_000L
+        journal.onPlaying("Track A", volumeDetailProvider = { providerCalls++; "vol=1.00/1.00/5/15" })
+        assertEquals(0, providerCalls)
+
+        // Long pause (> 60s)
+        journal.expectPause(StopCause.USER_APP)
+        journal.onPaused("Track A")
+        now += 60_001L
+        journal.onPlaying("Track A", volumeDetailProvider = { providerCalls++; "vol=1.00/1.00/8/15" })
+        assertEquals(1, providerCalls)
+        assertTrue(journal.state.value.events.any { it.detail == "vol=1.00/1.00/8/15" })
+    }
+
+    @Test
+    fun awaitingIncomingPreventsReopenAfterRestDuringSeekOrTransition() {
+        var elapsed = 1_000_000L
+        val afterRest = AfterRest(elapsed = { elapsed }, uptime = { elapsed })
+        val stateA = FakeExoState().apply {
+            mediaItem = MediaItem.Builder().setMediaId("local_10").setUri("file:///10.mp3").build()
+            playWhenReady = true
+            isPlaying = true
+        }
+        val stateB = FakeExoState()
+        val journal = PlaybackJournal(now = { 2_000_000L })
+        val repo = PlayerRepositoryImpl(
+            playerA = fakeExoPlayer(stateA),
+            playerB = fakeExoPlayer(stateB),
+            preloadManager = newPreload(),
+            wakeLockHelper = PlaybackWakeLockHelper(app),
+            journal = journal,
+            afterRest = afterRest
+        )
+        try {
+            repo.playTrack("local_10", "file:///10.mp3", "Song 10", "Artist", null, crossfade = false)
+            shadowOf(app.mainLooper).idle()
+            val activeState = if (stateB.mediaItem?.mediaId == "local_10") stateB else stateA
+            activeState.emitIsPlaying(false)
+            activeState.volume = 0f
+            elapsed += AfterRest.SLEPT_MS + 5_000L
+            // seekTo sets awaitingIncoming = true via finishCrossfadeNow(..., startAwaitingIncoming = true)
+            repo.seekTo(15_000L)
+            activeState.emitIsPlaying(true)
+            assertFalse(
+                "REOPENED_AFTER_REST must not fire while awaitingIncoming is true",
+                journal.state.value.events.any { it.kind == PlaybackJournal.Kind.REOPENED_AFTER_REST }
+            )
+        } finally {
+            repo.release()
+        }
     }
 }
