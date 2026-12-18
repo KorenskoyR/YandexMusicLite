@@ -88,7 +88,20 @@ class DeviceStartReceiver : BroadcastReceiver() {
             lastStopCause: StopCause?
         ): StartDecision {
             if (mode == AutoStartMode.OFF) return StartDecision.IGNORE
-            if (visibleActivities > 0) return StartDecision.LOG_ALREADY_SHOWN
+            if (visibleActivities > 0) {
+                if (!WakeRules.isWakeSignal(signal) || lastStopCause == StopCause.USER_APP) {
+                    return StartDecision.LOG_ALREADY_SHOWN
+                }
+                return when (mode) {
+                    AutoStartMode.BACKGROUND_PLAY -> StartDecision.START_BACKGROUND_PLAY
+                    AutoStartMode.FOREGROUND -> if (startMusic != StartMusic.OFF) {
+                        StartDecision.RELAUNCH_AUTO_LAUNCH_VISIBLE
+                    } else {
+                        StartDecision.LOG_ALREADY_SHOWN
+                    }
+                    AutoStartMode.BACKGROUND_IDLE, AutoStartMode.OFF -> StartDecision.LOG_ALREADY_SHOWN
+                }
+            }
             return when (mode) {
                 AutoStartMode.OFF -> StartDecision.IGNORE
                 AutoStartMode.FOREGROUND -> StartDecision.OPEN_FOREGROUND

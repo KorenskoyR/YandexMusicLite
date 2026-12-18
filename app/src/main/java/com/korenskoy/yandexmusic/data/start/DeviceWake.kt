@@ -22,12 +22,14 @@ import android.app.UiModeManager
 import com.korenskoy.yandexmusic.data.player.AudioFocusBridge
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.StopCause
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -40,54 +42,100 @@ import javax.inject.Singleton
  * sleep is the waking too.
  */
 @Singleton
-class DeviceWake @Inject constructor(
-    @param:ApplicationContext private val context: Context,
+class DeviceWake internal constructor(
+    private val context: Context,
     private val playbackController: Provider<PlaybackController>,
     private val settings: SettingsRepository,
-    private val audioFocusBridge: AudioFocusBridge
+    private val audioFocusBridge: AudioFocusBridge,
+    private val clockMs: () -> Long,
+    private val onWakeSignal: (Context, String) -> Unit
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        playbackController: Provider<PlaybackController>,
+        settings: SettingsRepository,
+        audioFocusBridge: AudioFocusBridge
+    ) : this(context, playbackController, settings, audioFocusBridge, SystemClock::elapsedRealtime, DeviceStartReceiver::onStart)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
+    private var vendorReceiverRegistered = false
     private var screenOffAt = 0L
+    private var lastSleepWakeAt = 0L
+
     @Volatile
     private var pauseOnHeadUnitSleepCached = true
 
-    private val receiver = object : BroadcastReceiver() {
+    @Volatile
+    private var autoStartModeCached = AutoStartMode.OFF
+
+    private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (val action = intent.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    screenOffAt = SystemClock.elapsedRealtime()
-                    if (isHeadUnitEnvironment(context) && pauseOnHeadUnitSleepCached) {
-                        val pending = goAsync()
-                        scope.launch {
-                            try {
-                                pauseAndReleaseForSleep("SCREEN_OFF")
-                            } finally {
-                                pending.finish()
-                            }
-                        }
-                    }
+            handleBroadcast(context, intent) { goAsync() }
+        }
+    }
+
+    private val vendorReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            handleBroadcast(context, intent) { goAsync() }
+        }
+    }
+
+    internal fun dispatchForTest(intent: Intent) {
+        handleBroadcast(context, intent, startAsync = null)
+    }
+
+    private fun handleBroadcast(
+        context: Context,
+        intent: Intent,
+        startAsync: (() -> BroadcastReceiver.PendingResult)?
+    ) {
+        when (val action = intent.action) {
+            Intent.ACTION_SCREEN_OFF -> {
+                screenOffAt = clockMs()
+                lastSleepWakeAt = 0L
+                if (isHeadUnitEnvironment(context) && pauseOnHeadUnitSleepCached) {
+                    launchSleepPause("SCREEN_OFF", startAsync)
                 }
-                Intent.ACTION_SCREEN_ON -> {
-                    val prevOff = screenOffAt
+            }
+            Intent.ACTION_SCREEN_ON -> {
+                val now = clockMs()
+                val prevOff = screenOffAt
+                screenOffAt = 0L
+                val slept = prevOff > 0 && now - prevOff >= WakeRules.LONG_SLEEP_MS
+                if (slept) lastSleepWakeAt = now
+                if (slept && isHeadUnitEnvironment(context)) onWakeSignal(context, "SCREEN_ON")
+            }
+            Intent.ACTION_USER_PRESENT -> {
+                val now = clockMs()
+                val prevOff = screenOffAt
+                val slept = (prevOff > 0 && now - prevOff >= WakeRules.LONG_SLEEP_MS) ||
+                    (lastSleepWakeAt > 0 && now - lastSleepWakeAt in 0..USER_PRESENT_GRACE_MS)
+                if (slept) {
                     screenOffAt = 0L
-                    val slept = prevOff > 0 && SystemClock.elapsedRealtime() - prevOff >= WakeRules.LONG_SLEEP_MS
-                    if (slept && isHeadUnitEnvironment(context)) DeviceStartReceiver.onStart(context, "SCREEN_ON")
+                    lastSleepWakeAt = 0L
+                    if (isHeadUnitEnvironment(context)) onWakeSignal(context, Intent.ACTION_USER_PRESENT)
                 }
-                else -> if (WakeRules.isSleep(action)) {
-                    if (action == Intent.ACTION_SHUTDOWN || pauseOnHeadUnitSleepCached) {
-                        val pending = goAsync()
-                        scope.launch {
-                            try {
-                                pauseAndReleaseForSleep(action.orEmpty())
-                            } finally {
-                                pending.finish()
-                            }
-                        }
-                    }
-                } else if (WakeRules.isStart(action)) {
-                    DeviceStartReceiver.onStart(context, action.orEmpty())
+            }
+            else -> if (WakeRules.isSleep(action)) {
+                if (screenOffAt == 0L) screenOffAt = clockMs()
+                if (action == Intent.ACTION_SHUTDOWN || pauseOnHeadUnitSleepCached) {
+                    launchSleepPause(action.orEmpty(), startAsync)
                 }
+            } else if (WakeRules.isStart(action)) {
+                onWakeSignal(context, action.orEmpty())
+            }
+        }
+    }
+
+    private fun launchSleepPause(detail: String, startAsync: (() -> BroadcastReceiver.PendingResult)?) {
+        val pending = startAsync?.invoke()
+        scope.launch {
+            try {
+                pauseAndReleaseForSleep(detail)
+            } finally {
+                pending?.finish()
             }
         }
     }
@@ -103,30 +151,56 @@ class DeviceWake @Inject constructor(
     fun start() {
         if (started) return
         started = true
-        scope.launch {
-            settings.pauseOnHeadUnitSleep.collect { pauseOnHeadUnitSleepCached = it }
-        }
         val system = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SHUTDOWN)
         }
         runCatching {
-            ContextCompat.registerReceiver(context, receiver, system, ContextCompat.RECEIVER_NOT_EXPORTED)
-            if (isHeadUnitEnvironment(context)) {
-                val vendors = IntentFilter().apply {
-                    val wakes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                        WakeRules.VENDOR_WAKES - WakeRules.MANIFEST_VENDOR_WAKES
-                    } else {
-                        WakeRules.VENDOR_WAKES
-                    }
-                    wakes.forEach(::addAction)
-                    WakeRules.VENDOR_SLEEPS.filter { it != Intent.ACTION_SHUTDOWN }.forEach(::addAction)
-                }
-                // Sent by the units' own system apps: from outside the app
-                ContextCompat.registerReceiver(context, receiver, vendors, ContextCompat.RECEIVER_EXPORTED)
+            ContextCompat.registerReceiver(context, systemReceiver, system, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.onFailure { Log.w(TAG, "No listening for system wake signals", it) }
+        updateVendorReceiverRegistration()
+        scope.launch {
+            settings.pauseOnHeadUnitSleep.collect { pauseOnHeadUnitSleepCached = it }
+        }
+        scope.launch {
+            settings.autoStartMode.collect { mode ->
+                autoStartModeCached = mode
+                updateVendorReceiverRegistration()
             }
-        }.onFailure { Log.w(TAG, "No listening for the waking", it) }
+        }
+    }
+
+    @Synchronized
+    private fun updateVendorReceiverRegistration() {
+        // Vendor ignition/bootcheck broadcasts are head-unit-specific and never fire on smartphones;
+        // subscribe whenever the device looks like a head unit OR the user explicitly enabled autostart.
+        val shouldRegister = isHeadUnitEnvironment(context) || autoStartModeCached != AutoStartMode.OFF
+        if (shouldRegister == vendorReceiverRegistered) return
+        if (shouldRegister) {
+            val vendors = buildVendorIntentFilter()
+            if (vendors.countActions() == 0) return
+            runCatching {
+                // Sent by the units' own system apps: from outside the app.
+                ContextCompat.registerReceiver(context, vendorReceiver, vendors, ContextCompat.RECEIVER_EXPORTED)
+                vendorReceiverRegistered = true
+            }.onFailure { Log.w(TAG, "No listening for vendor wake signals", it) }
+        } else {
+            runCatching { context.unregisterReceiver(vendorReceiver) }
+            vendorReceiverRegistered = false
+        }
+    }
+
+    private fun buildVendorIntentFilter(): IntentFilter = IntentFilter().apply {
+        val dynamicOnlyWakes = WakeRules.VENDOR_WAKES - Intent.ACTION_USER_PRESENT
+        val wakes = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            dynamicOnlyWakes - WakeRules.MANIFEST_VENDOR_WAKES
+        } else {
+            dynamicOnlyWakes
+        }
+        wakes.forEach(::addAction)
+        WakeRules.VENDOR_SLEEPS.filter { it != Intent.ACTION_SHUTDOWN }.forEach(::addAction)
     }
 
     private fun isHeadUnitEnvironment(context: Context): Boolean {
@@ -140,6 +214,13 @@ class DeviceWake @Inject constructor(
         val voltage = battery.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
         val tech = battery.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)
         val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+        val rawLevel = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val levelPct = if (rawLevel >= 0) (rawLevel * 100) / scale else -1
+        val plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val hasTelephony = runCatching {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+        }.getOrDefault(false)
         val isCarMode = runCatching {
             val uiMode = context.getSystemService(UiModeManager::class.java)
             uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR
@@ -150,12 +231,16 @@ class DeviceWake @Inject constructor(
             batteryTechnology = tech,
             batteryStatus = status,
             isAutomotive = isAutomotive,
-            isCarUiMode = isCarMode
+            isCarUiMode = isCarMode,
+            batteryLevel = levelPct,
+            batteryPlugged = plugged,
+            hasTelephony = hasTelephony
         )
     }
 
     companion object {
         private const val TAG = "DeviceWake"
+        private const val USER_PRESENT_GRACE_MS = 15_000L
     }
 }
 
@@ -169,24 +254,26 @@ object WakeRules {
         "android.intent.action.ACTION_BOOT_IPO"
     )
 
-    /** The ignition turned on: FYT (Teyes, Joying and others), GLSX, Microntek, XYAuto, Topway, QF. */
-    val VENDOR_WAKES = setOf(
+    /** Vendor ignition actions also declared in AndroidManifest (avoid duplicate firing on API < 26). */
+    val MANIFEST_VENDOR_WAKES = setOf(
         "com.fyt.boot.ACCON",
         "com.glsx.boot.ACCON",
         "com.cayboy.action.ACC_ON",
         "com.carboy.action.ACC_ON",
         "com.xyauto.broadcast.ACC_ON",
         "com.ts.MainUI.ACC_ON",
-        "com.qf.action.ACC_ON"
+        "com.qf.action.ACC_ON",
+        "com.microntek.bootcheck",
+        "com.hct.boot",
+        "com.forfan.accon",
+        "com.tw.acc.on",
+        "com.dudu.acc.on",
+        "com.autochips.acc.on",
+        "com.syu.ms.accon"
     )
 
-    /** Vendor ignition actions also declared in AndroidManifest (avoid duplicate firing on API < 26). */
-    val MANIFEST_VENDOR_WAKES = setOf(
-        "com.fyt.boot.ACCON",
-        "com.glsx.boot.ACCON",
-        "com.cayboy.action.ACC_ON",
-        "com.carboy.action.ACC_ON"
-    )
+    /** The ignition turned on plus dynamic USER_PRESENT unlock wake (never registered statically in manifest). */
+    val VENDOR_WAKES = MANIFEST_VENDOR_WAKES + Intent.ACTION_USER_PRESENT
 
     /** Ignition off / head-unit sleep or shutdown: pause playback immediately (Issue #46 Voyah/FYT/GLSX). */
     val VENDOR_SLEEPS = setOf(
@@ -197,16 +284,26 @@ object WakeRules {
         "com.xyauto.broadcast.ACC_OFF",
         "com.ts.MainUI.ACC_OFF",
         "com.qf.action.ACC_OFF",
+        "com.forfan.accoff",
+        "com.tw.acc.off",
+        "com.dudu.acc.off",
+        "com.autochips.acc.off",
+        "com.syu.ms.accoff",
         Intent.ACTION_SHUTDOWN
     )
 
     /** The screen dark at least this long before it came on: a sleep of the unit, not a glance. */
-    const val LONG_SLEEP_MS = 2 * 60_000L
+    const val LONG_SLEEP_MS = 60_000L
 
     /** One start opens the app once: the boot and the ignition of the same start do not open it twice. */
     const val ONCE_PER_MS = 60_000L
 
+    private val REAL_BATTERY_TECHNOLOGIES = setOf("li-ion", "li-poly", "li-po", "lifepo4")
+
     fun isStart(action: String?): Boolean = action != null && (action in STARTS || action in VENDOR_WAKES || action == "SCREEN_ON")
+
+    fun isWakeSignal(action: String?): Boolean =
+        action != null && (action in VENDOR_WAKES || action == "SCREEN_ON" || action == Intent.ACTION_USER_PRESENT)
 
     fun isSleep(action: String?): Boolean = action != null && action in VENDOR_SLEEPS
 
@@ -214,8 +311,9 @@ object WakeRules {
     fun opens(now: Long, lastAt: Long): Boolean = lastAt == 0L || now - lastAt >= ONCE_PER_MS
 
     /**
-     * Head units often have no battery or report a dummy Battery HAL (0 mV, empty technology, UNKNOWN status).
-     * Phones/tablets with real batteries must never be mistaken for head units on normal screen-off.
+     * Head units often have no battery or report a fake Battery HAL (0 mV or fake 4000-4200 mV pinned at 100% AC,
+     * empty technology, or no telephony). Phones/tablets with real batteries (including Android Auto's
+     * UI_MODE_TYPE_CAR) must never be mistaken for head units on normal screen-off.
      */
     fun isLikelyHeadUnit(
         batteryPresent: Boolean,
@@ -223,13 +321,27 @@ object WakeRules {
         batteryTechnology: String?,
         batteryStatus: Int,
         isAutomotive: Boolean,
-        isCarUiMode: Boolean
+        @Suppress("UNUSED_PARAMETER") isCarUiMode: Boolean,
+        batteryLevel: Int = -1,
+        batteryPlugged: Int = -1,
+        hasTelephony: Boolean = false
     ): Boolean {
         if (isAutomotive || !batteryPresent) return true
-        // Phones/tablets with a real battery (including Android Auto's UI_MODE_TYPE_CAR) are never head units.
-        if (voltageMv > 0) return false
-        return isCarUiMode ||
-            (batteryTechnology.isNullOrBlank() && batteryStatus == BatteryManager.BATTERY_STATUS_UNKNOWN)
+        val normalizedTech = batteryTechnology?.trim()?.lowercase(Locale.ROOT)
+        val telemetryOmitted = batteryLevel < 0 && batteryPlugged < 0
+        val hasDynamicOrPhoneSignal = batteryLevel in 1..99 ||
+            batteryPlugged == 0 ||
+            (hasTelephony && !isAutomotive) ||
+            (telemetryOmitted && (
+                batteryStatus == BatteryManager.BATTERY_STATUS_DISCHARGING ||
+                    batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING
+                ))
+        val hasRealBattery = batteryPresent &&
+            voltageMv in 2500..4600 &&
+            normalizedTech in REAL_BATTERY_TECHNOLOGIES &&
+            hasDynamicOrPhoneSignal
+        if (hasRealBattery) return false
+        return true
     }
 }
 

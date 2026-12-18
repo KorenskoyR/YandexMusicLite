@@ -259,13 +259,24 @@
                 <!-- MediaTek's quick boot from hibernation (IPO) -->
                 <action android:name="android.intent.action.ACTION_BOOT_IPO" />
             </intent-filter>
-            <!-- The ignition turned on (FYT/Teyes, GLSX, Microntek): a head unit wakes, it does not boot. Up to Android 7
-                 they reach a closed app; later the running app hears them itself (DeviceWake) -->
+            <!-- The ignition turned on (FYT/Teyes, GLSX, Microntek, HCT, Forfan, Topway, DUDU, AutoChips, SYU):
+                 a head unit wakes, it does not boot. Up to Android 7 these reach a closed app; on Android 8+ the
+                 running app hears them via DeviceWake. ACTION_USER_PRESENT and ACTION_SCREEN_ON stay dynamic only. -->
             <intent-filter>
                 <action android:name="com.fyt.boot.ACCON" />
                 <action android:name="com.glsx.boot.ACCON" />
                 <action android:name="com.cayboy.action.ACC_ON" />
                 <action android:name="com.carboy.action.ACC_ON" />
+                <action android:name="com.xyauto.broadcast.ACC_ON" />
+                <action android:name="com.ts.MainUI.ACC_ON" />
+                <action android:name="com.qf.action.ACC_ON" />
+                <action android:name="com.microntek.bootcheck" />
+                <action android:name="com.hct.boot" />
+                <action android:name="com.forfan.accon" />
+                <action android:name="com.tw.acc.on" />
+                <action android:name="com.dudu.acc.on" />
+                <action android:name="com.autochips.acc.on" />
+                <action android:name="com.syu.ms.accon" />
             </intent-filter>
         </receiver>
 
