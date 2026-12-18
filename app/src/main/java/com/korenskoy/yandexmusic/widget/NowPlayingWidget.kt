@@ -77,7 +77,7 @@ fun LineWidget(now: WidgetNow) {
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .height(spec.cardH.dp)
-                .widgetCardBackground(theme.bg24, 24.dp)
+                .widgetCardBackground(theme.bg24, minOf(24f, spec.cardH / 2f).dp)
                 .padding(horizontal = spec.padH.dp, vertical = spec.padV.dp)
                 .clickable(clickAction),
             verticalAlignment = Alignment.CenterVertically,
@@ -135,13 +135,14 @@ private fun RowScope.LineEmptyContent(context: Context, spec: LineSpec, theme: W
 
 @Composable
 private fun LineCover(now: WidgetNow, coverDp: Float, theme: WidgetTheme) {
-    val bmp = rememberWidgetBitmap(now.cover, coverDp, coverDp, 14f, cropToAspect = true)
+    val radius = if (coverDp < 38f) (coverDp * 0.32f).roundToInt().toFloat() else 14f
+    val bmp = rememberWidgetBitmap(now.cover, coverDp, coverDp, radius, cropToAspect = true)
     val base = GlanceModifier.size(coverDp.dp).background(ImageProvider(theme.coverChip14))
-    val boxMod = if (Build.VERSION.SDK_INT >= 31) base.cornerRadius(14.dp) else base
+    val boxMod = if (Build.VERSION.SDK_INT >= 31) base.cornerRadius(radius.dp) else base
     Box(modifier = boxMod, contentAlignment = Alignment.Center) {
         if (bmp != null) {
             val imgBase = GlanceModifier.size(coverDp.dp)
-            val imgMod = if (Build.VERSION.SDK_INT >= 31) imgBase.cornerRadius(14.dp) else imgBase
+            val imgMod = if (Build.VERSION.SDK_INT >= 31) imgBase.cornerRadius(radius.dp) else imgBase
             val scale = if (Build.VERSION.SDK_INT >= 31) ContentScale.Crop else ContentScale.FillBounds
             Image(ImageProvider(bmp), contentDescription = now.title, modifier = imgMod, contentScale = scale)
         } else {

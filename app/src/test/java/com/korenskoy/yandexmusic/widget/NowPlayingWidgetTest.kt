@@ -86,6 +86,28 @@ class NowPlayingWidgetTest {
     }
 
     @Test
+    fun compact4x1LineFitsAndProviderMetadataDeclares40dpMinHeight() = runGlanceAppWidgetUnitTest {
+        setContext(context)
+        setAppWidgetSize(androidx.compose.ui.unit.DpSize(250.dp, 40.dp))
+        provideComposable { LineWidget(playing) }
+        onNode(hasText("Группа крови")).assertExists()
+        onNode(hasContentDescription("Предыдущий")).assertExists()
+        onNode(hasContentDescription("Воспроизведение или пауза")).assertExists()
+        onNode(hasContentDescription("Следующий")).assertExists()
+
+        val xml = listOf(
+            java.io.File("src/main/res/xml/now_playing_widget_info.xml"),
+            java.io.File("app/src/main/res/xml/now_playing_widget_info.xml")
+        ).first { it.exists() }.readText()
+        org.junit.Assert.assertTrue(xml.contains("""android:minWidth="250dp""""))
+        org.junit.Assert.assertTrue(xml.contains("""android:minHeight="40dp""""))
+        org.junit.Assert.assertTrue(xml.contains("""android:minResizeWidth="180dp""""))
+        org.junit.Assert.assertTrue(xml.contains("""android:minResizeHeight="40dp""""))
+        org.junit.Assert.assertTrue(xml.contains("""android:targetCellWidth="4""""))
+        org.junit.Assert.assertTrue(xml.contains("""android:targetCellHeight="1""""))
+    }
+
+    @Test
     fun aStationHasNoProgress() = runGlanceAppWidgetUnitTest {
         setContext(context)
         setAppWidgetSize(androidx.compose.ui.unit.DpSize(320.dp, 180.dp))
