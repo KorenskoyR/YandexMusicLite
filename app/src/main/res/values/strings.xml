@@ -460,6 +460,8 @@
     <string name="autostart_channel">Запуск с устройством</string>
     <string name="autostart_title">Яндекс Музыка Lite</string>
     <string name="autostart_text">Нажмите, чтобы открыть</string>
+    <string name="external_control_entry">Фоновое управление</string>
+    <string name="notification_bg_ready">Готово к воспроизведению</string>
     <string name="settings_explicit">Без ненормативной лексики</string>
     <string name="settings_explicit_hint">Пропускать треки 18+ в волне и при переходе к следующему</string>
     <string name="settings_wave_tuning_note">Характер, настроение и язык «Моей волны» — на экране волны.</string>

@@ -66,8 +66,11 @@ import com.korenskoy.yandexmusic.data.download.DownloadStorage
 import com.korenskoy.yandexmusic.data.player.AppPresence
 import com.korenskoy.yandexmusic.data.player.MediaLibraryTree
 import com.korenskoy.yandexmusic.data.player.MusicService
+import com.korenskoy.yandexmusic.data.player.PlayRequests
 import com.korenskoy.yandexmusic.data.player.VoiceListeningState
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
+import com.korenskoy.yandexmusic.data.start.BackgroundStartMode
+import com.korenskoy.yandexmusic.data.start.StartBackgroundCoordinator
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
@@ -102,6 +105,12 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var downloadStorage: DownloadStorage
+
+    @Inject
+    lateinit var startBackgroundCoordinator: StartBackgroundCoordinator
+
+    @Inject
+    lateinit var playRequests: PlayRequests
 
     /** Incremented on each "open the player" request (notification tap); MainScreen reacts to changes. */
     private var openPlayerSignal by mutableIntStateOf(0)
@@ -213,7 +222,8 @@ class MainActivity : ComponentActivity() {
         refreshMetricsIfChanged()
         AppIntegrity.probeUi(applicationContext)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val startMinimized = savedInstanceState == null && shouldStartMinimized(intent)
+        if (!startMinimized && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -242,6 +252,31 @@ class MainActivity : ComponentActivity() {
                 )
                 CompositionLocalProvider(com.korenskoy.yandexmusic.utils.LocalAppWindowSize provides drawn) { AppRoot() }
             }
+        }
+        if (startMinimized) intent?.let(::handleStartMinimized)
+    }
+
+    private fun handleStartMinimized(requestIntent: Intent) {
+        val mode = BackgroundStartMode.fromName(requestIntent.getStringExtra(MusicService.EXTRA_BG_MODE))
+        val signal = requestIntent.getStringExtra(MusicService.EXTRA_BG_SIGNAL).orEmpty().ifBlank { "minimized" }
+        requestIntent.removeExtra(EXTRA_START_MINIMIZED)
+        requestIntent.removeExtra(MusicService.EXTRA_BG_MODE)
+        requestIntent.removeExtra(MusicService.EXTRA_BG_SIGNAL)
+        if (mode != null) playRequests.claimLaunchStart(launch)
+        window.decorView.post {
+            if (isFinishing || isDestroyed) return@post
+            if (mode != null) {
+                startBackgroundCoordinator.request(
+                    context = applicationContext,
+                    mode = mode,
+                    signal = signal,
+                    forceForeground = true,
+                    allowActivityFallback = false
+                )
+            }
+            moveTaskToBack(true)
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 
@@ -479,6 +514,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == ACTION_START_VOICE) voiceSignal++
         takeWidgetAsks(intent)
         playFromSearch(intent)
+        if (shouldStartMinimized(intent)) handleStartMinimized(intent)
     }
 
     /** Assistant request "play <query> on Yandex Music Lite": same matching as voice search in the car. */
@@ -514,6 +550,14 @@ class MainActivity : ComponentActivity() {
 
         /** From [com.korenskoy.yandexmusic.data.start.DeviceStartReceiver]: treat wake as a fresh launch for startMusic. */
         const val EXTRA_AUTO_LAUNCH = "auto_launch"
+
+        /** From autostart / external background intents fallback: run requested mode and move task back after first frame. */
+        const val EXTRA_START_MINIMIZED = "start_minimized"
+
+        internal fun shouldStartMinimized(intent: Intent?): Boolean =
+            intent != null &&
+                (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0 &&
+                intent.getBooleanExtra(EXTRA_START_MINIMIZED, false)
 
         /** From a widget with nothing playing: the app opens and «Моя волна» starts. */
         const val EXTRA_START_WAVE = "start_wave"

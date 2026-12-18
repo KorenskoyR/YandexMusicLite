@@ -60,6 +60,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.korenskoy.yandexmusic.data.start.BackgroundStartMode
+import com.korenskoy.yandexmusic.data.start.StartBackgroundCoordinator
 
 internal object MusicServiceFocusRules {
     fun shouldHoldFocus(isPlaying: Boolean, isStarting: Boolean): Boolean = isPlaying || isStarting
@@ -888,10 +890,24 @@ class MusicService : MediaLibraryService() {
         return true
     }
 
+    @Inject
+    lateinit var startBackgroundCoordinator: StartBackgroundCoordinator
+
+    private var backgroundStartJob: Job? = null
+
+    @Volatile
+    private var backgroundStartPending = false
+
+    @Volatile
+    private var backgroundIdleActive = false
+
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (isPlaybackOngoing) backgroundIdleActive = false
         val keepForeground = startInForegroundRequired ||
             promiseForegroundActive ||
+            backgroundIdleActive ||
             resumptionPending ||
+            backgroundStartPending ||
             playbackController.isStarting.value
         super.onUpdateNotification(session, keepForeground)
         AppPresence.playerServiceInForeground = keepForeground || isPlaybackOngoing
@@ -899,12 +915,20 @@ class MusicService : MediaLibraryService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val fromFgsExtra = intent?.getBooleanExtra(EXTRA_STARTED_FOREGROUND, false) == true
+        val bgMode = BackgroundStartMode.fromName(intent?.getStringExtra(EXTRA_BG_MODE))
+        val bgSignal = intent?.getStringExtra(EXTRA_BG_SIGNAL).orEmpty().ifBlank { "bg" }
         var isDownWakeKey = false
         var handledLocally = false
+        if (bgMode != null) {
+            backgroundStartPending = true
+            if (bgMode != BackgroundStartMode.IDLE) backgroundIdleActive = false
+            handledLocally = true
+        }
         // On cold start without a loaded track, let PLAY/PLAY_PAUSE fall through to MediaLibraryService -> onPlaybackResumption
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
             val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             if (key != null) {
+                backgroundIdleActive = false
                 isDownWakeKey = key.action == KeyEvent.ACTION_DOWN && MediaButtonRules.shouldWakeStoppedService(key.keyCode)
                 if (key.action == KeyEvent.ACTION_DOWN) {
                     journal.record(PlaybackJournal.Kind.MEDIA_KEY, detail = getString(R.string.journal_key_at_start, KeyEvent.keyCodeToString(key.keyCode)))
@@ -924,7 +948,81 @@ class MusicService : MediaLibraryService() {
         if (ForegroundPromiseRules.shouldPromoteImmediately(fromFgsExtra, Build.VERSION.SDK_INT, isDownWakeKey, isPlaybackOngoing, promiseForegroundActive)) {
             keepTheForegroundPromise(fromFgsExtra)
         }
+        if (bgMode != null) {
+            if (fromFgsExtra && !promiseForegroundActive) {
+                backgroundStartPending = false
+            } else {
+                handleBackgroundStart(bgMode, bgSignal)
+            }
+        }
         return START_NOT_STICKY
+    }
+
+    private fun handleBackgroundStart(mode: BackgroundStartMode, signal: String) {
+        backgroundStartJob?.cancel()
+        backgroundStartJob = serviceScope.launch {
+            try {
+                startBackgroundCoordinator.execute(
+                    mode = mode,
+                    signal = signal,
+                    onIdleReady = { enterBackgroundIdleState() },
+                    onStopService = { stopAfterRejectedBackgroundStart() }
+                )
+            } finally {
+                backgroundStartPending = false
+            }
+        }
+    }
+
+    @SuppressLint("InlinedApi")
+    private fun enterBackgroundIdleState() {
+        backgroundIdleActive = true
+        promiseWatchHandler.removeCallbacksAndMessages(null)
+        val track = playbackController.currentTrack.value
+        mediaLibrarySession?.let { session ->
+            session.setMediaButtonPreferences(
+                SessionButtons.buttonsFor(this, track, track != null && reactions.isLiked(track))
+            )
+        }
+        if (isPlaybackOngoing) {
+            backgroundIdleActive = false
+            return
+        }
+        val open = Intent(this, com.korenskoy.yandexmusic.MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val tap = PendingIntent.getActivity(this, PROMISE_NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val readyNote = NotificationCompat.Builder(this, PLAYBACK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(track?.title ?: getString(R.string.app_name))
+            .setContentText(getString(R.string.notification_bg_ready))
+            .setContentIntent(tap)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .build()
+        runCatching {
+            ServiceCompat.startForeground(this, PROMISE_NOTIFICATION_ID, readyNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        }.onSuccess {
+            promiseForegroundActive = true
+            AppPresence.foregroundPromiseActive = false
+            AppPresence.playerServiceInForeground = true
+        }.onFailure { err ->
+            backgroundIdleActive = false
+            journal.record(PlaybackJournal.Kind.SERVICE, detail = "IDLE FGS note fail: ${err.javaClass.simpleName}")
+            if (promiseForegroundActive) stopAfterRejectedBackgroundStart()
+        }
+    }
+
+    private fun stopAfterRejectedBackgroundStart() {
+        backgroundIdleActive = false
+        backgroundStartPending = false
+        promiseWatchHandler.removeCallbacksAndMessages(null)
+        if (promiseForegroundActive) {
+            promiseForegroundActive = false
+            AppPresence.foregroundPromiseActive = false
+            AppPresence.playerServiceInForeground = false
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        stopSelf()
     }
 
     /**
@@ -965,14 +1063,16 @@ class MusicService : MediaLibraryService() {
     /** Leaves the foreground of the quiet note: to the player's notification, or out when nothing plays. */
     private fun watchThePromise(leftMs: Long) {
         val playerTookOver = ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value)
-        val stillWorking = ForegroundPromiseRules.shouldKeepWaiting(resumptionPending, playerRepository.isPlaying.value, playbackController.isStarting.value)
+        val stillWorking = ForegroundPromiseRules.shouldKeepWaiting(resumptionPending || backgroundStartPending, playerRepository.isPlaying.value, playbackController.isStarting.value)
         if (playerTookOver) {
             // Shares DEFAULT_NOTIFICATION_ID (1001) with Media3's live notification — do not cancel it.
             promiseForegroundActive = false
+            backgroundIdleActive = false
             AppPresence.foregroundPromiseActive = false
             AppPresence.playerServiceInForeground = isPlaybackOngoing
             return
         }
+        if (backgroundIdleActive) return
         if (!stillWorking || leftMs <= 0) {
             promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
@@ -1032,6 +1132,10 @@ class MusicService : MediaLibraryService() {
         audioFocusBridge.detach()
         runCatching { audioManager?.unregisterAudioDeviceCallback(outputChanges) }
         promiseWatchHandler.removeCallbacksAndMessages(null)
+        backgroundStartJob?.cancel()
+        backgroundStartJob = null
+        backgroundStartPending = false
+        backgroundIdleActive = false
         promiseForegroundActive = false
         AppPresence.foregroundPromiseActive = false
         AppPresence.playerServiceInForeground = false
@@ -1051,6 +1155,8 @@ class MusicService : MediaLibraryService() {
     companion object {
         const val PLAYBACK_CHANNEL_ID = "yandex_music_lite_playback_channel"
         const val EXTRA_STARTED_FOREGROUND = "com.korenskoy.yandexmusic.extra.STARTED_FOREGROUND"
+        const val EXTRA_BG_MODE = "com.korenskoy.yandexmusic.extra.BG_MODE"
+        const val EXTRA_BG_SIGNAL = "com.korenskoy.yandexmusic.extra.BG_SIGNAL"
 
         private fun focusChangeName(change: Int): String = when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
