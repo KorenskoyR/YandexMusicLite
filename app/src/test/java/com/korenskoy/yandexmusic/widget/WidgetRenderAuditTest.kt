@@ -20,6 +20,7 @@ import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 import androidx.glance.appwidget.GlanceRemoteViews
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.korenskoy.yandexmusic.DeviceMatrixFiles
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
@@ -29,7 +30,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -356,29 +356,24 @@ class WidgetRenderAuditTest {
     }
 
     private fun loadWidgetProfiles(): List<Profile> {
-        val candidates = listOf(
-            File("../.gemini/devices/devices_and_dpi.json"),
-            File(".gemini/devices/devices_and_dpi.json")
-        )
-        val jsonFile = candidates.firstOrNull { it.isFile }
+        val jsonFile = DeviceMatrixFiles.findDevicesJson()
         val result = linkedSetOf<Profile>()
         if (jsonFile != null) {
             val root = JSONObject(jsonFile.readText(Charsets.UTF_8))
-            val grids = root.optJSONArray("widget_grids")
-            if (grids != null) {
-                for (i in 0 until grids.length()) {
-                    val grid = grids.getJSONObject(i)
-                    for (kind in listOf("line", "player", "cover")) {
-                        val arr = grid.optJSONArray(kind) ?: continue
-                        if (arr.length() >= 2) {
-                            result.add(Profile(kind, arr.getInt(0), arr.getInt(1)))
-                        }
+            val grids = requireNotNull(root.optJSONArray("widget_grids")) {
+                "Missing 'widget_grids' array in ${jsonFile.path}"
+            }
+            for (i in 0 until grids.length()) {
+                val grid = grids.getJSONObject(i)
+                for (kind in listOf("line", "player", "cover")) {
+                    val arr = grid.optJSONArray(kind) ?: continue
+                    if (arr.length() >= 2) {
+                        result.add(Profile(kind, arr.getInt(0), arr.getInt(1)))
                     }
                 }
             }
-        }
-        if (result.isNotEmpty()) {
-            // Ensure compact 4x2 Issue #44 resize profiles are always verified alongside the 24 grids
+            check(result.isNotEmpty()) { "Loaded zero widget profiles from ${jsonFile.path}" }
+            // Ensure compact 4x2 Issue #44 resize profiles are always verified alongside the matrix grids
             result.add(Profile("player", 320, 88))
             result.add(Profile("player", 320, 110))
             return result.toList()
