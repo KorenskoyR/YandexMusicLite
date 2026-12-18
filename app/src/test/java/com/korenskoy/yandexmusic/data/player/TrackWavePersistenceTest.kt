@@ -474,10 +474,58 @@ class TrackWavePersistenceTest {
             "MainScreen waveSignal handler must check waveSeed before calling waveKnob",
             file.contains("waveSeed") && file.contains("PlaylistSource.VIBE") && !file.contains("viewModel.waveKnob(waveActive = false)")
         )
+        assertTrue(
+            "MainScreen waveSignal handler must not pause an already-playing track wave",
+            file.contains("if (!(keepTrackWave && viewModel.isPlaying.value))")
+        )
         assertEquals(
             WaveKnob.Action.TOGGLE,
             WaveKnob.press(waveActive = true, isPlaying = false, hasPlayed = false).action
         )
+    }
+
+    @Test
+    fun waveTuningStoreClearAndMigrateIncludePerTrackKeys() = runBlocking {
+        val store = WaveTuningStore(context)
+        val baseTuning = WaveTuning(diversity = WaveDiversity.FAVORITE)
+        val trackTuning1 = WaveTuning(mood = WaveMood.CALM, style = WaveStyle.INDIE)
+        val trackTuning2 = WaveTuning(mood = WaveMood.ACTIVE, language = WaveLanguage.RUSSIAN)
+        val otherAccountTuning = WaveTuning(diversity = WaveDiversity.DISCOVER)
+
+        // 1. Migrate both base and per-track keys from temp_* to real UID, without touching other accounts.
+        store.save("temp_1", baseTuning)
+        store.save("temp_1__track_101", trackTuning1)
+        store.save("temp_1__track_202", trackTuning2)
+        store.save("other_user__track_101", otherAccountTuning)
+        store.migrateIfNeeded("temp_1", "uid_42")
+
+        assertNull(store.load("temp_1"))
+        assertNull(store.load("temp_1__track_101"))
+        assertNull(store.load("temp_1__track_202"))
+        assertEquals(baseTuning, store.load("uid_42"))
+        assertEquals(trackTuning1, store.load("uid_42__track_101"))
+        assertEquals(trackTuning2, store.load("uid_42__track_202"))
+        assertEquals(otherAccountTuning, store.load("other_user__track_101"))
+
+        // 2. Migrate when only per-track key exists (no base key) and preserve existing destination track key.
+        val existingDest = WaveTuning(mood = WaveMood.SAD)
+        store.save("uid_99__track_501", existingDest)
+        store.save("temp_2__track_501", trackTuning1)
+        store.save("temp_2__track_502", trackTuning2)
+        store.migrateIfNeeded("temp_2", "uid_99")
+        assertNull(store.load("temp_2__track_501"))
+        assertNull(store.load("temp_2__track_502"))
+        assertEquals(existingDest, store.load("uid_99__track_501"))
+        assertEquals(trackTuning2, store.load("uid_99__track_502"))
+
+        // 3. Clear removes base and all per-track keys from both SharedPreferences and in-memory cache.
+        store.clear("uid_42")
+        assertNull(store.load("uid_42"))
+        assertNull(store.load("uid_42__track_101"))
+        assertNull(store.load("uid_42__track_202"))
+        val prefs = context.getSharedPreferences("wave_tuning_prefs", Context.MODE_PRIVATE)
+        assertTrue(prefs.all.keys.none { it == "tuning_uid_42" || it.startsWith("tuning_uid_42__") })
+        assertEquals(otherAccountTuning, store.load("other_user__track_101"))
     }
 
     private fun fakeSettings(): SettingsRepository = Proxy.newProxyInstance(

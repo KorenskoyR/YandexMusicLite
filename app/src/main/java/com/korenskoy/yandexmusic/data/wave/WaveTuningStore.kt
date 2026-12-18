@@ -47,28 +47,51 @@ class WaveTuningStore @Inject constructor(
         }
     }
 
-    /** Migrates provisional `temp_*` key when the real Yandex UID arrives. */
+    /** Migrates provisional `temp_*` key and any per-track keys when the real Yandex UID arrives. */
     @Suppress("UseKtx", "ApplySharedPref")
     suspend fun migrateIfNeeded(fromKey: String, toKey: String) = withContext(Dispatchers.IO) {
         if (fromKey == toKey || fromKey.isBlank() || toKey.isBlank()) return@withContext
         writeMutex.withLock {
-            val oldVal = prefs.getString(keyFor(fromKey), null) ?: return@withContext
-            val existing = prefs.getString(keyFor(toKey), null)
-            if (existing == null) {
-                prefs.edit().putString(keyFor(toKey), oldVal).remove(keyFor(fromKey)).commit()
-                cache[toKey] = WaveTuning.fromStorageString(oldVal) ?: NONE
-            } else {
-                prefs.edit().remove(keyFor(fromKey)).commit()
+            val fromPrefKey = keyFor(fromKey)
+            val toPrefKey = keyFor(toKey)
+            val fromPrefPrefix = "$fromPrefKey$TRACK_KEY_SEPARATOR"
+            val fromCachePrefix = "$fromKey$TRACK_KEY_SEPARATOR"
+            val keysToMigrate = prefs.all.keys.filter { it == fromPrefKey || it.startsWith(fromPrefPrefix) }
+            if (keysToMigrate.isNotEmpty()) {
+                val editor = prefs.edit()
+                val migratedCache = mutableListOf<Pair<String, Any>>()
+                for (oldPrefKey in keysToMigrate) {
+                    val suffix = oldPrefKey.removePrefix(fromPrefKey)
+                    val newPrefKey = toPrefKey + suffix
+                    val oldVal = prefs.getString(oldPrefKey, null)
+                    if (oldVal != null && prefs.getString(newPrefKey, null) == null) {
+                        editor.putString(newPrefKey, oldVal)
+                        migratedCache += (toKey + suffix) to (WaveTuning.fromStorageString(oldVal) ?: NONE)
+                    }
+                    editor.remove(oldPrefKey)
+                }
+                if (editor.commit()) {
+                    for ((newCacheKey, value) in migratedCache) {
+                        cache[newCacheKey] = value
+                    }
+                }
             }
             cache.remove(fromKey)
+            cache.keys.filter { it.startsWith(fromCachePrefix) }.forEach { cache.remove(it) }
         }
     }
 
     @Suppress("UseKtx", "ApplySharedPref")
     suspend fun clear(accountKey: String) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
-            prefs.edit().remove(keyFor(accountKey)).commit()
+            val prefKey = keyFor(accountKey)
+            val prefPrefix = "$prefKey$TRACK_KEY_SEPARATOR"
+            val cachePrefix = "$accountKey$TRACK_KEY_SEPARATOR"
+            val editor = prefs.edit().remove(prefKey)
+            prefs.all.keys.filter { it.startsWith(prefPrefix) }.forEach { editor.remove(it) }
+            editor.commit()
             cache[accountKey] = NONE
+            cache.keys.filter { it.startsWith(cachePrefix) }.forEach { cache.remove(it) }
         }
     }
 
@@ -77,6 +100,7 @@ class WaveTuningStore @Inject constructor(
     companion object {
         private const val PREFS_NAME = "wave_tuning_prefs"
         private const val KEY_PREFIX = "tuning_"
+        private const val TRACK_KEY_SEPARATOR = "__"
         private val NONE = Any()
     }
 }

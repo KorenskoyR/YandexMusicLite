@@ -2984,10 +2984,10 @@ class PlaybackController @Inject constructor(
         val seed = snapshot.waveSeed?.takeIf { source == PlaylistSource.VIBE }
         if (seed != null) {
             val station = WaveQueue.trackStation(seed.idString)
-            wave.switchTo(station, queue.dropWhile { it.idString != track.idString }.drop(1))
-            _waveSeed.value = seed
             val savedTrackTuning = waveTuningStore.loadAsync(tuningKey(accountKey, station))
             if (activeUserFolder != userFolder || _currentTrack.value != null) return
+            wave.switchTo(station, queue.dropWhile { it.idString != track.idString }.drop(1))
+            _waveSeed.value = seed
             _waveTuning.value = savedTrackTuning ?: WaveTuning()
             if (savedTrackTuning == null) loadWaveTuning()
         }
