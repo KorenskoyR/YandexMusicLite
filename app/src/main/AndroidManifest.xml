@@ -219,6 +219,35 @@
             android:excludeFromRecents="true"
             android:noHistory="true" />
 
+        <!-- Exported for Tasker (Target=Broadcast Receiver) and head-unit button mappers that cannot hold a custom
+             permission; only the three whitelisted playback actions are accepted, debounced and gated on auth + Plus -->
+        <receiver
+            android:name=".ExternalControlReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="YandexMusicLite.KorenskoyR.START_BACKGROUND" />
+                <action android:name="YandexMusicLite.KorenskoyR.PLAY_BACKGROUND" />
+                <action android:name="YandexMusicLite.KorenskoyR.START_WAVE_BACKGROUND" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Translucent activity entry for Tasker (Target=Activity) and steering-wheel mappers (no launcher icon) -->
+        <activity
+            android:name=".ExternalControlActivity"
+            android:exported="true"
+            android:label="@string/external_control_entry"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="YandexMusicLite.KorenskoyR.START_BACKGROUND" />
+                <action android:name="YandexMusicLite.KorenskoyR.PLAY_BACKGROUND" />
+                <action android:name="YandexMusicLite.KorenskoyR.START_WAVE_BACKGROUND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- «Запуск с устройством»: the device has started; it opens the app only when switched on -->
         <receiver
             android:name=".data.start.DeviceStartReceiver"

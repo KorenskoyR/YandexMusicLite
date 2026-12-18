@@ -12,6 +12,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.korenskoy.yandexmusic.MainActivity
 import com.korenskoy.yandexmusic.R
+import com.korenskoy.yandexmusic.data.player.AppPresence
+import com.korenskoy.yandexmusic.data.player.PlaybackJournal
+import com.korenskoy.yandexmusic.data.player.StopCause
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
+import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -36,7 +41,8 @@ class DeviceStartReceiver : BroadcastReceiver() {
     @InstallIn(SingletonComponent::class)
     interface Dependencies {
         fun settings(): SettingsRepository
-        fun journal(): com.korenskoy.yandexmusic.data.player.PlaybackJournal
+        fun journal(): PlaybackJournal
+        fun coordinator(): StartBackgroundCoordinator
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -65,24 +71,81 @@ class DeviceStartReceiver : BroadcastReceiver() {
             }
         }
 
+        internal enum class StartDecision {
+            IGNORE,
+            LOG_ALREADY_SHOWN,
+            OPEN_FOREGROUND,
+            RELAUNCH_AUTO_LAUNCH_VISIBLE,
+            START_BACKGROUND_IDLE,
+            START_BACKGROUND_PLAY
+        }
+
+        internal fun decideStart(
+            mode: AutoStartMode,
+            startMusic: StartMusic,
+            visibleActivities: Int,
+            signal: String,
+            lastStopCause: StopCause?
+        ): StartDecision {
+            if (mode == AutoStartMode.OFF) return StartDecision.IGNORE
+            if (visibleActivities > 0) return StartDecision.LOG_ALREADY_SHOWN
+            return when (mode) {
+                AutoStartMode.OFF -> StartDecision.IGNORE
+                AutoStartMode.FOREGROUND -> StartDecision.OPEN_FOREGROUND
+                AutoStartMode.BACKGROUND_IDLE -> StartDecision.START_BACKGROUND_IDLE
+                AutoStartMode.BACKGROUND_PLAY -> StartDecision.START_BACKGROUND_PLAY
+            }
+        }
+
+        internal fun resetThrottleForTest() {
+            lastOpenedAt.set(0L)
+        }
+
         /** A start or a waking heard by the app's living process ([DeviceWake]). */
         fun onStart(context: Context, signal: String) = handle(context.applicationContext, signal) {}
 
         private fun handle(app: Context, signal: String, done: () -> Unit) {
             receiverScope.launch {
-                var pendingOpen: Pair<Intent, com.korenskoy.yandexmusic.data.player.PlaybackJournal>? = null
+                var pendingOpen: Pair<Intent, PlaybackJournal>? = null
                 try {
                     val deps = EntryPointAccessors.fromApplication(app, Dependencies::class.java)
-                    val on = withTimeoutOrNull(READ_TIMEOUT_MS) { deps.settings().autoStartWithDevice.first() } == true
+                    val mode = withTimeoutOrNull(READ_TIMEOUT_MS) { deps.settings().autoStartMode.first() } ?: AutoStartMode.OFF
+                    val startMusic = if (mode == AutoStartMode.FOREGROUND) {
+                        withTimeoutOrNull(READ_TIMEOUT_MS) { deps.settings().startMusic.first() } ?: StartMusic.OFF
+                    } else {
+                        StartMusic.OFF
+                    }
                     val journal = deps.journal()
-                    when {
-                        !on -> Unit
-                        // Already on the screen (a waking with the app in front): nothing to open
-                        com.korenskoy.yandexmusic.data.player.AppPresence.visibleActivities > 0 ->
-                            journal.record(com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(R.string.journal_autostart_shown)}")
-                        !tryClaimOpen(android.os.SystemClock.elapsedRealtime()) -> Unit
-                        else -> {
-                            requestOpen(app, signal, journal)?.let { pendingOpen = it to journal }
+                    val decision = decideStart(
+                        mode = mode,
+                        startMusic = startMusic,
+                        visibleActivities = AppPresence.visibleActivities,
+                        signal = signal,
+                        lastStopCause = journal.lastPause()?.cause
+                    )
+                    when (decision) {
+                        StartDecision.IGNORE -> Unit
+                        StartDecision.LOG_ALREADY_SHOWN ->
+                            journal.record(PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(R.string.journal_autostart_shown)}")
+                        StartDecision.OPEN_FOREGROUND -> {
+                            if (tryClaimOpen(android.os.SystemClock.elapsedRealtime())) {
+                                requestOpen(app, signal, journal)?.let { pendingOpen = it to journal }
+                            }
+                        }
+                        StartDecision.RELAUNCH_AUTO_LAUNCH_VISIBLE -> {
+                            if (tryClaimOpen(android.os.SystemClock.elapsedRealtime())) {
+                                relaunchVisibleForAutoPlay(app, signal, journal)
+                            }
+                        }
+                        StartDecision.START_BACKGROUND_IDLE -> {
+                            if (tryClaimOpen(android.os.SystemClock.elapsedRealtime())) {
+                                deps.coordinator().request(app, BackgroundStartMode.IDLE, signal)
+                            }
+                        }
+                        StartDecision.START_BACKGROUND_PLAY -> {
+                            if (tryClaimOpen(android.os.SystemClock.elapsedRealtime())) {
+                                deps.coordinator().request(app, BackgroundStartMode.PLAY_FROM_SETTINGS, signal)
+                            }
                         }
                     }
                 } finally {
@@ -91,13 +154,45 @@ class DeviceStartReceiver : BroadcastReceiver() {
                 pendingOpen?.let { (checkIntent, journal) ->
                     // Wait after pending.finish() so BroadcastReceiver.onReceive stays well under Android's 5s/10s ANR window.
                     kotlinx.coroutines.delay(OPEN_CHECK_MS)
-                    val result = if (com.korenskoy.yandexmusic.data.player.AppPresence.visibleActivities > 0) {
+                    val result = if (AppPresence.visibleActivities > 0) {
                         R.string.journal_autostart_opened
                     } else {
                         notifyToOpen(app, checkIntent)
                         R.string.journal_autostart_refused
                     }
-                    journal.record(com.korenskoy.yandexmusic.data.player.PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(result)}")
+                    journal.record(PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${app.getString(result)}")
+                }
+            }
+        }
+
+        private fun relaunchVisibleForAutoPlay(context: Context, signal: String, journal: PlaybackJournal) {
+            val open = Intent(context, MainActivity::class.java)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                .putExtra(MainActivity.EXTRA_AUTO_LAUNCH, true)
+            try {
+                context.startActivity(open)
+                journal.record(PlaybackJournal.Kind.AUTOSTART, detail = "$signal · ${context.getString(R.string.journal_autostart_opened)}")
+            } catch (e: android.content.ActivityNotFoundException) {
+                Log.w(TAG, "Could not wake visible MainActivity", e)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Not allowed to wake visible MainActivity", e)
+            }
+        }
+
+        internal fun launchMinimizedActivity(context: Context, open: Intent) {
+            VisiblePixel.around(context) {
+                try {
+                    context.startActivity(open)
+                } catch (e: android.content.ActivityNotFoundException) {
+                    Log.w(TAG, "Could not open minimized app", e)
+                    notifyToOpen(context, open)
+                } catch (e: SecurityException) {
+                    Log.w(TAG, "Not let to open minimized app", e)
+                    notifyToOpen(context, open)
                 }
             }
         }
@@ -133,7 +228,7 @@ class DeviceStartReceiver : BroadcastReceiver() {
             return null
         }
 
-        private fun notifyToOpen(context: Context, open: Intent) {
+        internal fun notifyToOpen(context: Context, open: Intent) {
             val manager = NotificationManagerCompat.from(context)
             if (!manager.areNotificationsEnabled()) return
             manager.createNotificationChannel(
