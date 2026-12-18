@@ -10,6 +10,7 @@ import com.korenskoy.yandexmusic.data.player.BoostConfig
 import java.util.concurrent.atomic.AtomicReference
 import androidx.media3.exoplayer.audio.AudioSink
 import com.korenskoy.yandexmusic.data.player.OutputWatch
+import com.korenskoy.yandexmusic.data.player.AfterRest
 import com.korenskoy.yandexmusic.data.player.AudioFlow
 import com.korenskoy.yandexmusic.data.player.StopCause
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -77,7 +78,9 @@ class PlayerRepositoryImpl(
     /** Optional unauthenticated artwork fetcher for remote cover URLs (used by OEM head units that don't fetch artworkUri). */
     private val fetchArtwork: suspend (String) -> ByteArray? = { null },
     /** Per-player DSP loudness boost + speech AGC slots ahead of the equalizer. */
-    private val boostRefs: List<AtomicReference<BoostConfig>> = emptyList()
+    private val boostRefs: List<AtomicReference<BoostConfig>> = emptyList(),
+    /** Tracks device sleep across pauses so a stale zero-volume player reopens its AudioTrack on return. */
+    private val afterRest: AfterRest = AfterRest()
 ) : PlayerRepository {
 
     private val mediaItems by lazy { TrackMediaItemFactory(scope, readArtwork, fetchArtwork) }
@@ -173,6 +176,16 @@ class PlayerRepositoryImpl(
     private var trackBoosts: Map<String, TrackBoost> = emptyMap()
 
     private fun gainOf(player: ExoPlayer): Float = player.currentMediaItem?.mediaId?.let { trackGains[it] } ?: 1f
+
+    private val isCrossfading: Boolean
+        get() = crossfadeJob?.isActive == true
+
+    private fun ensureActiveLogicalVolumeFull(player: ExoPlayer = activePlayer) {
+        if (isCrossfading || outgoingPlayer != null || awaitingIncoming) return
+        val idx = indexOf(player)
+        logicalVolume[idx] = 1f
+        applyVolume(player)
+    }
 
     /** The volume the player should have now: crossfade position × ducking × the track's normalization. */
     private fun applyVolume(player: ExoPlayer) {
@@ -319,9 +332,23 @@ class PlayerRepositoryImpl(
                         if (playbackStartedAtMs[playerIdx] == 0L) playbackStartedAtMs[playerIdx] = SystemClock.elapsedRealtime()
                     } else {
                         playbackStartedAtMs[playerIdx] = 0L
+                        if (playerIdx == activePlayerIndex) afterRest.onPaused()
                     }
                     refreshPlaybackState()
-                    if (isPlaying && playerIdx == activePlayerIndex) journal.onPlaying(player.mediaMetadata.title?.toString())
+                    if (isPlaying && playerIdx == activePlayerIndex) {
+                        val wasZeroVolume = player.volume <= 0f
+                        val restedMs = afterRest.staleFor()
+                        afterRest.onPlaying()
+                        val steadyPlayback = !isCrossfading && outgoingPlayer == null
+                        if (steadyPlayback) ensureActiveLogicalVolumeFull(player)
+                        journal.onPlaying(
+                            player.mediaMetadata.title?.toString(),
+                            volumeDetail = journal.formatVolumeSnapshot(logicalVolume[playerIdx], duckFactor)
+                        )
+                        if (wasZeroVolume && restedMs != null && steadyPlayback) {
+                            reopenAfterRestIfLoaded(player, restedMs)
+                        }
+                    }
                     if (isPlaying && playerIdx == activePlayerIndex && outgoingPlayer == null) wakeLockHelper.releaseTransitionLock()
                 },
                 onRefreshState = ::refreshPlaybackState,
@@ -457,6 +484,7 @@ class PlayerRepositoryImpl(
         switchJob = null
         fadeJob?.cancel()
         fadeJob = null
+        if (!crossfade) ensureActiveLogicalVolumeFull()
         playJob = scope.launch {
             val playUri = resolvePlayUri(trackId, url)
             if (playUri == null) {
@@ -784,6 +812,7 @@ class PlayerRepositoryImpl(
         fadeJob?.cancel()
         fadeJob = null
         val player = activePlayer
+        ensureActiveLogicalVolumeFull(player)
         if (player.mediaItemCount == 0) return false
         if (player.playerError != null || player.playbackState == Player.STATE_IDLE) {
             // The stream is dead (e.g. the signed URL expired during a long pause): let the controller re-resolve it.
@@ -865,6 +894,13 @@ class PlayerRepositoryImpl(
 
     override fun setCrossfadeDuration(durationMs: Long) {
         crossfadeDurationMs = durationMs.coerceAtLeast(0L)
+    }
+
+    private fun reopenAfterRestIfLoaded(player: ExoPlayer, restedMs: Long) {
+        val trackId = _currentTrackId.value ?: player.currentMediaItem?.mediaId ?: return
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        journal.record(PlaybackJournal.Kind.REOPENED_AFTER_REST, title = player.mediaMetadata.title?.toString(), valueMs = restedMs)
+        _playbackErrorEvent.tryEmit(PlaybackFailure(trackId, positionMs, "STALE_AFTER_REST", streamHostOf(player)))
     }
 
     private fun indexOf(player: ExoPlayer) = if (player === playerA) 0 else 1

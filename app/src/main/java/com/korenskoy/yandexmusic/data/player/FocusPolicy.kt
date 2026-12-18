@@ -276,13 +276,16 @@ class FocusPolicy(private val actions: Actions) {
     /** Asks for focus synchronously before starting playback; returns true when sound may play now. */
     @Synchronized
     fun requestBeforePlay(): Boolean {
-        onWantsToPlay(true)
+        onWantsToPlay(true, clearStuckDuck = true)
         return hasFocus
     }
 
     /** The music started or stopped wanting to play. */
     @Synchronized
-    fun onWantsToPlay(playing: Boolean) {
+    fun onWantsToPlay(playing: Boolean) = onWantsToPlay(playing, clearStuckDuck = false)
+
+    @Synchronized
+    private fun onWantsToPlay(playing: Boolean, clearStuckDuck: Boolean) {
         if (!playing) {
             // Waiting for the sound to come back: holding the place in line is what brings it back
             if (!resumeOnGain && !lostForAWhile) abandon()
@@ -293,7 +296,15 @@ class FocusPolicy(private val actions: Actions) {
             actions.pause(StopCause.FOCUS_DENIED)
             return
         }
-        if (hasFocus) return
+        if (hasFocus) {
+            // Clear stuck 20% duckFactor when explicitly starting/resuming playback (e.g. after sleep without GAIN),
+            // without prematurely unducking an already-playing stream mid-navigator prompt.
+            if (clearStuckDuck && isDucked && !actions.isAssistantActive()) {
+                isDucked = false
+                actions.duck(false)
+            }
+            return
+        }
         when (actions.request()) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
                 focusRegisteredInSystem = true
