@@ -13,6 +13,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -557,6 +558,12 @@ private fun ColumnScope.PlaybackPage(
             onClick = onEqualizer
         )
     }
+    val activeAutoStartMode = when {
+        state.autoStartMode != AutoStartMode.OFF -> state.autoStartMode
+        state.autoStart -> AutoStartMode.FOREGROUND
+        else -> AutoStartMode.OFF
+    }
+    val autoStartEnabled = activeAutoStartMode != AutoStartMode.OFF
     SettingsGroup(stringResource(R.string.settings_g_start)) {
         SegmentedRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.settings_start_music)) {
             HiFiSegmented(
@@ -573,10 +580,19 @@ private fun ColumnScope.PlaybackPage(
             SettingsHint(stringResource(R.string.settings_start_music_note))
         }
         SwitchRow(Icons.Rounded.Bluetooth, stringResource(R.string.settings_bluetooth), stringResource(R.string.settings_bluetooth_hint), state.bluetoothAutoplay, actions.onBluetoothAutoplayChange)
-        SwitchRow(Icons.Rounded.RestartAlt, stringResource(R.string.settings_autostart), stringResource(R.string.settings_autostart_hint), state.autoStart, actions.onAutoStartChange)
+        SwitchRow(
+            Icons.Rounded.RestartAlt,
+            stringResource(R.string.settings_autostart),
+            stringResource(if (autoStartEnabled) R.string.settings_autostart_hint_on else R.string.settings_autostart_hint),
+            autoStartEnabled,
+            actions.onAutoStartChange
+        )
+        if (autoStartEnabled) {
+            AutoStartModeSelector(selected = activeAutoStartMode, onSelect = actions.onAutoStartModeChange)
+        }
         SwitchRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.settings_pause_hu_sleep), stringResource(R.string.settings_pause_hu_sleep_desc), state.pauseOnHeadUnitSleep, actions.onPauseOnHeadUnitSleepChange)
     }
-    if (state.autoStart) SettingsNote(stringResource(R.string.settings_autostart_note))
+    if (autoStartEnabled) SettingsNote(stringResource(R.string.settings_autostart_note))
     SettingsGroup(stringResource(R.string.settings_g_content)) {
         SettingsRow(
             icon = Icons.Rounded.AutoAwesome,
@@ -940,6 +956,38 @@ private fun ThemeAppearanceRow(state: SettingsUiState, actions: SettingsActions)
             }
             Spacer(Modifier.height(8.dp))
             SettingsHint(stringResource(R.string.settings_theme_schedule_note))
+        }
+    }
+}
+
+@Composable
+private fun AutoStartModeSelector(selected: AutoStartMode, onSelect: (AutoStartMode) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val startPad = if (maxWidth < 300.dp) 10.dp else 24.dp
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = startPad, end = 10.dp, bottom = 6.dp)
+                .selectableGroup()
+        ) {
+            ScheduleOptionRow(
+                title = stringResource(R.string.settings_autostart_mode_foreground),
+                subtitle = stringResource(R.string.settings_autostart_mode_foreground_hint),
+                selected = selected == AutoStartMode.FOREGROUND,
+                onClick = { onSelect(AutoStartMode.FOREGROUND) }
+            )
+            ScheduleOptionRow(
+                title = stringResource(R.string.settings_autostart_mode_bg_idle),
+                subtitle = stringResource(R.string.settings_autostart_mode_bg_idle_hint),
+                selected = selected == AutoStartMode.BACKGROUND_IDLE,
+                onClick = { onSelect(AutoStartMode.BACKGROUND_IDLE) }
+            )
+            ScheduleOptionRow(
+                title = stringResource(R.string.settings_autostart_mode_bg_play),
+                subtitle = stringResource(R.string.settings_autostart_mode_bg_play_hint),
+                selected = selected == AutoStartMode.BACKGROUND_PLAY,
+                onClick = { onSelect(AutoStartMode.BACKGROUND_PLAY) }
+            )
         }
     }
 }

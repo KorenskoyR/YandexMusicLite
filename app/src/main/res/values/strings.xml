@@ -449,7 +449,14 @@
     <string name="settings_bluetooth_hint">Включать музыку при подключении к машине, пока приложение запущено</string>
     <string name="settings_autostart">Запуск с устройством</string>
     <string name="settings_autostart_hint">Открывать приложение при включении магнитолы</string>
-    <string name="settings_autostart_note">Если магнитола закрывает приложения при выключении, добавьте его в её список автозапуска: BootControl на Microntek, FYT Factory на FYT, настройки «Автозапуск» и «Фоновые приложения» у других.</string>
+    <string name="settings_autostart_hint_on">Включается вместе с магнитолой и после её сна</string>
+    <string name="settings_autostart_mode_foreground">Открывать экран</string>
+    <string name="settings_autostart_mode_foreground_hint">Приложение откроется поверх остальных</string>
+    <string name="settings_autostart_mode_bg_idle">В фоне без музыки</string>
+    <string name="settings_autostart_mode_bg_idle_hint">Свёрнуто, кнопки руля работают, без звука</string>
+    <string name="settings_autostart_mode_bg_play">В фоне с музыкой</string>
+    <string name="settings_autostart_mode_bg_play_hint">Свёрнуто, продолжит трек или включит «Мою волну»</string>
+    <string name="settings_autostart_note">На Android 8+ для запуска после сна добавьте приложение в исключения батареи / белый список автозапуска магнитолы (если система выгрузит процесс во сне, Android не передаст сигнал пробуждения).</string>
     <string name="autostart_channel">Запуск с устройством</string>
     <string name="autostart_title">Яндекс Музыка Lite</string>
     <string name="autostart_text">Нажмите, чтобы открыть</string>
