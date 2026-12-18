@@ -30,7 +30,9 @@ class SystemEqualizer(
     private val context: Context,
     /** One session for both players; 0 lets each player get its own when the system cannot make one. */
     audioSessionId: Int,
-    private val now: () -> Long = SystemClock::elapsedRealtime
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+    @Volatile
+    var onAnnounced: () -> Unit = {}
 ) {
     @Volatile
     var audioSessionId: Int = audioSessionId
@@ -139,6 +141,7 @@ class SystemEqualizer(
         lastAnnounced = at
         lastAnnouncedSessionId = audioSessionId
         isSessionOpen = true
+        onAnnounced()
         runCatching {
             context.sendBroadcast(
                 Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)

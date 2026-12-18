@@ -97,4 +97,48 @@ class EqualizerAnnounceTest {
         none.close()
         assertEquals(0, shadowOf(app).broadcastIntents.size)
     }
+
+    @Test
+    fun repeatedNonForcedAnnouncesOnOpenSessionDoNotSpamOrIncrementJournalCounter() {
+        val journal = PlaybackJournal(now = { clock })
+        val tracked = SystemEqualizer(app, audioSessionId = 88, now = { clock }, onAnnounced = { journal.recordEqAnnounce() })
+        tracked.announce(force = false)
+        clock += 250L
+        // Simulate resume() and AUDIOFOCUS_GAIN both calling announce(force = false) while session stayed open (#59).
+        tracked.announce(force = false)
+        clock += 250L
+        tracked.announce(force = false)
+        val opens = shadowOf(app).broadcastIntents.count {
+            it.action == AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION &&
+                it.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0) == 88
+        }
+        assertEquals("Open session must not emit duplicate ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION broadcasts", 1, opens)
+        assertEquals(1, journal.state.value.summary.eqAnnounces)
+
+        // After close(), announce(force = false) must re-open and increment eqAnnounces.
+        tracked.close()
+        tracked.announce(force = false)
+        assertEquals(2, journal.state.value.summary.eqAnnounces)
+
+        // When audioSessionId changes, announce(force = false) must open the new session and increment eqAnnounces.
+        tracked.updateSessionId(89)
+        tracked.announce(force = false)
+        assertEquals(3, journal.state.value.summary.eqAnnounces)
+
+        val encodedHeader = journal.encode().lineSequence().take(3).joinToString("\n")
+        assertTrue("Diagnostic header must include eqAnnounces", encodedHeader.contains("eqAnnounces=3"))
+        assertTrue("diagnosticHeader() must expose eqAnnounces", journal.diagnosticHeader().contains("eqAnnounces=3"))
+    }
+
+    @Test
+    fun musicServiceNeverForcesEqualizerAnnounceOnResumeOrFocusGain() {
+        val serviceFile = java.io.File("src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
+            .takeIf { it.exists() }
+            ?: java.io.File("app/src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
+        val source = serviceFile.readText()
+        assertFalse(
+            "MusicService must call equalizer.announce(force = false) instead of force = true on resume/GAIN (#59)",
+            source.contains("equalizer.announce(force = true)")
+        )
+    }
 }
