@@ -180,7 +180,13 @@ fun MainScreen(
         if (waveSignal < lastHandledWave) lastHandledWave = waveSignal
         if (waveSignal > lastHandledWave) {
             lastHandledWave = waveSignal
-            viewModel.waveKnob(waveActive = false)
+            if (!viewModel.isSessionRestored.value) {
+                kotlinx.coroutines.withTimeoutOrNull(OPEN_PLAYER_WAIT_MS) { viewModel.isSessionRestored.first { it } }
+            }
+            val keepTrackWave = viewModel.waveSeed.value != null &&
+                viewModel.currentSource.value == com.korenskoy.yandexmusic.data.player.PlaylistSource.VIBE &&
+                viewModel.currentTrack.value != null
+            viewModel.waveKnob(waveActive = keepTrackWave)
         }
     }
     LaunchedEffect(tabSignal) {

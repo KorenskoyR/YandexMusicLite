@@ -478,7 +478,12 @@ class PlaybackController @Inject constructor(
     /** What the music left for a mix of what is on the device, to go back to once the connection is good. */
     private var returnPoint: ReturnPoint? = null
 
-    private class ReturnPoint(val source: PlaylistSource, val queue: List<TrackDetailsDto>, val leftTrackId: String?)
+    private class ReturnPoint(
+        val source: PlaylistSource,
+        val queue: List<TrackDetailsDto>,
+        val leftTrackId: String?,
+        val waveSeed: TrackDetailsDto? = null
+    )
 
     private val reserveKeeper = ReserveKeeper(
         scope = scope,
@@ -866,7 +871,7 @@ class PlaybackController @Inject constructor(
                     playMyVibe()
                 } else {
                     _isStarting.value = false
-                    playOfflineMix(ReturnPoint(PlaylistSource.VIBE, emptyList(), null))
+                    playOfflineMix(ReturnPoint(PlaylistSource.VIBE, emptyList(), null, _waveSeed.value))
                 }
             }
             return
@@ -1370,28 +1375,34 @@ class PlaybackController @Inject constructor(
 
     /** Silent My Wave refresh on launch: append fresh unplayed tracks only when the shelf is low. */
     fun primeWave() {
-        val accountKey = waveAccountKey
         scope.launch {
-            val localTuning = waveTuningStore.loadAsync(accountKey)
-            if (waveAccountKey != accountKey) return@launch
-            if (localTuning != null && wave.station == WaveQueue.MY_WAVE) {
+            sessionRestored.await()
+            val accountKey = waveAccountKey
+            val station = wave.station
+            val localTuning = waveTuningStore.loadAsync(tuningKey(accountKey, station))
+            if (waveAccountKey != accountKey || wave.station != station) return@launch
+            if (localTuning != null) {
                 _waveTuning.value = localTuning
             }
             if (wave.tracks.value.count { it.idString !in recentPlayedTrackIds } < PRIME_WAVE_MIN_UNPLAYED) {
                 wave.fetchMore()
             }
-            loadWaveTuning()
+            if (localTuning == null) loadWaveTuning()
         }
     }
 
     // region Wave tuning and a wave by a track
 
+    private fun tuningKey(accountKey: String, station: String): String =
+        if (station == WaveQueue.MY_WAVE) accountKey else "${accountKey}__${station.replace(':', '_')}"
+
     private fun loadWaveTuning() {
         val station = wave.station
         val accountKey = waveAccountKey
+        val key = tuningKey(accountKey, station)
         tuningJob?.cancel()
         tuningJob = scope.launch {
-            val localSaved = if (station == WaveQueue.MY_WAVE) waveTuningStore.loadAsync(accountKey) else null
+            val localSaved = waveTuningStore.loadAsync(key)
             if (waveAccountKey != accountKey || wave.station != station) return@launch
             if (localSaved != null) {
                 _waveTuning.value = localSaved
@@ -1404,11 +1415,11 @@ class PlaybackController @Inject constructor(
                     .onFailure { Log.w(TAG, "Wave settings not loaded", it) }
                     .getOrNull()
             } ?: return@launch
-            if (waveAccountKey == accountKey && wave.station == station && waveTuningStore.loadAsync(accountKey) == null) {
+            if (waveAccountKey == accountKey && wave.station == station && waveTuningStore.loadAsync(key) == null) {
                 val parsed = WaveTuning.fromWire(settings.diversity, settings.moodEnergy, settings.language)
                 _waveTuning.value = parsed
-                if (station == WaveQueue.MY_WAVE && !parsed.isDefault) {
-                    waveTuningStore.save(accountKey, parsed)
+                if (!parsed.isDefault) {
+                    waveTuningStore.save(key, parsed)
                 }
             }
         }
@@ -1426,9 +1437,7 @@ class PlaybackController @Inject constructor(
         val accountKey = waveAccountKey
         tuningJob?.cancel()
         tuningJob = scope.launch {
-            if (station == WaveQueue.MY_WAVE) {
-                waveTuningStore.save(accountKey, tuning)
-            }
+            waveTuningStore.save(tuningKey(accountKey, station), tuning)
             if (canSyncWaveSettings(tuning)) {
                 withContext(Dispatchers.IO) {
                     runCatching {
@@ -2205,7 +2214,9 @@ class PlaybackController @Inject constructor(
                     waitingForConnection = false
                     play()
                 }
-                if (state == LinkState.GOOD && returnPoint?.source == PlaylistSource.VIBE) {
+                val pendingReturn = returnPoint
+                if (state == LinkState.GOOD && pendingReturn?.source == PlaylistSource.VIBE) {
+                    pendingReturn.waveSeed?.let { ensureTrackWaveStation(pendingReturn, it) }
                     // (#12) Never cut an active cached/offline track mid-song on reconnect; warm wave and transition cleanly on track end
                     if (playerRepository.isPlaying.value && _currentTrack.value != null) {
                         if (wave.firstUnplayed() == null) wave.fetchMore()
@@ -2230,12 +2241,38 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    private fun ensureTrackWaveStation(point: ReturnPoint, seed: TrackDetailsDto) {
+        val targetStation = WaveQueue.trackStation(seed.idString)
+        if (wave.station != targetStation) {
+            val idx = point.leftTrackId?.let { id -> point.queue.indexOfFirst { it.idString == id } } ?: -1
+            val remaining = if (idx >= 0) point.queue.drop(idx + 1) else point.queue
+            wave.switchTo(targetStation, remaining)
+            _waveSeed.value = seed
+            loadWaveTuning()
+        } else {
+            _waveSeed.value = seed
+        }
+    }
+
     /** The connection is good again: the music left for a mix of what is on the device goes back. */
     private fun returnFromOfflineMix(): Boolean {
         val point = returnPoint ?: return false
         // The server answers (a weak link too: the trial tells), and not too soon after a failed return
         if (currentLink() == LinkState.NONE || !streamReturn.mayTry()) return false
         if (point.source == PlaylistSource.VIBE) {
+            val seed = point.waveSeed
+            if (seed != null) {
+                ensureTrackWaveStation(point, seed)
+                val next = wave.firstUnplayed()
+                if (next == null) {
+                    wave.fetchMore()
+                    return false
+                }
+                returnPoint = null
+                playTrack(next.idString, wave.tracks.value, PlaylistSource.VIBE, chosen = false)
+                onTrial(point)
+                return true
+            }
             // Back to the wave only with something new in it; otherwise it is asked again and the mix plays on
             if (wave.firstUnplayed() == null) {
                 wave.fetchMore()
@@ -2458,7 +2495,8 @@ class PlaybackController @Inject constructor(
                 // With the link "there" but the stream not coming, the device's music plays until a trial return
                 // proves the streams again (not the queue's next online track, which would hang the same way)
                 if (networkFailure && !isOffline()) {
-                    playOfflineMix(ReturnPoint(_currentSource.value, _currentPlaylist.value, current.idString))
+                    val src = _currentSource.value
+                    playOfflineMix(ReturnPoint(src, _currentPlaylist.value, current.idString, _waveSeed.value.takeIf { src == PlaylistSource.VIBE }))
                 } else {
                     skipToNextOnDevice(current)
                 }
@@ -2623,7 +2661,7 @@ class PlaybackController @Inject constructor(
         }
         journal.record(PlaybackJournal.Kind.WAVE_STUCK, detail = why)
         playOfflineMix(
-            ReturnPoint(PlaylistSource.VIBE, emptyList(), null),
+            ReturnPoint(PlaylistSource.VIBE, emptyList(), null, _waveSeed.value),
             emptyMessage = R.string.msg_wave_stuck_nothing,
             playingMessage = R.string.msg_wave_stuck_saved
         )
@@ -2653,7 +2691,8 @@ class PlaybackController @Inject constructor(
         if (next != null) {
             playTrack(queue[next].idString, queue, chosen = false)
         } else {
-            playOfflineMix(ReturnPoint(_currentSource.value, queue, from.idString), excludeTrackId = from.idString, fromSkip = true)
+            val src = _currentSource.value
+            playOfflineMix(ReturnPoint(src, queue, from.idString, _waveSeed.value.takeIf { src == PlaylistSource.VIBE }), excludeTrackId = from.idString, fromSkip = true)
         }
     }
 
@@ -2909,10 +2948,13 @@ class PlaybackController @Inject constructor(
         // A wave by a track goes on from where it was, with its own upcoming tracks
         val seed = snapshot.waveSeed?.takeIf { source == PlaylistSource.VIBE }
         if (seed != null) {
-            wave.switchTo(WaveQueue.trackStation(seed.idString), queue.dropWhile { it.idString != track.idString }.drop(1))
+            val station = WaveQueue.trackStation(seed.idString)
+            wave.switchTo(station, queue.dropWhile { it.idString != track.idString }.drop(1))
             _waveSeed.value = seed
-            _waveTuning.value = WaveTuning()
-            loadWaveTuning()
+            val savedTrackTuning = waveTuningStore.loadAsync(tuningKey(accountKey, station))
+            if (activeUserFolder != userFolder || _currentTrack.value != null) return
+            _waveTuning.value = savedTrackTuning ?: WaveTuning()
+            if (savedTrackTuning == null) loadWaveTuning()
         }
         // Shown paused, like Apple Music: Play continues from the saved position.
         _currentSource.value = source
