@@ -202,7 +202,10 @@ class RadioRepository private constructor(
             RadioStation("business_fm", "Business FM", "87.5 FM", "https://bfm.hostingradio.ru:8004/fm", "", RadioCategory.TALK, iconRes = R.drawable.radio_business_fm, brandColorStart = 0xFF064E3B, brandColorEnd = 0xFF10B981, loudness = -12.0, format = "MP3 256"),
             RadioStation("radio_kp", "Радио КП", "97.2 FM", "https://kpradio.hostingradio.ru:8000/128", "", RadioCategory.TALK, iconRes = R.drawable.radio_radio_kp, brandColorStart = 0xFF7F1D1D, brandColorEnd = 0xFFF87171, loudness = -13.7, format = "MP3 128"),
             RadioStation("radio_rossii", "Радио России", "97.6 FM", "https://icecast-vgtrk.cdnvideo.ru/rrzonam_mp3_128kbps", "", RadioCategory.TALK, iconRes = R.drawable.radio_radio_rossii, brandColorStart = 0xFF1E3A8A, brandColorEnd = 0xFF60A5FA, loudness = -23.8, format = "MP3 128"),
-            RadioStation("silver_rain", "Серебряный Дождь", "100.1 FM", "https://silverrain.hostingradio.ru/silver128.mp3", "", RadioCategory.TALK, iconRes = R.drawable.radio_silver_rain, brandColorStart = 0xFF1E293B, brandColorEnd = 0xFF94A3B8, loudness = -11.9, format = "MP3 128")
+            RadioStation("silver_rain", "Серебряный Дождь", "100.1 FM", "https://silverrain.hostingradio.ru/silver128.mp3", "", RadioCategory.TALK, iconRes = R.drawable.radio_silver_rain, brandColorStart = 0xFF1E293B, brandColorEnd = 0xFF94A3B8, loudness = -11.9, format = "MP3 128"),
+
+            // KIDS (loudness left null until measured via ffmpeg loudnorm)
+            RadioStation("detskoe_radio", "Детское радио", "96.8 FM", "https://gpm.hostingradio.ru/gpm-detifm495.aacp", "", RadioCategory.KIDS, iconRes = R.drawable.radio_detskoe_radio, brandColorStart = 0xFFD9232E, brandColorEnd = 0xFF0088CC, format = "AAC 96")
         )
     }
 

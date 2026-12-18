@@ -30,5 +30,6 @@ enum class RadioCategory(val title: String) {
     ROCK("Рок"),
     RETRO("Ретро"),
     RELAX("Relax"),
-    TALK("Разговорные")
+    TALK("Разговорные"),
+    KIDS("Детям")
 }
