@@ -33,6 +33,10 @@ class FocusPolicy(private val actions: Actions) {
         fun pause(cause: StopCause)
         fun resume()
         fun duck(on: Boolean)
+        /** Schedules a deferred fallback call-end focus request so the BT dialer can emit AUDIOFOCUS_GAIN first. */
+        fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) = action()
+        /** Cancels any pending deferred fallback call-end focus request. */
+        fun cancelCallResumeFallback() = Unit
     }
 
     @Volatile
@@ -61,6 +65,7 @@ class FocusPolicy(private val actions: Actions) {
     private var lastUserDevicePauseAtMs = 0L
     private var pausedByUserDuringInterrupt = false
     private var focusRegisteredInSystem = false
+    private var transientLossFromSystem = false
 
     /** Records an AVRCP / external media button PAUSE so a call arriving within 1.5s can still auto-resume. */
     @Synchronized
@@ -85,8 +90,10 @@ class FocusPolicy(private val actions: Actions) {
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> handlePermanentFocusLoss(nowMs)
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                actions.cancelCallResumeFallback()
                 hasFocus = false
                 lostForAWhile = true
+                transientLossFromSystem = true
                 isDucked = false
                 lastGainWasFromDuckOnly = false
                 val linkedAvrcp = wasRecentUserDevicePause(nowMs)
@@ -111,10 +118,12 @@ class FocusPolicy(private val actions: Actions) {
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                actions.cancelCallResumeFallback()
                 val cameFromDuckOnly = isDucked && !resumeOnGain && !lostForAWhile
                 focusRegisteredInSystem = true
                 hasFocus = true
                 lostForAWhile = false
+                transientLossFromSystem = false
                 isDucked = false
                 lastGainWasFromDuckOnly = cameFromDuckOnly
                 actions.duck(false)
@@ -137,8 +146,10 @@ class FocusPolicy(private val actions: Actions) {
 
     private fun handlePermanentFocusLoss(nowMs: Long) {
         // System already revoked our focus on permanent loss; never call abandonAudioFocusRequest() afterwards.
+        actions.cancelCallResumeFallback()
         focusRegisteredInSystem = false
         hasFocus = false
+        transientLossFromSystem = false
         isDucked = false
         lastGainWasFromDuckOnly = false
         actions.duck(false)
@@ -166,6 +177,7 @@ class FocusPolicy(private val actions: Actions) {
     /** External call, HFP SCO, or assistant mic started without prior audiofocus callback (#57). */
     @Synchronized
     fun onExternalCallOrAssistantStarted(nowMs: Long = safeElapsedMs()) {
+        actions.cancelCallResumeFallback()
         val linkedAvrcp = wasRecentUserDevicePause(nowMs)
         lastUserDevicePauseAtMs = 0L
         hasFocus = false
@@ -202,17 +214,41 @@ class FocusPolicy(private val actions: Actions) {
             return
         }
         if (hasFocus) {
+            actions.cancelCallResumeFallback()
             lostForAWhile = false
+            transientLossFromSystem = false
             resumeOnGain = false
             actions.duck(false)
             actions.resume()
             return
         }
+        if (!isAssistantOnly && lostForAWhile && transientLossFromSystem) {
+            // Wait up to CALL_GAIN_WAIT_MS for the system/BT dialer to return AUDIOFOCUS_GAIN cleanly
+            // before actively requesting focus back (avoids fighting outgoing call dialers).
+            actions.cancelCallResumeFallback()
+            actions.scheduleCallResumeFallback(CALL_GAIN_WAIT_MS) {
+                completeDeferredCallResume()
+            }
+            return
+        }
+        requestFocusAfterExternalInterrupt()
+    }
+
+    @Synchronized
+    private fun completeDeferredCallResume() {
+        if (hasFocus || !resumeOnGain || pausedByUserDuringInterrupt) return
+        if (actions.isAssistantActive() || actions.isCallOrAssistantActive()) return
+        transientLossFromSystem = false
+        requestFocusAfterExternalInterrupt()
+    }
+
+    private fun requestFocusAfterExternalInterrupt() {
         when (actions.request()) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
                 focusRegisteredInSystem = true
                 hasFocus = true
                 lostForAWhile = false
+                transientLossFromSystem = false
                 isDucked = false
                 actions.duck(false)
                 resumeOnGain = false
@@ -221,6 +257,7 @@ class FocusPolicy(private val actions: Actions) {
             UNAVAILABLE -> {
                 hasFocus = true
                 lostForAWhile = false
+                transientLossFromSystem = false
                 isDucked = false
                 actions.duck(false)
                 resumeOnGain = false
@@ -289,18 +326,21 @@ class FocusPolicy(private val actions: Actions) {
     /** The listener paused: the end of a call does not bring the music back. */
     @Synchronized
     fun onListenerPause() {
+        actions.cancelCallResumeFallback()
         resumeOnGain = false
         pausedByUserDuringInterrupt = true
     }
 
     @Synchronized
     fun abandon() {
+        actions.cancelCallResumeFallback()
         val shouldAbandon = focusRegisteredInSystem
         val wasDucked = isDucked
         val hadFocus = hasFocus
         focusRegisteredInSystem = false
         hasFocus = false
         lostForAWhile = false
+        transientLossFromSystem = false
         isDucked = false
         resumeOnGain = false
         pausedByUserDuringInterrupt = false
@@ -314,5 +354,7 @@ class FocusPolicy(private val actions: Actions) {
         const val UNAVAILABLE = -1
         private const val USER_DEVICE_LINK_WINDOW_MS = 1_500L
         private const val MAX_ASSISTANT_AUTO_RESUME_MS = 30_000L
+        /** Grace period after a call ends to let the system/BT dialer deliver AUDIOFOCUS_GAIN before requesting it. */
+        internal const val CALL_GAIN_WAIT_MS = 1_500L
     }
 }
