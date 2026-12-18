@@ -298,7 +298,7 @@ object WakeRules {
     /** One start opens the app once: the boot and the ignition of the same start do not open it twice. */
     const val ONCE_PER_MS = 60_000L
 
-    private val REAL_BATTERY_TECHNOLOGIES = setOf("li-ion", "li-poly", "li-po", "lifepo4")
+    private val REAL_BATTERY_TECHNOLOGIES = setOf("li-ion", "li-poly", "li-polymer", "li-po", "lifepo4")
 
     fun isStart(action: String?): Boolean = action != null && (action in STARTS || action in VENDOR_WAKES || action == "SCREEN_ON")
 

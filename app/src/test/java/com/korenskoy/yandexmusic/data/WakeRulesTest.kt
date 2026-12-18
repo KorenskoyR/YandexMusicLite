@@ -143,6 +143,20 @@ class WakeRulesTest {
                 hasTelephony = false
             )
         )
+        // Wi-Fi tablet charging at 85% with Li-polymer (case-insensitive)
+        assertFalse(
+            WakeRules.isLikelyHeadUnit(
+                batteryPresent = true,
+                voltageMv = 4050,
+                batteryTechnology = "Li-polymer",
+                batteryStatus = BatteryManager.BATTERY_STATUS_CHARGING,
+                isAutomotive = false,
+                isCarUiMode = false,
+                batteryLevel = 85,
+                batteryPlugged = BatteryManager.BATTERY_PLUGGED_AC,
+                hasTelephony = false
+            )
+        )
         // AAOS unit with cellular modem is still a head unit
         assertTrue(
             WakeRules.isLikelyHeadUnit(

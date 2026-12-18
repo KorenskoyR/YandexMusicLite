@@ -34,6 +34,7 @@ class StartBackgroundCoordinatorTest {
         var authorized = true
         var plusBlocked = false
         var hasTrack = true
+        var playing = false
         var activeTrackWave = false
         var startMusicMode = StartMusic.CONTINUE
         var restoreGate: CompletableDeferred<Unit> = CompletableDeferred(Unit)
@@ -50,6 +51,7 @@ class StartBackgroundCoordinatorTest {
             restoredAwaited = true
         }
         override fun hasCurrentTrack(): Boolean = hasTrack
+        override fun isPlaying(): Boolean = playing
         override fun isActiveTrackWave(): Boolean = activeTrackWave
         override suspend fun startMusic(): StartMusic = startMusicMode
         override suspend fun prepareIdleSession() { idlePrepared++ }
@@ -148,6 +150,15 @@ class StartBackgroundCoordinatorTest {
         gw.activeTrackWave = true
         assertEquals(StartBackgroundCoordinator.Outcome.STARTED_PLAY, coord.execute(BackgroundStartMode.PLAY_FROM_SETTINGS, "s7", {}, {}))
         assertEquals(3, gw.playCalls)
+
+        // PLAY_FROM_SETTINGS while already playing -> skips without switching tracks
+        gw.playing = true
+        gw.activeTrackWave = false
+        gw.startMusicMode = StartMusic.WAVE
+        assertEquals(StartBackgroundCoordinator.Outcome.ALREADY_PLAYING, coord.execute(BackgroundStartMode.PLAY_FROM_SETTINGS, "s8", {}, {}))
+        assertEquals(3, gw.playCalls)
+        assertEquals(3, gw.waveCalls)
+        gw.playing = false
     }
 
     @Test
@@ -200,8 +211,8 @@ class StartBackgroundCoordinatorTest {
         assertTrue(launchedActivity?.getBooleanExtra(MainActivity.EXTRA_START_MINIMIZED, false) == true)
         assertEquals(BackgroundStartMode.IDLE.name, launchedActivity?.getStringExtra(MusicService.EXTRA_BG_MODE))
 
-        // FGS blocked + service stopped + no overlay -> notification fallback
-        var notified = false
+        // FGS blocked + service stopped + no overlay -> notification fallback (must NOT minimize on tap)
+        var notifiedIntent: Intent? = null
         val notif = coord.requestWith(
             context = app,
             mode = BackgroundStartMode.PLAY_WAVE,
@@ -209,11 +220,15 @@ class StartBackgroundCoordinatorTest {
             launcher = StartBackgroundCoordinator.Launcher(
                 canDrawOverlay = { false },
                 startForegroundService = { _, _ -> throw IllegalStateException("ForegroundServiceStartNotAllowedException") },
-                notifyToOpen = { _, _ -> notified = true }
+                notifyToOpen = { _, i -> notifiedIntent = i }
             )
         )
         assertEquals(StartBackgroundCoordinator.RequestResult.FALLBACK_NOTIFICATION, notif)
-        assertTrue(notified)
+        assertNotNull(notifiedIntent)
+        assertFalse(
+            "Fallback notification says tap to open, so it must not pass EXTRA_START_MINIMIZED=true",
+            notifiedIntent!!.getBooleanExtra(MainActivity.EXTRA_START_MINIMIZED, false)
+        )
 
         // allowActivityFallback = false prevents looping back to MainActivity
         var notifiedNoLoop = false
