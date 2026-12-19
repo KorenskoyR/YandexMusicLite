@@ -1,5 +1,8 @@
 package com.korenskoy.yandexmusic.presentation.main
 
+import android.app.UiModeManager
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -33,12 +36,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
 import com.korenskoy.yandexmusic.presentation.car.CarRadio
+import com.korenskoy.yandexmusic.presentation.podcast.PublicPodcastDialog
 import com.korenskoy.yandexmusic.presentation.local.LocalMusicUi
 import com.korenskoy.yandexmusic.data.player.VoicePhrase
 import com.korenskoy.yandexmusic.presentation.voice.rememberVoiceInput
@@ -280,6 +285,11 @@ internal fun LibraryTab(
 
     val (settings, settingsActions) = settingsHost(viewModel, accountVm, updateVm, crashVm, onOpenAccounts, onOpenCrashLog, onAddAccount, settingsVm)
 
+    val context = LocalContext.current
+    val isVehicle = context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) ||
+        context.getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+    var showPublicPodcasts by remember { mutableStateOf(false) }
+
     LibraryScreen(
         tracks = tracks,
         isLoading = isLoading,
@@ -325,8 +335,12 @@ internal fun LibraryTab(
         albums = likedAlbums,
         onOpenAlbum = { album -> album.idString?.let { onOpenAlbum(it, album.title.orEmpty()) } },
         onSectionShown = { viewModel.onLibraryShown() },
-        localMusic = localMusic
+        localMusic = localMusic,
+        onOpenPublicPodcasts = if (isVehicle) null else { { showPublicPodcasts = true } }
     )
+    if (showPublicPodcasts && !isVehicle) {
+        PublicPodcastDialog(onClose = { showPublicPodcasts = false }, onBeforePlayback = viewModel::pauseForPublicPodcast)
+    }
 }
 
 @Composable

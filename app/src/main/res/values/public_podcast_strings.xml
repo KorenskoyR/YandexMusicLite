@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="public_podcast_title">Подкасты</string>
+    <string name="public_podcast_close">Закрыть</string>
+    <string name="public_podcast_rss_url">Публичная HTTPS-ссылка на RSS</string>
+    <string name="public_podcast_load">Открыть ленту</string>
+    <string name="public_podcast_loading">Загружаем ленту…</string>
+    <string name="public_podcast_feed_error">Не удалось открыть RSS. Проверьте ссылку и подключение.</string>
+    <string name="public_podcast_empty">В ленте нет выпусков с доступными аудиоссылками.</string>
+    <string name="public_podcast_connecting">Подключаем аудио…</string>
+    <string name="public_podcast_playback_error">Аудио недоступно. Повторите попытку или выберите другой выпуск.</string>
+    <string name="public_podcast_play">Воспроизвести выпуск</string>
+    <string name="public_podcast_pause">Приостановить выпуск</string>
+</resources>

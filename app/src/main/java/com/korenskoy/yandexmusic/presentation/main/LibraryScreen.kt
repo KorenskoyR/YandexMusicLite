@@ -76,6 +76,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Settings
@@ -193,7 +194,8 @@ fun LibraryScreen(
     /** The view "Музыка с устройства" opens on (screenshots). */
     initialLocalView: Int = 0,
     carModalMode: Boolean = false,
-    bottomPaddingOverride: Dp? = null
+    bottomPaddingOverride: Dp? = null,
+    onOpenPublicPodcasts: (() -> Unit)? = null
 ) {
     var showSettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showProgressModal by remember { mutableStateOf(false) }
@@ -282,6 +284,9 @@ fun LibraryScreen(
                         SectionRow(Icons.Rounded.DownloadDone, stringResource(R.string.library_downloaded), downloaded.size) { sectionName = LibrarySection.DOWNLOADED.name }
                         SectionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.library_playlists_row), playlists.size + savedPlaylists.size) { sectionName = LibrarySection.PLAYLISTS.name }
                         SectionRow(Icons.Rounded.Album, stringResource(R.string.library_albums_row), albums.size) { sectionName = LibrarySection.ALBUMS.name }
+                        if (!carModalMode && onOpenPublicPodcasts != null) {
+                            SectionRow(Icons.Rounded.Mic, stringResource(R.string.public_podcast_title), null, onOpenPublicPodcasts)
+                        }
                     }
                 }
                 when (LoadState.of(tracks, tracks.isEmpty(), isLoading, loadFailed)) {
@@ -561,7 +566,7 @@ private fun KeptCard(title: String, count: Int, cover: String?, isLiked: Boolean
 
 /** One library section row: metal plaque, title, count, chevron, hairline below. */
 @Composable
-private fun SectionRow(icon: ImageVector, title: String, count: Int, onClick: () -> Unit) {
+private fun SectionRow(icon: ImageVector, title: String, count: Int?, onClick: () -> Unit) {
     val palette = HiFi.palette
     Row(
         modifier = Modifier
@@ -573,7 +578,7 @@ private fun SectionRow(icon: ImageVector, title: String, count: Int, onClick: ()
         IconPlaque(icon, size = 36.dp)
         Spacer(Modifier.width(14.dp))
         Text(title, style = HiFiType.RowTitle, modifier = Modifier.weight(1f))
-        Text(count.toString(), color = palette.textTertiary, fontSize = 15.sp)
+        if (count != null) Text(count.toString(), color = palette.textTertiary, fontSize = 15.sp)
         Spacer(Modifier.width(4.dp))
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textTertiary, modifier = Modifier.size(20.dp))
     }

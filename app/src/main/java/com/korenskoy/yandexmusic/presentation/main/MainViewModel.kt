@@ -731,6 +731,10 @@ class MainViewModel @Inject constructor(
 
     fun togglePlayPause() = playbackController.togglePlayPause()
 
+    internal fun pauseForPublicPodcast() {
+        if (isPlaying.value || isBuffering.value) playbackController.pause(silent = true)
+    }
+
     fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
 
     fun removeFromQueue(trackId: String) = playbackController.removeFromQueue(trackId)
