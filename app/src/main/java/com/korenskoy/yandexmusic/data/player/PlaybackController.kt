@@ -2451,14 +2451,7 @@ class PlaybackController @Inject constructor(
             resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
             return
         }
-        if (
-            !current.isRadio &&
-            !isOffline() &&
-            playingCopyId != failure.trackId &&
-            streamingTrackId != failure.trackId &&
-            preloadManager.hasPlayableCopy(current.idString) &&
-            isLocalCopyFailure(failure.reason)
-        ) {
+        if (shouldFallbackFromBrokenDownload(current, failure)) {
             Log.w(TAG, "Downloaded copy failed for ${failure.trackId} (${failure.reason}), falling back to online stream")
             preloadManager.markLocalCopyBroken(current.idString)
             preloadManager.evictUrl(current.idString)
@@ -2563,6 +2556,12 @@ class PlaybackController @Inject constructor(
                 playNext()
             }
         }
+    }
+
+    private fun shouldFallbackFromBrokenDownload(current: TrackDetailsDto, failure: PlaybackFailure): Boolean {
+        if (current.isRadio || isOffline()) return false
+        if (playingCopyId == failure.trackId || streamingTrackId == failure.trackId) return false
+        return preloadManager.hasPlayableCopy(current.idString) && isLocalCopyFailure(failure.reason)
     }
 
     private fun reopenAfterRest(current: TrackDetailsDto, positionMs: Long) {
