@@ -11,19 +11,19 @@ class DonationsTest {
     @Test
     fun theWalletIsAValidTronAddress() {
         assertTrue(Donations.isTronAddress(Donations.USDT_TRC20))
-        assertEquals("TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxYTE", Donations.USDT_TRC20)
+        assertEquals("TSRm6hdTAE7xPrMsgh7ockVygVA5ah21GB", Donations.USDT_TRC20)
     }
 
     @Test
     fun aTypoBreaksTheAddress() {
-        // As first sent: the leading "T" lost
-        assertFalse(Donations.isTronAddress("MAnQX1jC4rz9Mmu8yYonukwcJ72oFxYTE"))
+        // Leading "T" lost
+        assertFalse(Donations.isTronAddress("SRm6hdTAE7xPrMsgh7ockVygVA5ah21GB"))
         // One letter changed, one swapped, one cut
-        assertFalse(Donations.isTronAddress("TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxYTF"))
-        assertFalse(Donations.isTronAddress("TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxTYE"))
-        assertFalse(Donations.isTronAddress("TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxYT"))
+        assertFalse(Donations.isTronAddress("TSRm6hdTAE7xPrMsgh7ockVygVA5ah21GC"))
+        assertFalse(Donations.isTronAddress("TSRm6hdTAE7xPrMsgh7ockVygVA5ah21BG"))
+        assertFalse(Donations.isTronAddress("TSRm6hdTAE7xPrMsgh7ockVygVA5ah21G"))
         // Not Base58 at all, and empty
-        assertFalse(Donations.isTronAddress("TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxY0E"))
+        assertFalse(Donations.isTronAddress("TSRm6hdTAE7xPrMsgh7ockVygVA5ah20GB"))
         assertFalse(Donations.isTronAddress(""))
     }
 
