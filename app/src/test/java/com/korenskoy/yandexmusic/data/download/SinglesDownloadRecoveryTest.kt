@@ -252,7 +252,12 @@ class SinglesDownloadRecoveryTest {
             unavailableError = { n -> "unavailable:$n" }
         )
         assertEquals(ListenableWorker.Result.failure(), exhaustedResult)
-        assertNull("Exhausted single must be pruned so it never sticks forever", collections.get(OfflineCollection.SINGLES_KEY))
+        assertEquals(
+            "Offline exhausted single must remain intact without pruning",
+            listOf("301"),
+            collections.get(OfflineCollection.SINGLES_KEY)?.trackIds
+        )
+        assertNull("Offline exhausted single must not report catalog-unavailable error", downloads.lastError.value)
     }
 
     @Test
