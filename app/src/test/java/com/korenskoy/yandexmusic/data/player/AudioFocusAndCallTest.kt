@@ -18,12 +18,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * TDD reproduction for audio focus, calls, Alice in Yandex Navigator & Issue #57 (Voyah/Twix):
- * - CAN_DUCK while an assistant/mic session is active pauses instead of ducking and resumes on gain;
- * - AUDIOFOCUS_LOSS during active call/assistant is treated as transient pause, without abandon();
- * - AVRCP/USER_DEVICE pause within 1.5s before TRANSIENT/call links into resumeOnGain = true;
- * - AssistantMicDetector ignores background baseline mics and own VoiceListening session,
- *   detects new external voice assistant mic and triggers auto-resume after < 30s end.
+ * Stock Media3-aligned audio-focus contract tests:
+ * - CAN_DUCK always ducks (never remaps to pause via assistant/mic heuristics);
+ * - AUDIOFOCUS_LOSS always pauses permanently without calling abandon() and never auto-resumes;
+ * - AUDIOFOCUS_LOSS_TRANSIENT pauses and resumes strictly on AUDIOFOCUS_GAIN;
+ * - AVRCP/USER_DEVICE pause within 1.5s before TRANSIENT can arm resumeOnGain when still holding focus;
+ * - AssistantMicDetector remains accurate for diagnostic snapshots without hijacking audio focus.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -31,16 +31,12 @@ class AudioFocusAndCallTest {
 
     private class FakeWorld : FocusPolicy.Actions {
         var playing = false
-        var assistantActive = false
-        var callOrAssistantActive = false
         var answer = AUDIOFOCUS_REQUEST_GRANTED
         val done = mutableListOf<String>()
 
         override fun request(): Int = answer.also { done += "request" }
         override fun abandon() { done += "abandon" }
         override fun wantsToPlay(): Boolean = playing
-        override fun isAssistantActive(): Boolean = assistantActive
-        override fun isCallOrAssistantActive(): Boolean = callOrAssistantActive
         override fun pause(cause: StopCause) {
             playing = false
             done += "pause:$cause"
@@ -55,44 +51,70 @@ class AudioFocusAndCallTest {
     }
 
     @Test
-    fun canDuckWithActiveAssistantPausesInsteadOfDuckingAndResumesOnGain() {
+    fun canDuckAlwaysDucksAndUnducksWithoutPausing() {
         val world = FakeWorld()
         val policy = FocusPolicy(world)
         world.playing = true
         policy.onWantsToPlay(true)
 
-        world.assistantActive = true
-        world.callOrAssistantActive = true
         policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
 
-        assertFalse("Must pause instead of ducking when assistant is active", world.playing)
-        assertTrue(policy.resumeOnGain)
-        assertFalse("Must not duck when assistant mic is active", "duck:true" in world.done)
+        assertTrue("Stock contract always ducks on CAN_DUCK", world.playing)
+        assertTrue(policy.isDucked)
+        assertFalse(policy.resumeOnGain)
+        assertTrue("duck:true" in world.done)
+        assertFalse("CAN_DUCK must never pause", world.done.any { it.startsWith("pause:") })
 
-        world.assistantActive = false
-        world.callOrAssistantActive = false
         policy.onFocusChange(AUDIOFOCUS_GAIN)
 
-        assertTrue("Music must resume after assistant finishes", world.playing)
+        assertTrue(world.playing)
+        assertFalse(policy.isDucked)
+        assertTrue(policy.lastGainWasFromDuckOnly)
+        assertTrue("duck:false" in world.done)
     }
 
     @Test
-    fun permanentLossDuringCallOrAssistantIsTreatedAsTransientWithoutAbandon() {
+    fun permanentLossAlwaysPausesWithoutAbandonAndNeverAutoResumes() {
         val world = FakeWorld()
         val policy = FocusPolicy(world)
         world.playing = true
         policy.onWantsToPlay(true)
+        world.done.clear()
 
-        world.callOrAssistantActive = true
         policy.onFocusChange(AUDIOFOCUS_LOSS)
 
         assertFalse(world.playing)
-        assertTrue("Must keep resumeOnGain during active call/assistant", policy.resumeOnGain)
-        assertFalse("Must not abandon focus during Voyah/Twix call/assistant LOSS", "abandon" in world.done)
+        assertFalse("Permanent LOSS must clear resumeOnGain", policy.resumeOnGain)
+        assertFalse("Permanent LOSS must clear lostForAWhile", policy.lostForAWhile)
+        assertFalse("Permanent LOSS must clear hasFocus", policy.hasFocus)
+        assertTrue("pause:FOCUS_LOST" in world.done)
+        assertFalse("OS already revoked focus on LOSS; must not call abandon()", "abandon" in world.done)
 
-        world.callOrAssistantActive = false
         policy.onFocusChange(AUDIOFOCUS_GAIN)
-        assertTrue("Music resumes after call/assistant", world.playing)
+        assertFalse("Must not auto-resume after permanent LOSS", world.playing)
+        assertFalse("resume" in world.done)
+    }
+
+    @Test
+    fun transientCallLossResumesOnlyOnSystemAudioFocusGain() {
+        val world = FakeWorld()
+        val policy = FocusPolicy(world)
+        world.playing = true
+        policy.onWantsToPlay(true)
+        world.done.clear()
+
+        policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)
+        assertFalse(world.playing)
+        assertTrue(policy.resumeOnGain)
+        assertTrue(policy.lostForAWhile)
+        assertTrue("pause:FOCUS_TRANSIENT" in world.done)
+        assertFalse("Must keep place in focus stack during transient loss", "abandon" in world.done)
+
+        policy.onFocusChange(AUDIOFOCUS_GAIN)
+        assertTrue(world.playing)
+        assertFalse(policy.resumeOnGain)
+        assertFalse(policy.lostForAWhile)
+        assertEquals("Must not proactively call request() on transient GAIN", 0, world.done.count { it == "request" })
     }
 
     @Test

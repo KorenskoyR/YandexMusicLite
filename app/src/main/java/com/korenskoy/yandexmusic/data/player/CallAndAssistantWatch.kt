@@ -103,8 +103,9 @@ class AssistantMicDetector {
 }
 
 /**
- * Watches phone calls, HFP SCO audio channels, external assistant playback, and new external voice-recognition
- * sessions to handle head units (Voyah/Twix, Teyes/FYT) without ever pausing on navigation guidance or DVR mics.
+ * Passive observer for phone call audio mode, HFP SCO state, playback usages, and recording sources.
+ * Supplies diagnostic snapshots for [PlaybackJournal], call/cooldown gating for [BluetoothAutoplay],
+ * and active SCO state for [AudioFocusBridge] without driving audio-focus policy decisions.
  */
 class CallAndAssistantWatch(
     private val context: Context,

@@ -25,8 +25,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
- * Regression suite for 1.17.4 audio focus, Yandex Navigator / Maps guidance, background mics (DVR/hotword),
- * Bluetooth SCO states, and Voyah/Twix (#57) preservation.
+ * Regression suite for stock Media3 focus contract, Yandex Navigator / Maps guidance, background mics (DVR/hotword),
+ * and Bluetooth SCO diagnostic observation. Heuristic CAN_DUCK/LOSS remapping is intentionally removed.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -34,16 +34,12 @@ class NavigatorAndMicRegressionTest {
 
     private class FakeWorld : FocusPolicy.Actions {
         var playing = false
-        var assistantActive = false
-        var callOrAssistantActive = false
         var answer = AUDIOFOCUS_REQUEST_GRANTED
         val done = mutableListOf<String>()
 
         override fun request(): Int = answer.also { done += "request" }
         override fun abandon() { done += "abandon" }
         override fun wantsToPlay(): Boolean = playing
-        override fun isAssistantActive(): Boolean = assistantActive
-        override fun isCallOrAssistantActive(): Boolean = callOrAssistantActive
         override fun pause(cause: StopCause) {
             playing = false
             done += "pause:$cause"
@@ -89,10 +85,6 @@ class NavigatorAndMicRegressionTest {
         world.playing = true
         policy.onWantsToPlay(true)
 
-        val usages = listOf(AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        world.assistantActive = CallAndAssistantWatch.shouldTreatPlaybackAsAssistant(usages, ownSessionId = 42)
-        world.callOrAssistantActive = world.assistantActive
-
         policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
 
         assertTrue("Music must continue playing quietly while navigator speaks", world.playing)
@@ -116,10 +108,8 @@ class NavigatorAndMicRegressionTest {
             hasAssistantPlayback = true,
             isFreshAssistantMic = false
         )
-        assertFalse("Passive USAGE_ASSISTANT playback without fresh mic must not pause on CAN_DUCK", isStrictAssistant)
+        assertFalse("Passive USAGE_ASSISTANT playback without fresh mic must not count as strict assistant", isStrictAssistant)
 
-        world.assistantActive = isStrictAssistant
-        world.callOrAssistantActive = isStrictAssistant
         policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
 
         assertTrue("Music must duck and keep playing when navigator speaks with Alice TTS", world.playing)
@@ -161,33 +151,28 @@ class NavigatorAndMicRegressionTest {
     }
 
     @Test
-    fun freshVoiceRecognitionWithoutNavigationPausesOnCanDuckAndResumes() {
+    fun freshVoiceRecognitionMicDoesNotHijackCanDuckIntoPause() {
         val detector = AssistantMicDetector()
         detector.captureBaseline(emptySet())
         val alice = listOf(RecordingSnapshot(sessionId = 301, audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION))
         detector.onRecordingsChanged(alice, ownVoiceSessionActive = false, nowMs = 10_000L)
+        assertTrue(detector.isFreshAssistantMic(nowMs = 11_000L, maxAgeMs = CallAndAssistantWatch.FRESH_MIC_WINDOW_MS))
 
         val world = FakeWorld()
         val policy = FocusPolicy(world)
         world.playing = true
         policy.onWantsToPlay(true)
 
-        val isStrictAssistant = CallAndAssistantWatch.evaluateStrictAssistant(
-            hasNavigationPlayback = false,
-            hasAssistantPlayback = false,
-            isFreshAssistantMic = detector.isFreshAssistantMic(nowMs = 11_000L, maxAgeMs = CallAndAssistantWatch.FRESH_MIC_WINDOW_MS)
-        )
-        world.assistantActive = isStrictAssistant
-        world.callOrAssistantActive = isStrictAssistant
-
         policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
-        assertFalse("Fresh Alice session without navigation must pause music", world.playing)
-        assertTrue(policy.resumeOnGain)
+        assertTrue("Stock contract must always duck on CAN_DUCK even with fresh mic", world.playing)
+        assertTrue(policy.isDucked)
+        assertTrue("duck:true" in world.done)
+        assertFalse(world.done.any { it.startsWith("pause:") })
 
-        world.assistantActive = false
-        world.callOrAssistantActive = false
         policy.onFocusChange(AUDIOFOCUS_GAIN)
-        assertTrue("Music must resume after Alice finishes", world.playing)
+        assertTrue(world.playing)
+        assertFalse(policy.isDucked)
+        assertTrue("duck:false" in world.done)
     }
 
     @Test
@@ -251,21 +236,22 @@ class NavigatorAndMicRegressionTest {
     }
 
     @Test
-    fun permanentLossDuringConfirmedCallStillResumesAfterCallVoyahPreserved() {
+    fun permanentLossAlwaysYieldsNeverRemappedToTransient() {
         val world = FakeWorld()
         val policy = FocusPolicy(world)
         world.playing = true
         policy.onWantsToPlay(true)
+        world.done.clear()
 
-        world.callOrAssistantActive = true
         policy.onFocusChange(AUDIOFOCUS_LOSS)
         assertFalse(world.playing)
-        assertTrue(policy.resumeOnGain)
-        assertFalse("Must not abandon focus during active call", "abandon" in world.done)
+        assertFalse("Permanent LOSS must never arm resumeOnGain", policy.resumeOnGain)
+        assertFalse("Permanent LOSS must clear lostForAWhile", policy.lostForAWhile)
+        assertTrue("pause:FOCUS_LOST" in world.done)
+        assertFalse("OS already revoked focus on LOSS; must not call abandon()", "abandon" in world.done)
 
-        world.callOrAssistantActive = false
         policy.onFocusChange(AUDIOFOCUS_GAIN)
-        assertTrue(world.playing)
+        assertFalse("Must never auto-resume after permanent LOSS", world.playing)
     }
 
     @Test

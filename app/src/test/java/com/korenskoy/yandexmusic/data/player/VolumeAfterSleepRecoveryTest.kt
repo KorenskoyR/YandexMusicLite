@@ -34,7 +34,7 @@ import java.lang.reflect.Proxy
 
 /**
  * TDD regressions for Comment 2 (minimum volume / silence after head-unit sleep):
- * - FocusPolicy.onWantsToPlay(true) clears stuck duckFactor when hasFocus && !isAssistantActive();
+ * - FocusPolicy.requestBeforePlay() clears stuck duckFactor when hasFocus && isDucked;
  * - PlayerRepositoryImpl restores logicalVolume[activeIdx] = 1f and player.volume after pauseImmediatelySilent()
  *   on resume(), playTrack(), and onPlayingStateChanged(isPlaying = true) (when not crossfading);
  * - AfterRest stale-sleep + player.volume == 0f recovery restores volume and emits STALE_AFTER_REST reopen;
@@ -49,23 +49,24 @@ class VolumeAfterSleepRecoveryTest {
 
     private class FakeFocusWorld : FocusPolicy.Actions {
         var playing = false
-        var assistantActive = false
-        var callOrAssistantActive = false
         var ducked = false
-        var cancelFallbackCalls = 0
-        var scheduledFallback: (() -> Unit)? = null
+        var requestCount = 0
+        var abandonCount = 0
         val events = mutableListOf<String>()
 
-        override fun request(): Int = AUDIOFOCUS_REQUEST_GRANTED
-        override fun abandon() { events += "abandon" }
+        override fun request(): Int {
+            requestCount++
+            events += "request"
+            return AUDIOFOCUS_REQUEST_GRANTED
+        }
+        override fun abandon() {
+            abandonCount++
+            events += "abandon"
+        }
         override fun wantsToPlay(): Boolean = playing
-        override fun isAssistantActive(): Boolean = assistantActive
-        override fun isCallOrAssistantActive(): Boolean = callOrAssistantActive
         override fun pause(cause: StopCause) { playing = false; events += "pause:$cause" }
         override fun resume() { playing = true; events += "resume" }
         override fun duck(on: Boolean) { ducked = on; events += "duck:$on" }
-        override fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) { scheduledFallback = action }
-        override fun cancelCallResumeFallback() { cancelFallbackCalls++; scheduledFallback = null }
     }
 
     private class FakeExoState {
@@ -319,30 +320,28 @@ class VolumeAfterSleepRecoveryTest {
     }
 
     @Test
-    fun focusPolicyOnWantsToPlayCancelsCallFallbackAndClearsTransientLossFlag() {
+    fun focusPolicyOnListenerPauseImmediatelyReleasesFocusAndExplicitPlayReacquiresIt() {
         val world = FakeFocusWorld().apply { playing = true }
         val policy = FocusPolicy(world)
-        policy.onWantsToPlay(true)
+        assertTrue(policy.requestBeforePlay())
+        assertEquals(1, world.requestCount)
 
-        // System LOSS_TRANSIENT during a call sets transientLossFromSystem = true and schedules fallback when call ends.
-        world.callOrAssistantActive = true
-        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
-        world.callOrAssistantActive = false
-        policy.onExternalCallOrAssistantEnded(isAssistantOnly = false)
-        assertTrue("Expected deferred fallback while waiting for GAIN", world.scheduledFallback != null)
+        // Explicit pause immediately releases focus and clears stuck ducking
+        policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertTrue(world.ducked)
+        world.playing = false
+        policy.onListenerPause()
+        assertEquals(1, world.abandonCount)
+        assertFalse(policy.hasFocus)
+        assertFalse(policy.isDucked)
+        assertFalse(world.ducked)
 
-        // User manually presses Play -> granted must cancel pending fallback and reset transientLossFromSystem.
-        val cancelsBefore = world.cancelFallbackCalls
+        // Next explicit Play re-requests focus cleanly at full volume
         world.playing = true
-        policy.onWantsToPlay(true)
-        assertTrue("Expected cancelCallResumeFallback on GRANTED", world.cancelFallbackCalls > cancelsBefore)
-        assertEquals(null, world.scheduledFallback)
-
-        // A subsequent MCU-only call (no system LOSS_TRANSIENT) must resume immediately without scheduling a 1.5s fallback.
-        policy.onExternalCallOrAssistantStarted()
-        policy.onExternalCallOrAssistantEnded(isAssistantOnly = false)
-        assertEquals("Stale transientLossFromSystem must not delay MCU-only call resume", null, world.scheduledFallback)
+        assertTrue(policy.requestBeforePlay())
+        assertEquals(2, world.requestCount)
         assertTrue(policy.hasFocus)
+        assertFalse(world.ducked)
     }
 
     @Test

@@ -155,4 +155,78 @@ class FocusPolicyTest {
         assertTrue(focus.hasFocus)
         assertFalse(focus.lostForAWhile)
     }
+
+    @Test
+    fun listenerPauseImmediatelyAbandonsFocusAndClearsTransientState() {
+        start()
+        world.done.clear()
+        world.playing = false
+        focus.onListenerPause()
+        assertEquals("Listener pause must abandon focus immediately", listOf("duck false", "abandon"), world.done)
+        assertFalse(focus.hasFocus)
+        assertFalse(focus.resumeOnGain)
+        assertFalse(focus.lostForAWhile)
+
+        // Subsequent delayed onWantsToPlay(false) must be an idempotent no-op
+        world.done.clear()
+        focus.onWantsToPlay(false)
+        assertTrue("Already abandoned focus must not double-abandon", world.done.isEmpty())
+
+        // Listener pause while waiting on a transient interrupt also abandons focus immediately
+        start()
+        changed(AUDIOFOCUS_LOSS_TRANSIENT)
+        assertTrue(focus.lostForAWhile)
+        assertTrue(focus.resumeOnGain)
+        world.done.clear()
+        focus.onListenerPause()
+        assertTrue("Listener pause during transient loss must abandon immediately", "abandon" in world.done)
+        assertFalse(focus.resumeOnGain)
+        assertFalse(focus.lostForAWhile)
+    }
+
+    @Test
+    fun permanentLossClearsAllStateWithoutCallingAbandonAndNeverAutoResumes() {
+        start()
+        focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertTrue(focus.isDucked)
+        world.done.clear()
+
+        changed(AUDIOFOCUS_LOSS)
+
+        assertFalse(world.playing)
+        assertFalse(focus.hasFocus)
+        assertFalse(focus.resumeOnGain)
+        assertFalse(focus.lostForAWhile)
+        assertFalse(focus.isDucked)
+        assertTrue("pause FOCUS_LOST" in world.done)
+        assertTrue("duck false" in world.done)
+        assertFalse("OS already revoked focus on LOSS; must not call abandon()", "abandon" in world.done)
+
+        // Later stray GAIN must not resume playback
+        world.done.clear()
+        changed(AUDIOFOCUS_GAIN)
+        assertFalse(world.playing)
+        assertFalse("resume" in world.done)
+    }
+
+    @Test
+    fun transientLossWhileDuckedClearsDuckAndResumesCleanlyOnGain() {
+        start()
+        focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertTrue(focus.isDucked)
+        world.done.clear()
+
+        changed(AUDIOFOCUS_LOSS_TRANSIENT)
+
+        assertFalse(world.playing)
+        assertFalse(focus.isDucked)
+        assertTrue(focus.resumeOnGain)
+        assertTrue("duck false" in world.done)
+        assertTrue("pause FOCUS_TRANSIENT" in world.done)
+
+        changed(AUDIOFOCUS_GAIN)
+        assertTrue(world.playing)
+        assertFalse(focus.isDucked)
+        assertFalse(focus.lastGainWasFromDuckOnly)
+    }
 }

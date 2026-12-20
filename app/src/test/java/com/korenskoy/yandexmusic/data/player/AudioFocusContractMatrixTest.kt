@@ -27,22 +27,19 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Cartesian audio-focus contract matrix (PLAN 1.17.5 §1.2.3) covering:
- * - Sources: Navigator, HUD Speed Pro (USAGE_ASSISTANT without mic), Alice (VOICE_RECOGNITION),
- *   Incoming call, Outgoing call with SCO flicker, Other player.
- * - Head-unit architectures: Standard Android, Voyah/Twix LOSS, FYT/Teyes MCU, Geely/Flyme CarAudioService.
- * - Signals: CAN_DUCK, LOSS_TRANSIENT, LOSS, modeInCall, SCO.
- *
- * Also pins the single unified `setWillPauseWhenDucked(false)` decision in [MusicService]:
- * - On Android 8+ (and Geely/Flyme CarAudioService in #66), `setWillPauseWhenDucked(false)` keeps
- *   navigation/radar alerts (`GAIN_TRANSIENT_MAY_DUCK`) in the standard ducking contract instead of
- *   promising the OEM that this player will pause on duck (which risks CarAudioService converting
- *   MAY_DUCK into a pause or suppressing simultaneous playback).
- * - For Alice (#57), `AudioRecordingCallback` detects fresh unmuted external `VOICE_RECOGNITION`
- *   independently of whether the OS sends `CAN_DUCK` or `LOSS` and triggers `pauseForFocus(silent = true)`
- *   plus auto-resume; on OEM stacks (and Android 7.1) that still deliver `CAN_DUCK`, `FocusPolicy`
- *   checks `isAssistantActive()` (fresh unmuted `VOICE_RECOGNITION`) and pauses for Alice while strictly
- *   ducking for Navigator/HUD Speed Pro (`USAGE_ASSISTANT` without mic).
+ * Cartesian stock Media3 audio-focus contract matrix (Owner Decision A1):
+ * - Both ExoPlayers keep `handleAudioFocus = false` so 3 s equal-power crossfade and 400 ms
+ *   `switchSource` never send `AUDIOFOCUS_LOSS` to each other.
+ * - `FocusPolicy` and `MusicService` follow the exact stock Media3 `AudioFocusManager` contract:
+ *   - `AUDIOFOCUS_LOSS` (permanent): always pause (`StopCause.FOCUS_LOST`), drop standby, close EQ,
+ *     clear `resumeOnGain` & `lostForAWhile`, never call `abandonAudioFocusRequest()`, never auto-resume.
+ *   - `AUDIOFOCUS_LOSS_TRANSIENT`: pause (`StopCause.FOCUS_TRANSIENT`), arm `resumeOnGain`, and
+ *     resume strictly when Android delivers `AUDIOFOCUS_GAIN` (zero proactive `requestAudioFocus()`).
+ *   - `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`: always `duck(true)` (never converted into a pause).
+ *   - `AUDIOFOCUS_GAIN`: unduck; resume if `resumeOnGain`, else abandon if `!wantsToPlay()`.
+ *   - `onListenerPause()`: immediately abandon system focus and clear `resumeOnGain`/`lostForAWhile`.
+ * - `CallAndAssistantWatch` is strictly passive (diagnostics + `isCallActiveOrCooldown()` + SCO state)
+ *   and never hijacks focus, remaps `LOSS`/`CAN_DUCK`, or calls `request()`/`resume()`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -68,21 +65,16 @@ class AudioFocusContractMatrixTest {
     enum class Signal {
         CAN_DUCK,
         LOSS_TRANSIENT,
-        LOSS,
-        MODE_IN_CALL,
-        SCO
+        LOSS
     }
 
     enum class ExpectedOutcome {
         DUCK_AND_KEEP_PLAYING,
-        PAUSE_AND_AUTO_RESUME,
+        PAUSE_AND_RESUME_ON_GAIN,
         PAUSE_AND_STAY_PAUSED
     }
 
-    private class FakeWorld(
-        private val watch: CallAndAssistantWatch,
-        private val nowProvider: () -> Long
-    ) : FocusPolicy.Actions {
+    private class FakeWorld : FocusPolicy.Actions {
         var playing = false
         var requestAnswer = AUDIOFOCUS_REQUEST_GRANTED
         var requestCount = 0
@@ -90,7 +82,6 @@ class AudioFocusContractMatrixTest {
         var resumeCount = 0
         var ducked = false
         val events = mutableListOf<String>()
-        private val pendingCallbacks = mutableListOf<Pair<Long, () -> Unit>>()
 
         override fun request(): Int {
             requestCount++
@@ -104,8 +95,6 @@ class AudioFocusContractMatrixTest {
         }
 
         override fun wantsToPlay(): Boolean = playing
-        override fun isAssistantActive(): Boolean = watch.isAssistantActive()
-        override fun isCallOrAssistantActive(): Boolean = watch.isCallOrAssistantActive()
 
         override fun pause(cause: StopCause) {
             playing = false
@@ -122,37 +111,16 @@ class AudioFocusContractMatrixTest {
             ducked = on
             events += "duck:$on"
         }
-
-        override fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) {
-            pendingCallbacks += (nowProvider() + delayMs) to action
-            events += "schedule_fallback:$delayMs"
-        }
-
-        override fun cancelCallResumeFallback() {
-            if (pendingCallbacks.isNotEmpty()) {
-                pendingCallbacks.clear()
-                events += "cancel_fallback"
-            }
-        }
-
-        fun runDueFallbacks() {
-            while (true) {
-                val now = nowProvider()
-                val idx = pendingCallbacks.indexOfFirst { it.first <= now }
-                if (idx < 0) break
-                val (_, cb) = pendingCallbacks.removeAt(idx)
-                cb()
-            }
-        }
     }
 
-    private fun newHarness(autoWireWatchCallbacks: Boolean = true): Harness {
+    private fun newHarness(): Harness {
         val app: Application = ApplicationProvider.getApplicationContext()
         val dispatcher = StandardTestDispatcher()
         val scope = TestScope(dispatcher)
         var nowMs = 10_000L
-        lateinit var policy: FocusPolicy
-        lateinit var world: FakeWorld
+        val world = FakeWorld()
+        val policy = FocusPolicy(world)
+        val observed = mutableListOf<String>()
         val watch = CallAndAssistantWatch(
             context = app,
             audioManager = null,
@@ -160,30 +128,21 @@ class AudioFocusContractMatrixTest {
             ownSessionIdProvider = { 42 },
             isOwnVoiceListening = { false },
             shouldWatch = { world.playing || policy.isDucked },
-            onInterruptStarted = {
-                if (autoWireWatchCallbacks) policy.onExternalCallOrAssistantStarted(nowMs)
-            },
-            onInterruptEnded = { isAssistantOnly, durationMs ->
-                if (autoWireWatchCallbacks) {
-                    policy.onExternalCallOrAssistantEnded(isAssistantOnly = isAssistantOnly, durationMs = durationMs)
-                }
-            },
+            onInterruptStarted = { isAssistantOnly -> observed += "start:$isAssistantOnly" },
+            onInterruptEnded = { isAssistantOnly, _ -> observed += "end:$isAssistantOnly" },
             nowProvider = { nowMs }
         )
-        world = FakeWorld(watch) { nowMs }
-        policy = FocusPolicy(world)
         world.playing = true
         policy.onWantsToPlay(true)
         world.events.clear()
         world.requestCount = 0
-        return Harness(watch, world, policy, scope) { delta ->
+        return Harness(watch, world, policy, observed) { delta ->
             val target = nowMs + delta
             while (nowMs < target) {
                 val step = minOf(50L, target - nowMs)
                 nowMs += step
                 scope.advanceTimeBy(step)
                 scope.runCurrent()
-                world.runDueFallbacks()
             }
         }
     }
@@ -192,7 +151,7 @@ class AudioFocusContractMatrixTest {
         val watch: CallAndAssistantWatch,
         val world: FakeWorld,
         val policy: FocusPolicy,
-        val scope: TestScope,
+        val observed: MutableList<String>,
         val advance: (Long) -> Unit
     ) {
         fun setState(
@@ -208,38 +167,21 @@ class AudioFocusContractMatrixTest {
         }
     }
 
-    private fun expectedOutcome(source: Source, signal: Signal): ExpectedOutcome = when (signal) {
-        Signal.MODE_IN_CALL, Signal.SCO, Signal.LOSS_TRANSIENT -> ExpectedOutcome.PAUSE_AND_AUTO_RESUME
-        Signal.CAN_DUCK -> when (source) {
-            Source.ALICE -> ExpectedOutcome.PAUSE_AND_AUTO_RESUME
-            Source.NAVIGATOR,
-            Source.HUD_SPEED_PRO,
-            Source.INCOMING_CALL,
-            Source.OUTGOING_CALL_SCO_FLICKER,
-            Source.OTHER_PLAYER -> ExpectedOutcome.DUCK_AND_KEEP_PLAYING
-        }
-        Signal.LOSS -> when (source) {
-            Source.ALICE,
-            Source.INCOMING_CALL,
-            Source.OUTGOING_CALL_SCO_FLICKER -> ExpectedOutcome.PAUSE_AND_AUTO_RESUME
-            Source.NAVIGATOR,
-            Source.HUD_SPEED_PRO,
-            Source.OTHER_PLAYER -> ExpectedOutcome.PAUSE_AND_STAY_PAUSED
-        }
+    private fun expectedOutcome(signal: Signal): ExpectedOutcome = when (signal) {
+        Signal.CAN_DUCK -> ExpectedOutcome.DUCK_AND_KEEP_PLAYING
+        Signal.LOSS_TRANSIENT -> ExpectedOutcome.PAUSE_AND_RESUME_ON_GAIN
+        Signal.LOSS -> ExpectedOutcome.PAUSE_AND_STAY_PAUSED
     }
 
     @Test
-    fun fullCartesianMatrixMatchesContract() {
+    fun fullCartesianMatrixMatchesStockMedia3Contract() {
         var executed = 0
         for (source in Source.entries) {
             for (arch in Architecture.entries) {
                 for (signal in Signal.entries) {
                     executed++
                     val label = "$source x $arch x $signal"
-                    // When testing Alice + CAN_DUCK/LOSS directly, keep the OS focus signal as the trigger
-                    // (while CallAndAssistantWatch still provides real isAssistantActive/isCallOrAssistantActive).
-                    val directFocusTrigger = source == Source.ALICE && (signal == Signal.CAN_DUCK || signal == Signal.LOSS)
-                    val h = newHarness(autoWireWatchCallbacks = !directFocusTrigger)
+                    val h = newHarness()
 
                     when (source) {
                         Source.NAVIGATOR -> h.setState(
@@ -254,104 +196,77 @@ class AudioFocusContractMatrixTest {
                                 RecordingSnapshot(91, MediaRecorder.AudioSource.VOICE_RECOGNITION, isSilenced = false)
                             )
                         )
-                        Source.INCOMING_CALL -> if (signal == Signal.LOSS) {
-                            h.setState(
-                                usages = listOf(AudioAttributes.USAGE_NOTIFICATION_RINGTONE),
-                                mode = AudioManager.MODE_RINGTONE
-                            )
-                        }
-                        Source.OUTGOING_CALL_SCO_FLICKER -> if (signal == Signal.LOSS) {
-                            h.setState(
-                                usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING),
-                                mode = AudioManager.MODE_IN_COMMUNICATION,
-                                scoConnected = true
-                            )
-                        }
+                        Source.INCOMING_CALL -> h.setState(
+                            usages = listOf(AudioAttributes.USAGE_NOTIFICATION_RINGTONE),
+                            mode = AudioManager.MODE_RINGTONE
+                        )
+                        Source.OUTGOING_CALL_SCO_FLICKER -> h.setState(
+                            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING),
+                            mode = AudioManager.MODE_IN_COMMUNICATION,
+                            scoConnected = true
+                        )
                         Source.OTHER_PLAYER -> h.setState(
                             usages = listOf(AudioAttributes.USAGE_MEDIA)
                         )
                     }
 
-                    if (arch == Architecture.FYT_TEYES_MCU && signal == Signal.LOSS_TRANSIENT &&
-                        (source == Source.INCOMING_CALL || source == Source.OUTGOING_CALL_SCO_FLICKER)
-                    ) {
-                        h.policy.recordUserDevicePause(10_000L)
-                    }
+                    // Passive CallAndAssistantWatch alone must never pause playback or steal focus
+                    assertTrue("$label: passive watch must never pause music", h.world.playing)
+                    assertEquals("$label: passive watch must never request focus", 0, h.world.requestCount)
 
                     when (signal) {
                         Signal.CAN_DUCK -> h.policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK, nowMs = 10_000L)
                         Signal.LOSS_TRANSIENT -> h.policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT, nowMs = 10_000L)
                         Signal.LOSS -> h.policy.onFocusChange(AUDIOFOCUS_LOSS, nowMs = 10_000L)
-                        Signal.MODE_IN_CALL -> h.setState(
-                            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION),
-                            mode = AudioManager.MODE_IN_CALL
-                        )
-                        Signal.SCO -> h.setState(
-                            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION),
-                            scoConnected = true
-                        )
                     }
 
-                    if (source == Source.OUTGOING_CALL_SCO_FLICKER && (signal == Signal.MODE_IN_CALL || signal == Signal.SCO)) {
-                        val reqBeforeFlicker = h.world.requestCount
-                        h.setState(
-                            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING),
-                            mode = AudioManager.MODE_NORMAL,
-                            scoConnected = false
-                        )
-                        h.advance(900L)
-                        assertFalse("$label: must stay paused across 900ms SCO flicker", h.world.playing)
-                        assertEquals("$label: must not call request() during 900ms SCO flicker", reqBeforeFlicker, h.world.requestCount)
-                        h.setState(
-                            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION),
-                            mode = if (signal == Signal.MODE_IN_CALL) AudioManager.MODE_IN_CALL else AudioManager.MODE_NORMAL,
-                            scoConnected = signal == Signal.SCO
-                        )
-                    }
-
-                    when (expectedOutcome(source, signal)) {
+                    when (expectedOutcome(signal)) {
                         ExpectedOutcome.DUCK_AND_KEEP_PLAYING -> {
-                            assertTrue("$label: must keep playing", h.world.playing)
-                            assertTrue("$label: must duck", h.world.ducked && h.policy.isDucked)
-                            assertFalse("$label: must not pause", h.world.events.any { it.startsWith("pause:") })
+                            assertTrue("$label: must keep playing on CAN_DUCK", h.world.playing)
+                            assertTrue("$label: must duck on CAN_DUCK", h.world.ducked && h.policy.isDucked)
+                            assertFalse("$label: must never pause on CAN_DUCK", h.world.events.any { it.startsWith("pause:") })
                             h.setState()
                             h.policy.onFocusChange(AUDIOFOCUS_GAIN, nowMs = 15_000L)
                             assertTrue("$label: stays playing after GAIN", h.world.playing)
                             assertFalse("$label: unducks after GAIN", h.world.ducked)
+                            assertTrue("$label: marks duck-only GAIN", h.policy.lastGainWasFromDuckOnly)
                         }
-                        ExpectedOutcome.PAUSE_AND_AUTO_RESUME -> {
-                            assertFalse("$label: must pause", h.world.playing)
+                        ExpectedOutcome.PAUSE_AND_RESUME_ON_GAIN -> {
+                            assertFalse("$label: must pause on LOSS_TRANSIENT", h.world.playing)
                             assertTrue("$label: must arm resumeOnGain", h.policy.resumeOnGain)
-                            assertEquals("$label: must never abandon during transient/call LOSS", 0, h.world.abandonCount)
+                            assertTrue("$label: must set lostForAWhile", h.policy.lostForAWhile)
+                            assertEquals("$label: must not abandon during transient loss", 0, h.world.abandonCount)
+                            // Even after call/mic ends and debounce elapses, must NOT proactively request/resume
                             h.setState()
-                            if (arch == Architecture.VOYAH_TWIX_LOSS && !directFocusTrigger || signal == Signal.MODE_IN_CALL || signal == Signal.SCO) {
-                                h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + FocusPolicy.CALL_GAIN_WAIT_MS + 100L)
-                                if (!h.world.playing) {
-                                    h.policy.onFocusChange(AUDIOFOCUS_GAIN, nowMs = 20_000L)
-                                }
-                            } else {
-                                h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + 100L)
-                                h.policy.onFocusChange(AUDIOFOCUS_GAIN, nowMs = 20_000L)
-                            }
-                            assertTrue("$label: must auto-resume after interruption ends", h.world.playing)
+                            h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + 2_000L)
+                            assertFalse("$label: must wait for OS GAIN, never resume proactively", h.world.playing)
+                            assertEquals("$label: must never steal focus proactively", 0, h.world.requestCount)
+                            h.policy.onFocusChange(AUDIOFOCUS_GAIN, nowMs = 20_000L)
+                            assertTrue("$label: must resume on OS GAIN", h.world.playing)
+                            assertEquals("$label: still zero proactive request() calls", 0, h.world.requestCount)
                         }
                         ExpectedOutcome.PAUSE_AND_STAY_PAUSED -> {
-                            assertFalse("$label: must pause", h.world.playing)
-                            assertFalse("$label: must not arm resumeOnGain", h.policy.resumeOnGain)
-                            assertEquals("$label: must not call abandon on permanent LOSS", 0, h.world.abandonCount)
+                            assertFalse("$label: must pause on permanent LOSS", h.world.playing)
+                            assertFalse("$label: must never arm resumeOnGain on LOSS", h.policy.resumeOnGain)
+                            assertFalse("$label: must clear lostForAWhile on LOSS", h.policy.lostForAWhile)
+                            assertTrue("$label: must record FOCUS_LOST", "pause:FOCUS_LOST" in h.world.events)
+                            assertEquals("$label: must not call abandon() on permanent LOSS", 0, h.world.abandonCount)
                             h.setState()
+                            h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + 2_000L)
+                            assertFalse("$label: must never resume when call/mic ends after LOSS", h.world.playing)
+                            assertEquals("$label: must never call request() after LOSS", 0, h.world.requestCount)
                             h.policy.onFocusChange(AUDIOFOCUS_GAIN, nowMs = 20_000L)
-                            assertFalse("$label: must stay paused when another player took focus", h.world.playing)
+                            assertFalse("$label: must stay paused even if stray GAIN arrives after LOSS", h.world.playing)
                         }
                     }
                 }
             }
         }
-        assertEquals(6 * 4 * 5, executed)
+        assertEquals(6 * 4 * 3, executed)
     }
 
     @Test
-    fun hudSpeedProUsageAssistantWithoutMicNeverCountsAsAssistantOrCall() {
+    fun hudSpeedProUsageAssistantWithoutMicDucksAndNeverPauses() {
         val h = newHarness()
         h.setState(usages = listOf(CallAndAssistantWatch.USAGE_ASSISTANT))
         assertFalse("USAGE_ASSISTANT without mic must NOT count as assistant (#66)", h.watch.isAssistantActive())
@@ -368,45 +283,11 @@ class AudioFocusContractMatrixTest {
     }
 
     @Test
-    fun usageAssistantWithSilencedMicDoesNotCountAsAssistant() {
+    fun passiveCallWatchProvidesDiagnosticsAndCooldownWithoutTouchingFocus() {
         val h = newHarness()
-        h.setState(
-            usages = listOf(CallAndAssistantWatch.USAGE_ASSISTANT),
-            recordings = listOf(RecordingSnapshot(55, MediaRecorder.AudioSource.VOICE_RECOGNITION, isSilenced = true))
-        )
-        assertFalse(h.watch.isAssistantActive())
-        assertFalse(h.watch.isCallOrAssistantActive())
-        h.policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
-        assertTrue(h.world.playing)
-        assertTrue(h.world.ducked)
-    }
-
-    @Test
-    fun aliceFreshVoiceRecognitionTriggersSilentPauseAndAutoResumeWithoutFocusSignal() {
-        val h = newHarness()
-        h.setState(
-            usages = listOf(CallAndAssistantWatch.USAGE_ASSISTANT),
-            recordings = listOf(RecordingSnapshot(99, MediaRecorder.AudioSource.VOICE_RECOGNITION, isSilenced = false))
-        )
-        assertFalse("Alice fresh unmuted mic must pause playback (#57)", h.world.playing)
-        assertTrue(h.policy.resumeOnGain)
-        assertFalse("Alice must not duck", "duck:true" in h.world.events)
-
-        h.setState(usages = emptyList(), recordings = emptyList())
-        assertTrue("Alice end must auto-resume playback (#57)", h.world.playing)
-    }
-
-    @Test
-    fun voiceCommunicationSignallingHoldsCallStateOnlyWithoutNavigationPlayback() {
         assertTrue(
             CallAndAssistantWatch.hasActiveCallPlayback(
                 listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING),
-                hasNavigationPlayback = false
-            )
-        )
-        assertTrue(
-            CallAndAssistantWatch.hasActiveCallPlayback(
-                listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION),
                 hasNavigationPlayback = false
             )
         )
@@ -417,116 +298,92 @@ class AudioFocusContractMatrixTest {
             )
         )
 
-        val h = newHarness()
-        h.setState(usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION))
-        assertTrue("Playback usage alone must not pause music autonomously in MODE_NORMAL", h.world.playing)
-        assertFalse(h.watch.isCallActive())
-
-        // While an outgoing call is active and mode flickers back to NORMAL during ringback,
-        // VOICE_COMMUNICATION_SIGNALLING keeps the call pause held.
         h.setState(
-            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING),
-            mode = AudioManager.MODE_IN_COMMUNICATION
+            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION),
+            mode = AudioManager.MODE_IN_CALL,
+            scoConnected = true
         )
-        assertFalse(h.world.playing)
         assertTrue(h.watch.isCallActive())
-        h.setState(
-            usages = listOf(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING),
-            mode = AudioManager.MODE_NORMAL
-        )
-        assertTrue("Call signalling playback must keep call pause held after call started", h.watch.isCallOrAssistantActive())
-        h.advance(2_500L)
-        assertFalse("Must stay paused while signalling playback is still active", h.world.playing)
+        assertTrue(h.watch.isScoConnected())
+        assertTrue(h.watch.isCallActiveOrCooldown())
+        assertTrue(h.watch.diagnosticSnapshot().contains("sco=true"))
+        assertTrue("Passive watch must not pause playback on its own", h.world.playing)
 
-        h.setState(usages = emptyList(), mode = AudioManager.MODE_NORMAL)
-        h.advance(1_700L)
-        assertFalse("Must not resume before 1800ms call debounce", h.world.playing)
-        h.advance(200L)
-        assertTrue("Must resume after 1800ms call debounce", h.world.playing)
+        h.setState(usages = emptyList(), mode = AudioManager.MODE_NORMAL, scoConnected = false)
+        assertTrue("Call cooldown must remain active right after call ends", h.watch.isCallActiveOrCooldown())
+        h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + 100L)
+        assertEquals(0, h.world.requestCount)
+        assertEquals(0, h.world.resumeCount)
     }
 
     @Test
-    fun outgoingCallEndWaitsForSystemGainUpTo1500MsBeforeStealingFocus() {
+    fun delayedAndFailedFocusRequestsFollowStockContract() {
         val h = newHarness()
-        assertEquals(1_800L, CallAndAssistantWatch.END_DEBOUNCE_MS)
-        assertEquals(1_500L, FocusPolicy.CALL_GAIN_WAIT_MS)
-
-        h.policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT, nowMs = 10_000L)
-        h.setState(scoConnected = true)
-        assertFalse(h.world.playing)
-        assertTrue(h.policy.lostForAWhile)
-
-        h.setState(scoConnected = false)
-        h.world.requestCount = 0
-        h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS)
-        assertEquals(
-            "Must wait for system AUDIOFOCUS_GAIN instead of immediately stealing focus from BT dialer",
-            0,
-            h.world.requestCount
-        )
-        assertFalse(h.world.playing)
-
-        h.advance(600L)
-        h.policy.onFocusChange(AUDIOFOCUS_GAIN, nowMs = 12_400L)
-        assertTrue(h.world.playing)
-        assertEquals("Should not steal focus when system returns GAIN within 1500ms", 0, h.world.requestCount)
-        assertTrue("cancel_fallback" in h.world.events)
-
-        // Second call where OEM dialer NEVER sends AUDIOFOCUS_GAIN: fallback fires at 1500ms.
-        h.world.events.clear()
-        h.policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT, nowMs = 20_000L)
-        h.setState(scoConnected = true)
-        h.setState(scoConnected = false)
-        h.world.requestCount = 0
-        h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + 1_400L)
-        assertEquals(0, h.world.requestCount)
-        h.advance(100L)
-        assertEquals(1, h.world.requestCount)
-        assertTrue(h.world.playing)
-    }
-
-    @Test
-    fun outgoingCallEndFallbackDoesNotStealFocusIfUserPaused() {
-        val h = newHarness()
-        h.policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT, nowMs = 10_000L)
-        h.setState(scoConnected = true)
-        h.setState(scoConnected = false)
-        h.advance(CallAndAssistantWatch.END_DEBOUNCE_MS + 500L)
-        assertEquals(0, h.world.requestCount)
-
         h.policy.onListenerPause()
-        h.advance(2_000L)
-        assertEquals(0, h.world.requestCount)
-        assertFalse(h.world.playing)
-    }
+        assertEquals("Listener pause must abandon immediately", 1, h.world.abandonCount)
 
-    @Test
-    fun musicServiceUsesSetWillPauseWhenDuckedFalseForUnifiedContract() {
-        val serviceFile = File("src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
-            .takeIf { it.exists() }
-            ?: File("app/src/main/java/com/korenskoy/yandexmusic/data/player/MusicService.kt")
-        val source = serviceFile.readText()
-        assertTrue(
-            "MusicService must set .setWillPauseWhenDucked(false) so Geely/Flyme CarAudioService does not pause radar/nav alerts (#66)",
-            source.contains(".setWillPauseWhenDucked(false)")
-        )
-        assertFalse(
-            "MusicService must not call .setWillPauseWhenDucked(true)",
-            source.contains(".setWillPauseWhenDucked(true)")
-        )
-    }
-
-    @Test
-    fun assistantEndWithDelayedOrFailedFocusRequestKeepsResumeArmed() {
-        val h = newHarness()
         h.world.requestAnswer = AUDIOFOCUS_REQUEST_DELAYED
-        h.setState(recordings = listOf(RecordingSnapshot(10, MediaRecorder.AudioSource.VOICE_RECOGNITION)))
+        h.world.playing = true
+        h.policy.onWantsToPlay(true)
         assertFalse(h.world.playing)
-        h.setState(recordings = emptyList())
         assertTrue(h.policy.resumeOnGain)
-        assertFalse(h.world.playing)
+        assertTrue("pause:FOCUS_DENIED" in h.world.events)
+
         h.world.requestAnswer = AUDIOFOCUS_REQUEST_FAILED
         h.policy.onFocusChange(AUDIOFOCUS_GAIN)
         assertTrue(h.world.playing)
+        assertFalse(h.policy.resumeOnGain)
+    }
+
+    @Test
+    fun ownerDecisionA1ArchitectureContractIsPinnedInSources() {
+        fun readSrc(rel: String): String =
+            (File("src/main/java/com/korenskoy/yandexmusic/$rel").takeIf { it.exists() }
+                ?: File("app/src/main/java/com/korenskoy/yandexmusic/$rel")).readText()
+
+        val playerModule = readSrc("di/PlayerModule.kt")
+        assertTrue(
+            "PlayerModule must keep handleAudioFocus = false on both ExoPlayers so 3s crossfade/switchSource never conflict",
+            playerModule.contains("/* handleAudioFocus= */ false")
+        )
+        assertFalse(
+            "PlayerModule must never enable handleAudioFocus = true on dual ExoPlayers",
+            playerModule.contains("/* handleAudioFocus= */ true")
+        )
+
+        val musicService = readSrc("data/player/MusicService.kt")
+        assertTrue(
+            "MusicService must set .setWillPauseWhenDucked(false) so Geely/Flyme CarAudioService does not pause radar/nav alerts (#66)",
+            musicService.contains(".setWillPauseWhenDucked(false)")
+        )
+        assertFalse(
+            "MusicService must not call .setWillPauseWhenDucked(true)",
+            musicService.contains(".setWillPauseWhenDucked(true)")
+        )
+        assertFalse(
+            "MusicService must never let CallAndAssistantWatch drive focus via onExternalCallOrAssistantStarted",
+            musicService.contains("onExternalCallOrAssistantStarted")
+        )
+        assertFalse(
+            "MusicService must never let CallAndAssistantWatch steal focus via onExternalCallOrAssistantEnded",
+            musicService.contains("onExternalCallOrAssistantEnded")
+        )
+        assertFalse(
+            "MusicService must never use equalizer.announce(force = true) (#59)",
+            musicService.contains("equalizer.announce(force = true)")
+        )
+        val focusLostBranch = musicService.substringAfter("if (cause == StopCause.FOCUS_LOST)").substringBefore("} else {")
+        assertTrue("Permanent FOCUS_LOST must close equalizer immediately", focusLostBranch.contains("equalizer.close()"))
+        assertTrue("Permanent FOCUS_LOST must drop standby immediately", focusLostBranch.contains("playerRepository.dropStandby()"))
+        val listenerPauseBlock = musicService.substringAfter("playbackController.listenerPauses.collect").substringBefore("if (Build.VERSION.SDK_INT")
+        assertTrue("listenerPauses must cancel focusAbandonJob before immediate abandon", listenerPauseBlock.contains("focusAbandonJob?.cancel()"))
+        assertTrue("listenerPauses must call focus.onListenerPause()", listenerPauseBlock.contains("focus.onListenerPause()"))
+
+        val focusPolicy = readSrc("data/player/FocusPolicy.kt")
+        assertFalse("FocusPolicy must not contain isAssistantActive heuristic", focusPolicy.contains("isAssistantActive"))
+        assertFalse("FocusPolicy must not contain isCallOrAssistantActive heuristic", focusPolicy.contains("isCallOrAssistantActive"))
+        assertFalse("FocusPolicy must not contain onExternalCallOrAssistantStarted", focusPolicy.contains("onExternalCallOrAssistantStarted"))
+        assertFalse("FocusPolicy must not contain onExternalCallOrAssistantEnded", focusPolicy.contains("onExternalCallOrAssistantEnded"))
+        assertFalse("FocusPolicy must not contain scheduleCallResumeFallback", focusPolicy.contains("scheduleCallResumeFallback"))
     }
 }

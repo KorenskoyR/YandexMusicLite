@@ -117,8 +117,6 @@ class MusicService : MediaLibraryService() {
     lateinit var voiceListeningState: VoiceListeningState
 
     private var focusAbandonJob: Job? = null
-    private var eqCloseJob: Job? = null
-    private var callResumeFallbackJob: Job? = null
     private var callAndAssistantWatch: CallAndAssistantWatch? = null
 
     /** The sound shared with other apps: the rules are in [FocusPolicy], Android's side is here. */
@@ -129,24 +127,13 @@ class MusicService : MediaLibraryService() {
         override fun wasRecentlyInterruptedByOutput(): Boolean = journal.lastPause()?.let {
             it.cause == StopCause.OUTPUT_GONE && (System.currentTimeMillis() - it.atMs) <= 4_000L
         } == true
-        override fun isAssistantActive(): Boolean = callAndAssistantWatch?.isAssistantActive() == true
-        override fun isCallOrAssistantActive(): Boolean =
-            audioFocusBridge.isCallActive() || callAndAssistantWatch?.isCallOrAssistantActive() == true
         override fun pause(cause: StopCause) {
             if (cause == StopCause.FOCUS_LOST) {
                 playbackController.pause(cause, silent = true)
                 playerRepository.dropStandby()
-                eqCloseJob?.cancel()
-                eqCloseJob = serviceScope.launch {
-                    delay(EQ_CLOSE_DELAY_MS)
-                    val inactive = !playerRepository.isPlaying.value && !playbackController.isStarting.value && !focus.hasFocus
-                    val noInterrupt = !audioFocusBridge.isCallActive() && callAndAssistantWatch?.isCallOrAssistantActive() != true
-                    if (inactive && noInterrupt) {
-                        equalizer.close()
-                    }
-                }
+                equalizer.close()
             } else {
-                // For a while (call/assistant): mute immediately (< 10ms) and cancel pending start without marking listener pause
+                // For a while (call/transient): mute immediately (< 10ms) and cancel pending start without marking listener pause
                 playbackController.pauseForFocus(cause, silent = true)
             }
             // Who took the sound shows a moment later, when it plays; a navigator or an assistant may take a few
@@ -162,22 +149,10 @@ class MusicService : MediaLibraryService() {
             }
         }
         override fun resume() {
-            eqCloseJob?.cancel()
             playbackController.play()
             equalizer.announce(force = false)
         }
         override fun duck(on: Boolean) = playerRepository.setDucked(on)
-        override fun scheduleCallResumeFallback(delayMs: Long, action: () -> Unit) {
-            callResumeFallbackJob?.cancel()
-            callResumeFallbackJob = serviceScope.launch {
-                delay(delayMs)
-                action()
-            }
-        }
-        override fun cancelCallResumeFallback() {
-            callResumeFallbackJob?.cancel()
-            callResumeFallbackJob = null
-        }
     })
 
     /** Item picked in a car/browser; started by the play command that follows the selection. */
@@ -215,7 +190,6 @@ class MusicService : MediaLibraryService() {
         // The alert or the call is over: an equalizer that lost the session gets it back (skip simple duck exits)
         val gainedAfterInterrupt = focusChange == AudioManager.AUDIOFOCUS_GAIN && !focus.lastGainWasFromDuckOnly
         if (gainedAfterInterrupt && focus.hasFocus && playerRepository.isPlaying.value) {
-            eqCloseJob?.cancel()
             equalizer.announce(force = false)
         }
     }
@@ -247,22 +221,14 @@ class MusicService : MediaLibraryService() {
             ownSessionIdProvider = { equalizer.audioSessionId },
             isOwnVoiceListening = { voiceListeningState.isOwnVoiceListening },
             shouldWatch = { playerRepository.isPlaying.value || playbackController.isStarting.value || focus.isDucked },
-            shouldWatchRecentlyPaused = {
-                val recentDevicePause = journal.lastPause()?.let {
-                    it.cause == StopCause.USER_DEVICE && (System.currentTimeMillis() - it.atMs) <= RECENT_DEVICE_PAUSE_WATCH_MS
-                } == true
-                recentDevicePause || focus.lostForAWhile || focus.resumeOnGain
-            },
+            shouldWatchRecentlyPaused = { focus.lostForAWhile || focus.resumeOnGain },
             onInterruptStarted = { isAssistantOnly ->
-                val tag = if (isAssistantOnly) "ASSISTANT_START" else "CALL_START"
+                val tag = if (isAssistantOnly) "ASSISTANT_OBSERVED" else "CALL_OBSERVED"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
-                focusAbandonJob?.cancel()
-                focus.onExternalCallOrAssistantStarted()
             },
-            onInterruptEnded = { isAssistantOnly, durationMs ->
+            onInterruptEnded = { isAssistantOnly, _ ->
                 val tag = if (isAssistantOnly) "ASSISTANT_END" else "CALL_END"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
-                focus.onExternalCallOrAssistantEnded(isAssistantOnly = isAssistantOnly, durationMs = durationMs)
             }
         ).also { callAndAssistantWatch = it }
         watch.start()
@@ -270,14 +236,13 @@ class MusicService : MediaLibraryService() {
         audioFocusBridge.attach(
             requestBeforePlay = { focus.requestBeforePlay() },
             releaseNow = {
-                eqCloseJob?.cancel()
+                focusAbandonJob?.cancel()
                 playerRepository.dropStandby()
                 focus.abandon()
                 equalizer.close()
             },
             onAudioTrackReady = {
                 if (playerRepository.isPlaying.value) {
-                    eqCloseJob?.cancel()
                     equalizer.announce(force = false)
                 }
             },
@@ -286,8 +251,13 @@ class MusicService : MediaLibraryService() {
         // Headphones, a speaker or a car coming and going while the music plays: the journal tells when
         runCatching { audioManager?.registerAudioDeviceCallback(outputChanges, Handler(Looper.getMainLooper())) }
 
-        // Channels exist from Android 8; on 7.1 the notification simply has none
-        serviceScope.launch { playbackController.listenerPauses.collect { focus.onListenerPause() } }
+        // Explicit user/device/sleep pause releases system audio focus immediately instead of waiting 600 ms.
+        serviceScope.launch {
+            playbackController.listenerPauses.collect {
+                focusAbandonJob?.cancel()
+                focus.onListenerPause()
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -382,9 +352,9 @@ class MusicService : MediaLibraryService() {
             val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(playbackAttributes)
                 .setAcceptsDelayedFocusGain(true)
-                // Keep standard ducking contract (matches official YM and 1.17.2-1.17.4) so OEM stacks such as
+                // Keep standard ducking contract (matches stock Media3 and official YM) so OEM stacks such as
                 // Geely/Flyme CarAudioService do not convert MAY_DUCK radar/nav alerts into a pause (#66);
-                // Alice (#57) is paused via AudioRecordingCallback (fresh unmuted VOICE_RECOGNITION) and CAN_DUCK.
+                // both ExoPlayers run with handleAudioFocus=false and duck together via playerRepository.setDucked(on).
                 .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(audioFocusChangeListener, focusHandler)
                 .build()
@@ -507,15 +477,12 @@ class MusicService : MediaLibraryService() {
 
     private fun handlePauseCommand(sourceLabel: String?) {
         pendingStart = null
-        if (audioFocusBridge.isCallActive() ||
-            callAndAssistantWatch?.isCallOrAssistantActive() == true ||
-            focus.lostForAWhile
-        ) {
+        if (audioFocusBridge.isCallActive() || focus.lostForAWhile) {
             playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, sourceLabel, silent = true)
         } else {
-            focus.recordUserDevicePause()
-            focus.onListenerPause()
+            focusAbandonJob?.cancel()
             playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
+            focus.onListenerPause()
         }
     }
 
@@ -799,8 +766,8 @@ class MusicService : MediaLibraryService() {
             journal.record(PlaybackJournal.Kind.SERVICE, title = playbackController.currentTrack.value?.title, detail = "onDestroy while playing")
         }
         clearListener()
-        eqCloseJob?.cancel()
-        eqCloseJob = null
+        focusAbandonJob?.cancel()
+        focusAbandonJob = null
         callAndAssistantWatch?.stop()
         callAndAssistantWatch = null
         AppPresence.callActiveOrCooldownProvider = null
@@ -841,8 +808,6 @@ class MusicService : MediaLibraryService() {
         private const val PROMISE_STEP_MS = 1_000L
         /** A resumption still not done after this is not coming. */
         private const val PROMISE_WATCH_MS = 30_000L
-        private const val EQ_CLOSE_DELAY_MS = 2_500L
-        private const val RECENT_DEVICE_PAUSE_WATCH_MS = 3_000L
         private const val PENDING_START_TTL_MS = 10_000L
         internal const val MAX_LIBRARY_PAGE_SIZE = 200
         internal const val PROMISE_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
