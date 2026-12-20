@@ -1,18 +1,20 @@
 package com.korenskoy.yandexmusic.data.download
 
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.NotificationChannelCompat
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
+import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.korenskoy.yandexmusic.R
+import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import dagger.hilt.EntryPoint
@@ -23,9 +25,11 @@ import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 /**
- * Downloads a kept playlist or album. Runs in WorkManager: it survives closing the app, waits for a
- * connection and shows progress in a notification. It reads the list again after each pass, so tracks added
- * meanwhile are fetched too. Tracks come as the ordinary stream the service offers this app.
+ * Downloads a kept playlist, album, or single track ([OfflineCollection.SINGLES_KEY]). Runs in WorkManager:
+ * it survives closing the app, waits for a connection and shows progress in a notification. It reads the list
+ * again after each pass, so tracks added meanwhile are fetched too. Uses the user's chosen download quality
+ * (with fallback from dead censor-bypass mirrors to official streams) and prunes permanently unresolvable
+ * singles when online so failed single downloads never stay stuck.
  */
 class CollectionDownloadWorker(
     context: Context,
@@ -43,53 +47,34 @@ class CollectionDownloadWorker(
     private val deps = EntryPointAccessors.fromApplication(context.applicationContext, Dependencies::class.java)
     private val key: String get() = inputData.getString(KEY_COLLECTION).orEmpty()
 
-    override suspend fun doWork(): Result {
-        val collections = deps.offlineCollections()
-        val downloads = deps.downloadManager()
-        val attemptedFailed = mutableSetOf<String>()
-        while (!isStopped) {
-            val collection = collections.get(key) ?: return Result.success()
-            val missing = OfflineRules.missing(collection, downloads.downloadedTrackIds.value)
-            if (missing.isEmpty()) return Result.success()
-            val pending = missing.filterNot { it.idString in attemptedFailed }
-            if (pending.isEmpty()) {
-                return if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
-            }
-            val total = collection.trackIds.distinct().size
-            var saved = 0
-            for (track in pending) {
-                if (isStopped || collections.get(key) == null) return Result.success()
-                val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
-                val free = downloads.targetFreeBytes()
-                if (free != null && free < minFree) {
-                    downloads.reportError(applicationContext.getString(R.string.download_error_no_space))
-                    return Result.failure()
-                }
-                val done = collection.trackIds.distinct().count { it in downloads.downloadedTrackIds.value }
-                setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_CURRENT to track.idString))
-                try {
-                    setForeground(foregroundInfo(collection.title, done, total))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                    android.util.Log.w("CollectionDownloadWorker", "setForeground skipped on OEM", e)
-                }
-                val stream = deps.preloadManager().resolveOrdinaryStream(track.idString, track)
-                val candidates = stream?.let { listOf(it.url) + it.fallbackUrls }.orEmpty()
-                val ok = stream != null && candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality) }
-                if (ok) {
-                    saved++
-                } else {
-                    attemptedFailed += track.idString
-                }
-            }
-            // Nothing could be fetched in a whole pass (the network fell): cap retries to avoid endless loops
-            if (saved == 0) {
-                return if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
+    override suspend fun doWork(): Result = executeDownload(
+        key = key,
+        collections = deps.offlineCollections(),
+        downloads = deps.downloadManager(),
+        preload = deps.preloadManager(),
+        runAttemptCount = runAttemptCount,
+        isStopped = { isStopped },
+        isOnline = { isOnline() },
+        noSpaceError = { applicationContext.getString(R.string.download_error_no_space) },
+        unavailableError = { failedCount ->
+            applicationContext.getString(R.string.download_all_some_unavailable, "0", failedCount.toString())
+        },
+        onTrackStart = { title, done, total, trackId ->
+            setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_CURRENT to trackId))
+            try {
+                setForeground(foregroundInfo(title, done, total))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                android.util.Log.w("CollectionDownloadWorker", "setForeground skipped on OEM", e)
             }
         }
-        return Result.success()
-    }
+    )
+
+    private fun isOnline(): Boolean = runCatching {
+        val manager = applicationContext.getSystemService(ConnectivityManager::class.java)
+        manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }.getOrDefault(true)
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
         foregroundInfo(deps.offlineCollections().get(key)?.title.orEmpty(), 0, 0)
@@ -128,6 +113,124 @@ class CollectionDownloadWorker(
         private const val MIN_FREE_EXTERNAL_BYTES = 64L * 1024L * 1024L
         private const val MIN_FREE_INTERNAL_BYTES = 128L * 1024L * 1024L
         private const val NOTIFICATION_BASE = 5000
-        private const val MAX_RETRY_ATTEMPTS = 3
+        internal const val MAX_RETRY_ATTEMPTS = 3
+
+        internal suspend fun executeDownload(
+            key: String,
+            collections: OfflineCollections,
+            downloads: TrackDownloadManager,
+            preload: TrackPreloadManager,
+            runAttemptCount: Int,
+            isStopped: () -> Boolean,
+            isOnline: () -> Boolean,
+            noSpaceError: () -> String,
+            unavailableError: (Int) -> String,
+            onTrackStart: suspend (title: String, done: Int, total: Int, trackId: String) -> Unit = { _, _, _, _ -> }
+        ): Result {
+            val attemptedFailed = mutableSetOf<String>()
+            var totalSaved = 0
+            while (!isStopped()) {
+                val collection = collections.get(key) ?: return Result.success()
+                val missing = OfflineRules.missing(collection, downloads.downloadedTrackIds.value)
+                if (missing.isEmpty()) return Result.success()
+                val pending = missing.filterNot { it.idString in attemptedFailed }
+                if (pending.isEmpty()) {
+                    return finishWithFailures(
+                        key, collections, downloads, attemptedFailed, totalSaved, isOnline(), runAttemptCount, unavailableError(attemptedFailed.size)
+                    )
+                }
+                val total = collection.trackIds.distinct().size
+                var savedInPass = 0
+                for (track in pending) {
+                    if (isStopped() || collections.get(key) == null) return Result.success()
+                    val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
+                    val free = downloads.targetFreeBytes()
+                    if (free != null && free < minFree) {
+                        downloads.reportError(noSpaceError())
+                        return Result.failure()
+                    }
+                    val done = collection.trackIds.distinct().count { it in downloads.downloadedTrackIds.value }
+                    onTrackStart(collection.title, done, total, track.idString)
+                    if (downloadWithFallback(preload, downloads, track)) {
+                        preload.clearBrokenLocalCopy(track.idString)
+                        savedInPass++
+                        totalSaved++
+                    } else {
+                        attemptedFailed += track.idString
+                    }
+                }
+                if (savedInPass == 0) {
+                    val stillPending = collections.get(key)
+                        ?.let { OfflineRules.missing(it, downloads.downloadedTrackIds.value) }
+                        .orEmpty()
+                        .filterNot { it.idString in attemptedFailed }
+                    if (stillPending.isEmpty() || !isOnline()) {
+                        return finishWithFailures(
+                            key, collections, downloads, attemptedFailed, totalSaved, isOnline(), runAttemptCount, unavailableError(attemptedFailed.size)
+                        )
+                    }
+                }
+            }
+            return Result.success()
+        }
+
+        private suspend fun downloadWithFallback(
+            preload: TrackPreloadManager,
+            downloads: TrackDownloadManager,
+            track: TrackDetailsDto
+        ): Boolean {
+            val stream = preload.resolveForDownload(track.idString, track)
+            if (stream != null && downloadFromStream(downloads, track.idString, stream)) return true
+            if (stream != null && CensorBypassRepository.isBypassUrl(stream.url)) {
+                val fallback = preload.resolveForDownload(track.idString, track, allowBypass = false)
+                if (fallback != null && downloadFromStream(downloads, track.idString, fallback)) return true
+            }
+            return false
+        }
+
+        private suspend fun downloadFromStream(
+            downloads: TrackDownloadManager,
+            trackId: String,
+            stream: TrackPreloadManager.ResolvedStream
+        ): Boolean {
+            val candidates = listOf(stream.url) + stream.fallbackUrls
+            return candidates.any { url -> downloads.downloadTrack(trackId, url, stream.quality) }
+        }
+
+        private suspend fun finishWithFailures(
+            key: String,
+            collections: OfflineCollections,
+            downloads: TrackDownloadManager,
+            attemptedFailed: Set<String>,
+            totalSaved: Int,
+            online: Boolean,
+            runAttemptCount: Int,
+            errorMessage: String
+        ): Result {
+            val exhausted = runAttemptCount >= MAX_RETRY_ATTEMPTS
+            if (!online && !exhausted) return Result.retry()
+            if (key == OfflineCollection.SINGLES_KEY) {
+                pruneFailedSingles(collections, attemptedFailed, downloads.downloadedTrackIds.value)
+                if (totalSaved == 0) downloads.reportError(errorMessage)
+            }
+            return if (totalSaved > 0) Result.success() else Result.failure()
+        }
+
+        private suspend fun pruneFailedSingles(
+            collections: OfflineCollections,
+            failedIds: Set<String>,
+            downloadedIds: Set<String>
+        ) {
+            val toPrune = failedIds - downloadedIds
+            if (toPrune.isEmpty()) return
+            val latest = collections.get(OfflineCollection.SINGLES_KEY) ?: return
+            val remaining = latest.tracks.filterNot { it.idString in toPrune }
+            if (remaining.size == latest.tracks.size) return
+            if (remaining.isEmpty()) {
+                collections.remove(OfflineCollection.SINGLES_KEY)
+            } else {
+                collections.save(latest.copy(tracks = remaining))
+            }
+        }
     }
 }

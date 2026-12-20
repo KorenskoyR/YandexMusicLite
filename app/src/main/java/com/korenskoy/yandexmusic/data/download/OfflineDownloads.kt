@@ -94,8 +94,11 @@ class OfflineDownloads @Inject constructor(
     /** Where [trackId] is: the player's download button and a track's menu follow it. */
     fun trackState(trackId: String): Flow<TrackOfflineState> = combine(
         collections.all.map { list -> list.firstOrNull { it.isSingles } },
-        downloads.downloadedTrackIds
-    ) { singles, onDevice -> OfflineRules.trackState(trackId, onDevice, singles) }.distinctUntilChanged()
+        downloads.downloadedTrackIds,
+        workManager.getWorkInfosForUniqueWorkFlow(workName(OfflineCollection.SINGLES_KEY))
+    ) { singles, onDevice, infos ->
+        OfflineRules.trackState(trackId, onDevice, singles, singlesRunning = isWorkActive(infos))
+    }.distinctUntilChanged()
 
     /**
      * "Скачать" for one track: it joins the tracks downloaded one by one and is fetched in the background
@@ -104,8 +107,9 @@ class OfflineDownloads @Inject constructor(
     suspend fun downloadTrack(track: TrackDetailsDto) {
         if (track.isRadio || track.isLocal || track.idString.isEmpty()) return
         val singles = collections.get(OfflineCollection.SINGLES_KEY)
+        val replace = !isWorkRunning(OfflineCollection.SINGLES_KEY)
         if (singles?.trackIds?.contains(track.idString) == true) {
-            enqueue(OfflineCollection.SINGLES_KEY)
+            enqueue(OfflineCollection.SINGLES_KEY, replace = replace)
             return
         }
         // The newest first, as in "Скачанные"
@@ -116,7 +120,7 @@ class OfflineDownloads @Inject constructor(
                 tracks = listOf(track) + singles?.tracks.orEmpty()
             )
         )
-        enqueue(OfflineCollection.SINGLES_KEY)
+        enqueue(OfflineCollection.SINGLES_KEY, replace = replace)
     }
 
     /**
@@ -185,6 +189,15 @@ class OfflineDownloads @Inject constructor(
         OfflineRules.toDelete(candidates, stillKept).forEach { id ->
             runCatching { downloads.removeTrack(id) }.onFailure { Log.w(TAG, "Not removed: $id", it) }
         }
+    }
+
+    private fun isWorkActive(infos: List<WorkInfo>): Boolean =
+        infos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
+
+    private suspend fun isWorkRunning(key: String): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        runCatching {
+            isActivelyRunningWork(workManager.getWorkInfosForUniqueWork(workName(key)).get().map { it.state })
+        }.getOrDefault(false)
     }
 
     private fun enqueue(key: String, replace: Boolean = false) {

@@ -67,6 +67,7 @@ class TrackPreloadManager(
     private val resolvedUrls = ConcurrentHashMap<String, CachedTrackUrl>()
     private val resolvedMirrors = ConcurrentHashMap<String, CachedMirrors>()
     private val inFlightRequests = ConcurrentHashMap<String, Deferred<String?>>()
+    private val brokenLocalCopyIds = ConcurrentHashMap.newKeySet<String>()
     private val urlQualitiesLock = Any()
     private val urlQualities = object : LinkedHashMap<String, StreamQuality>(MAX_URL_QUALITIES + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamQuality>?): Boolean =
@@ -182,9 +183,9 @@ class TrackPreloadManager(
      * Prefers uncensored original versions when [censorBypass] is enabled and holds a match.
      * Null when the track has no playable stream or the network failed.
      */
-    suspend fun resolveForDownload(trackId: String, track: TrackDetailsDto? = null): ResolvedStream? = withContext(Dispatchers.IO) {
+    suspend fun resolveForDownload(trackId: String, track: TrackDetailsDto? = null, allowBypass: Boolean = true): ResolvedStream? = withContext(Dispatchers.IO) {
         try {
-            bypassStream(trackId, track)?.let { return@withContext it }
+            if (allowBypass) bypassStream(trackId, track)?.let { return@withContext it }
             if (soundMode.isCompatible()) resolveCompatible(trackId) else resolveBest(trackId)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -266,16 +267,27 @@ class TrackPreloadManager(
         }
     }
 
+    /** Marks a downloaded copy that failed to open/decode as unusable for this session so online playback takes over. */
+    fun markLocalCopyBroken(trackId: String) { brokenLocalCopyIds.add(trackId) }
+
+    fun clearBrokenLocalCopy(trackId: String) { brokenLocalCopyIds.remove(trackId) }
+
     /** The downloaded file to play. In compatible sound a FLAC file does not count: on this device it would be silent. */
     fun playableCopy(trackId: String): java.io.File? =
-        downloadManager.getLocalTrackFile(trackId)?.takeUnless { isSilentCopy(trackId) }
+        downloadManager.getLocalTrackFile(trackId)?.takeUnless { trackId in brokenLocalCopyIds || isSilentCopy(trackId) }
 
     /** The downloaded copy to play, as the player opens it: a file, or a document on a flash drive. */
     fun playableUri(trackId: String): String? =
-        downloadManager.localTrackUri(trackId)?.takeUnless { isSilentCopy(trackId) }
+        downloadManager.localTrackUri(trackId)?.takeUnless { trackId in brokenLocalCopyIds || isSilentCopy(trackId) }
 
     /** Main-thread friendly [playableCopy]: answers from memory. */
-    fun hasPlayableCopy(trackId: String): Boolean = downloadManager.isKnownDownloaded(trackId) && !isSilentCopy(trackId)
+    fun hasPlayableCopy(trackId: String): Boolean {
+        if (!downloadManager.isKnownDownloaded(trackId)) {
+            brokenLocalCopyIds.remove(trackId)
+            return false
+        }
+        return trackId !in brokenLocalCopyIds && !isSilentCopy(trackId)
+    }
 
     private fun isSilentCopy(trackId: String): Boolean {
         if (!soundMode.compatible.value) return false
@@ -517,6 +529,7 @@ class TrackPreloadManager(
         resolvedUrls.remove(trackId)
         resolvedMirrors.remove(trackId)
         inFlightRequests.remove(trackId)?.cancel()
+        inFlightRequests.remove("$trackId:nobypass")?.cancel()
     }
 
     fun preloadTracks(trackIds: List<String>) {
@@ -535,21 +548,24 @@ class TrackPreloadManager(
         return fetchOrAwait(trackId)
     }
 
-    suspend fun getOrFetchUrl(trackId: String): String? = fetchOrAwait(trackId)
+    suspend fun getOrFetchUrl(trackId: String, allowBypass: Boolean = true): String? = fetchOrAwait(trackId, allowBypass)
 
-    private suspend fun fetchOrAwait(trackId: String): String? {
+    private suspend fun fetchOrAwait(trackId: String, allowBypass: Boolean = true): String? {
         if (trackId.startsWith("radio_")) return null
         if (playableUri(trackId) != null) return null
         val compatible = soundMode.isCompatible()
         // Reuse any valid cached URL within TTL (including <=192 kbps) while sound mode matches.
         resolvedUrls[trackId]?.takeIf { it.compatibleMode == compatible }
-            ?.let { getResolvedUrl(trackId)?.let { url -> return url } }
+            ?.let { getResolvedUrl(trackId) }
+            ?.takeIf { allowBypass || !CensorBypassRepository.isBypassUrl(it) }
+            ?.let { return it }
 
+        val requestKey = if (allowBypass) trackId else "$trackId:nobypass"
         val ref = AtomicReference<Deferred<String?>?>()
-        val deferred = inFlightRequests.computeIfAbsent(trackId) {
+        val deferred = inFlightRequests.computeIfAbsent(requestKey) {
             scope.async(Dispatchers.IO) {
                 try {
-                    val stream = bypassStream(trackId, null)
+                    val stream = (if (allowBypass) bypassStream(trackId, null) else null)
                         ?: (if (compatible) resolveCompatible(trackId) else resolveBest(trackId))
                         ?: return@async null
                     val now = System.currentTimeMillis()
@@ -564,7 +580,7 @@ class TrackPreloadManager(
                     Log.e("TrackPreloadManager", "Error resolving URL for track $trackId", e)
                     null
                 } finally {
-                    ref.get()?.let { inFlightRequests.remove(trackId, it) }
+                    ref.get()?.let { inFlightRequests.remove(requestKey, it) }
                 }
             }.also { ref.set(it) }
         }
@@ -581,6 +597,7 @@ class TrackPreloadManager(
     fun clearCache() {
         resolvedUrls.clear()
         resolvedMirrors.clear()
+        brokenLocalCopyIds.clear()
         qualities.clear()
         offered.clear()
         lastLosslessError.clear()

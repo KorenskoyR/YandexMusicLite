@@ -1866,18 +1866,20 @@ class PlaybackController @Inject constructor(
         emitStarted: Boolean
     ) {
         val trackId = track.idString
+        val allowBypass = trackId !in failedBypassTrackIds
         // Instant start when the URL is already resolved
         val fastUrl = preloadManager.getResolvedUrl(trackId)
+            ?.takeIf { allowBypass || !CensorBypassRepository.isBypassUrl(it) }
         if (fastUrl != null) {
             playStreamOrEqualCopy(track, fastUrl, crossfade, startPositionMs, emitStarted)
             return
         }
 
         currentPlayJob = scope.launch {
-            val url = preloadManager.getOrFetchUrl(trackId)
+            val url = preloadManager.getOrFetchUrl(trackId, allowBypass = allowBypass)
                 ?: run {
                     delay(URL_RETRY_DELAY_MS)
-                    preloadManager.getOrFetchUrl(trackId)
+                    preloadManager.getOrFetchUrl(trackId, allowBypass = allowBypass)
                 }
             if (request != startRequestId) return@launch
             if (url != null) {
@@ -2323,6 +2325,12 @@ class PlaybackController @Inject constructor(
             .filterNot { it.isLocal || skippedOnTheWay(it) }
     }
 
+    private fun isLocalCopyFailure(reason: String): Boolean =
+        reason.startsWith("ERROR_CODE_IO_") ||
+            reason.startsWith("ERROR_CODE_PARSING_") ||
+            reason.startsWith("ERROR_CODE_DECOD") ||
+            reason == "ERROR_CODE_UNSPECIFIED"
+
     private fun canAttemptOnlineRetry(current: TrackDetailsDto, failure: PlaybackFailure): Boolean {
         if (current.isRadio || isOffline() || playingCopyId == failure.trackId) return false
         if (preloadManager.hasPlayableCopy(current.idString)) return false
@@ -2438,7 +2446,22 @@ class PlaybackController @Inject constructor(
             activeBypassTrackId = null
             activeBypassUrl = null
             _isOriginalVersion.value = false
+            preloadManager.evictUrl(failure.trackId)
             Log.w(TAG, "Original version failed for ${failure.trackId}, falling back to default stream")
+            resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
+            return
+        }
+        if (
+            !current.isRadio &&
+            !isOffline() &&
+            playingCopyId != failure.trackId &&
+            streamingTrackId != failure.trackId &&
+            preloadManager.hasPlayableCopy(current.idString) &&
+            isLocalCopyFailure(failure.reason)
+        ) {
+            Log.w(TAG, "Downloaded copy failed for ${failure.trackId} (${failure.reason}), falling back to online stream")
+            preloadManager.markLocalCopyBroken(current.idString)
+            preloadManager.evictUrl(current.idString)
             resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
             return
         }
@@ -2783,7 +2806,7 @@ class PlaybackController @Inject constructor(
         return when (SmoothPlan.originFor(steadiness.uneven, smoothOn.value, copyUsable)) {
             SmoothOrigin.COPY -> copyUriIo(nextId)
             SmoothOrigin.LIGHT_STREAM -> lightStream(nextId)?.url
-            SmoothOrigin.CHOSEN_STREAM -> preloadManager.getOrFetchUrl(nextId)?.let { stream ->
+            SmoothOrigin.CHOSEN_STREAM -> preloadManager.getOrFetchUrl(nextId, allowBypass = nextId !in failedBypassTrackIds)?.let { stream ->
                 if (copyUsable && copy != null && RoadPlan.copyIsEnough(preloadManager.qualityOf(nextId), copy)) copyUriIo(nextId) ?: stream else stream
             }
         }
