@@ -209,7 +209,7 @@ class CollectionDownloadWorker(
         ): Result {
             val exhausted = runAttemptCount >= MAX_RETRY_ATTEMPTS
             if (!online && !exhausted) return Result.retry()
-            if (key == OfflineCollection.SINGLES_KEY) {
+            if (key == OfflineCollection.SINGLES_KEY && online) {
                 pruneFailedSingles(collections, attemptedFailed, downloads.downloadedTrackIds.value)
                 if (totalSaved == 0) downloads.reportError(errorMessage)
             }
