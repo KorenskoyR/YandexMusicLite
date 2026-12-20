@@ -9,7 +9,7 @@ object Donations {
     const val YOOMONEY_URL = "https://yoomoney.ru/fundraise/1LGNB9FPDB3.261112"
 
     /** A USDT wallet on the TRON network (TRC20). */
-    const val USDT_TRC20 = "TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxYTE"
+    const val USDT_TRC20 = "TSRm6hdTAE7xPrMsgh7ockVygVA5ah21GB"
 
     private const val BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
     private const val TRON_VERSION = 0x41
