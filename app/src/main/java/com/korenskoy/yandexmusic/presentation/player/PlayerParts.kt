@@ -163,6 +163,27 @@ internal fun PlayerHeader(
     onShare: (() -> Unit)? = null
 ) {
     val palette = HiFi.palette
+    PlayerHeaderFrame(sourceLabel, onCollapse, onShare) {
+        SleepTimerButton(sleepTimer, onSleepTimer, onSleepAtEndOfTrack, onCancelSleepTimer)
+        if (isRadio) {
+            Spacer(Modifier.width(44.dp))
+        } else {
+            GlassCircleButton(onClick = onQueue, contentDescription = stringResource(R.string.cd_ochered), size = 44.dp) {
+                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(21.dp))
+            }
+        }
+    }
+}
+
+/** Shared frame for music and spoken audio. The right-hand actions belong to their media type. */
+@Composable
+internal fun PlayerHeaderFrame(
+    sourceLabel: String,
+    onCollapse: () -> Unit,
+    onShare: (() -> Unit)? = null,
+    actions: @Composable () -> Unit
+) {
+    val palette = HiFi.palette
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     // On a narrow phone (360 dp) the balancing space would leave the caption too little room for both words
     val balanced = maxWidth >= 350.dp
@@ -209,14 +230,7 @@ internal fun PlayerHeader(
                 )
             }
         }
-        SleepTimerButton(sleepTimer, onSleepTimer, onSleepAtEndOfTrack, onCancelSleepTimer)
-        if (isRadio) {
-            Spacer(Modifier.width(44.dp))
-        } else {
-            GlassCircleButton(onClick = onQueue, contentDescription = stringResource(R.string.cd_ochered), size = 44.dp) {
-                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(21.dp))
-            }
-        }
+        actions()
     }
     }
 }
@@ -325,8 +339,78 @@ internal fun PlayerCover(
 ) {
     val context = LocalContext.current
     val lite = LocalHiFiLite.current
+    PlayerArtwork(modifier, isPlaying && !track.isRadio, onPrev, onNext) { breath ->
+        if (track.isRadio) {
+            RadioCoverCard(
+                coverUrl = track.coverUri.toCoverUrl(CoverSize.Large) ?: "",
+                stationName = track.title.orEmpty(),
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(coverModifier)
+                    .hifiSoftShadow(CoverShape, 30.dp, if (HiFi.palette.isDark) Color.Black.copy(alpha = 0.55f) else Color(0xFF11141C).copy(alpha = 0.22f))
+                    .clip(CoverShape)
+                    .background(HiFi.palette.placeholder)
+            ) {
+                // A new track's cover slides in from the side it came from, inside the same frame
+                AnimatedContent(
+                    targetState = track,
+                    contentKey = { it.idString },
+                    transitionSpec = { trackChange(direction, lite) },
+                    label = "cover_change"
+                ) { shown ->
+                    AsyncImage(
+                        model = ImageRequest.Builder(context).cover(shown.coverUri, CoverSize.Large).crossfade(true).build(),
+                        contentDescription = stringResource(R.string.cd_oblozhka),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = breath?.value ?: 1f
+                                scaleX = s
+                                scaleY = s
+                            }
+                    )
+                }
+                // Gloss from the top-left and a hairline rim
+                Spacer(
+                    Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val gloss = Brush.linearGradient(
+                                0f to Color.White.copy(alpha = 0.20f),
+                                0.4f to Color.Transparent,
+                                start = Offset(size.width * 0.33f, 0f),
+                                end = Offset(size.width * 0.67f, size.height)
+                            )
+                            val r = CornerRadius(24.dp.toPx())
+                            onDrawBehind {
+                                drawRect(gloss)
+                                drawRoundRect(Color.White.copy(alpha = 0.10f), cornerRadius = r, style = Stroke(1.dp.toPx()))
+                            }
+                        }
+                )
+                overlay()
+            }
+        }
+        HiFiLinkBadge(Modifier.align(if (track.isRadio) Alignment.TopEnd else Alignment.TopStart).padding(14.dp), height = 30.dp)
+    }
+}
+
+@Composable
+internal fun PlayerArtwork(
+    modifier: Modifier,
+    animateCover: Boolean,
+    onPrev: (() -> Unit)?,
+    onNext: (() -> Unit)?,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.(State<Float>?) -> Unit
+) {
+    val lite = LocalHiFiLite.current
     // Subtle "breathing" while music plays; read in the layer, never recomposes
-    val breath: State<Float>? = if (isPlaying && !lite && !track.isRadio) {
+    val breath: State<Float>? = if (animateCover && !lite) {
         rememberInfiniteTransition(label = "cover_breath").animateFloat(
             initialValue = 1f,
             targetValue = 1.035f,
@@ -350,74 +434,19 @@ internal fun PlayerCover(
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (swipe > 150f) prev() else if (swipe < -150f) next()
+                            if (swipe > 150f) prev?.invoke() else if (swipe < -150f) next?.invoke()
                             swipe = 0f
                         },
                         onDragCancel = { swipe = 0f }
                     ) { change, dragAmount ->
                         change.consume()
-                        swipe = (swipe + dragAmount).coerceIn(-400f, 400f)
+                        swipe = (swipe + dragAmount).coerceIn(
+                            if (next != null) -400f else 0f, if (prev != null) 400f else 0f
+                        )
                     }
                 }
         ) {
-            if (track.isRadio) {
-                RadioCoverCard(
-                    coverUrl = track.coverUri.toCoverUrl(CoverSize.Large) ?: "",
-                    stationName = track.title.orEmpty(),
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .then(coverModifier)
-                        .hifiSoftShadow(CoverShape, 30.dp, if (HiFi.palette.isDark) Color.Black.copy(alpha = 0.55f) else Color(0xFF11141C).copy(alpha = 0.22f))
-                        .clip(CoverShape)
-                        .background(HiFi.palette.placeholder)
-                ) {
-                    // A new track's cover slides in from the side it came from, inside the same frame
-                    AnimatedContent(
-                        targetState = track,
-                        contentKey = { it.idString },
-                        transitionSpec = { trackChange(direction, lite) },
-                        label = "cover_change"
-                    ) { shown ->
-                        AsyncImage(
-                            model = ImageRequest.Builder(context).cover(shown.coverUri, CoverSize.Large).crossfade(true).build(),
-                            contentDescription = stringResource(R.string.cd_oblozhka),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val s = breath?.value ?: 1f
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                        )
-                    }
-                    // Gloss from the top-left and a hairline rim
-                    Spacer(
-                        Modifier
-                            .fillMaxSize()
-                            .drawWithCache {
-                                val gloss = Brush.linearGradient(
-                                    0f to Color.White.copy(alpha = 0.20f),
-                                    0.4f to Color.Transparent,
-                                    start = Offset(size.width * 0.33f, 0f),
-                                    end = Offset(size.width * 0.67f, size.height)
-                                )
-                                val r = CornerRadius(24.dp.toPx())
-                                onDrawBehind {
-                                    drawRect(gloss)
-                                    drawRoundRect(Color.White.copy(alpha = 0.10f), cornerRadius = r, style = Stroke(1.dp.toPx()))
-                                }
-                            }
-                    )
-                    overlay()
-                }
-            }
-            // A station's cover has "В эфире" in this corner
-            HiFiLinkBadge(Modifier.align(if (track.isRadio) Alignment.TopEnd else Alignment.TopStart).padding(14.dp), height = 30.dp)
+            content(breath)
         }
     }
 }
@@ -522,7 +551,7 @@ internal fun TitleRow(
                     val aiMark = rememberAiMark(t)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = t.artists.joinToString(", ") { it.name ?: "" }.ifEmpty { stringResource(if (t.isRadio) R.string.car_source_radio else R.string.player_unknown_artist) },
+                            text = t.artists.joinToString(", ") { it.name ?: "" }.ifEmpty { stringResource(if (t.isRadio) R.string.mobile_source_radio else R.string.player_unknown_artist) },
                             color = palette.textSecondary,
                             fontSize = if (compact) 15.sp else 17.sp,
                             lineHeight = 22.sp,

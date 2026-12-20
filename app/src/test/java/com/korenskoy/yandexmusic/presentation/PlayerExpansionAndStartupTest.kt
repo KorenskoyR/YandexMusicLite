@@ -79,31 +79,6 @@ class PlayerExpansionAndStartupTest {
     }
 
     @Test
-    fun `car auto-wave waits for restored session so saved radio is not overwritten`() {
-        val playbackController = mainSource("com/korenskoy/yandexmusic/data/player/PlaybackController.kt")
-        val carScreen = mainSource("com/korenskoy/yandexmusic/presentation/car/CarScreen.kt")
-        val mainTabs = mainSource("com/korenskoy/yandexmusic/presentation/main/MainTabs.kt")
-
-        assertTrue(playbackController.contains("val isSessionRestored: StateFlow<Boolean>"))
-        assertTrue(playbackController.contains("_isSessionRestored.value = true"))
-        assertTrue(carScreen.contains("sessionRestored: Boolean = true"))
-        assertTrue(carScreen.contains("LaunchedEffect(sessionRestored)"))
-        assertTrue(carScreen.contains("if (sessionRestored && !isPlaying && currentTrack == null) onPlayMyVibe()"))
-        assertTrue(mainTabs.contains("sessionRestored = sessionRestored"))
-    }
-
-    @Test
-    fun `last tab CAR avoids player auto-expansion on launch`() {
-        val vm = mainSource("com/korenskoy/yandexmusic/presentation/main/MainViewModel.kt")
-        val mainScreen = mainSource("com/korenskoy/yandexmusic/presentation/main/MainScreen.kt")
-
-        assertTrue(vm.contains("startPage == StartPage.LAST && lastTab == MainTab.CAR.route"))
-        assertTrue(mainScreen.contains("handledProcessNonce"))
-        assertTrue(mainScreen.contains("!tabKnownState.value"))
-        assertFalse(vm.contains("val toCar = settingsRepository.startPage.first() == StartPage.CAR\n"))
-    }
-
-    @Test
     fun `full screen player resets pull state on open and gates drag when landscape scrolled`() {
         val player = mainSource("com/korenskoy/yandexmusic/presentation/player/FullScreenPlayer.kt")
         assertTrue(player.contains("LaunchedEffect(Unit) { pull.snapTo(0f) }"))

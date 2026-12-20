@@ -26,8 +26,6 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.updater.UpdateCheckResult
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.AppDialog
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiAlertDialog
@@ -169,62 +167,6 @@ class Screenshots1131Test {
     // --- The car's settings button ---
 
     private val track = TrackDetailsDto(id = JsonPrimitive("1"), title = "Первая песня", artists = listOf(ArtistDto(name = "Группа")), durationMs = 215_000)
-
-    @Composable
-    private fun Car(isLandscape: Boolean, wheelOnLeft: Boolean = true) =
-        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.WEAK) {
-            CarScreen(
-                currentTrack = track, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
-                onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = isLandscape, steeringWheelOnLeft = wheelOnLeft,
-                progress = { 82_000L }, durationMs = 286_000, upcoming = listOf(track), source = PlaylistSource.VIBE,
-                onOpenSettings = {}
-            )
-        }
-
-    @Test
-    @Config(qualifiers = "+land")
-    fun carSettingsButton() {
-        show { Car(isLandscape = true) }
-        snapScreen("v1131_car_settings")
-    }
-
-    @Test
-    @Config(qualifiers = "+land")
-    fun carSettingsButtonRightWheel() {
-        show { Car(isLandscape = true, wheelOnLeft = false) }
-        snapScreen("v1131_car_settings_right")
-    }
-
-    @Test
-    @Config(qualifiers = "w1024dp-h600dp-land-mdpi")
-    fun oldHeadUnitCarSettingsButton() {
-        show { Car(isLandscape = true) }
-        snapScreen("v1131_head_old_car_settings")
-    }
-
-    @Test
-    @Config(qualifiers = GEELY)
-    fun geelyCarSettingsButton() {
-        show { Car(isLandscape = false) }
-        snapScreen("v1131_geely_car_settings")
-    }
-
-    @Test
-    fun phoneCarSettingsButton() {
-        show { Car(isLandscape = false) }
-        snapScreen("v1131_car_portrait_settings")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun carWithSettingsOpen() {
-        show {
-            Car(isLandscape = true)
-            SettingsSheet(state = SettingsUiState(accountName = "Тестовый Аккаунт", hasPlus = true), actions = SettingsActions(), onDismiss = {})
-        }
-        snapScreen("v1131_car_settings_open")
-    }
 
     private companion object {
         const val FIXED_TIME = 1_792_567_800_000L

@@ -66,12 +66,9 @@ internal fun PlayerControls(
     /** False for the user's own file: no like or dislike, the knobs keep their places. */
     canReact: Boolean = true
 ) {
-    // Wide rows (landscape, tablets) keep the cluster together instead of spreading it to the edges
-    BoxWithConstraints(Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 420.dp)) {
-        // 52 + 68 + 96 + 68 + 52 = 336 dp of buttons; narrower rows scale them down
-        val fit = (maxWidth / 344.dp).coerceIn(0.7f, 1f)
-        val k = if (compact) fit * 0.8f else fit
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    TransportRow(
+        compact, isPlaying, onPlayPause, stringResource(R.string.cd_vosproizvedenie_ili_pauza),
+        before = { k ->
             if (canReact) DislikeButton(onDislikeClick = onDislike, size = 52.dp * k) else Spacer(Modifier.size(52.dp * k))
             HiFiKnob(
                 onClick = onPrev,
@@ -80,9 +77,8 @@ internal fun PlayerControls(
             ) {
                 Icon(Icons.Rounded.SkipPrevious, contentDescription = null, tint = HiFi.palette.onMetal, modifier = Modifier.size(30.dp * k))
             }
-            HiFiKnob(onClick = onPlayPause, contentDescription = stringResource(R.string.cd_vosproizvedenie_ili_pauza), size = 96.dp * k) {
-                PlayPauseGlyph(isPlaying = isPlaying, size = 40.dp * k)
-            }
+        },
+        after = { k ->
             HiFiKnob(
                 onClick = onNext,
                 contentDescription = stringResource(if (isRadio) R.string.cd_next_station else R.string.cd_sleduyuschiy_trek),
@@ -91,6 +87,30 @@ internal fun PlayerControls(
                 Icon(Icons.Rounded.SkipNext, contentDescription = null, tint = HiFi.palette.onMetal, modifier = Modifier.size(30.dp * k))
             }
             if (canReact) LikeHeartButton(isLiked = isLiked, onToggleLike = onLike, size = 52.dp * k) else Spacer(Modifier.size(52.dp * k))
+        }
+    )
+}
+
+@Composable
+internal fun TransportRow(
+    compact: Boolean,
+    isPlaying: Boolean,
+    onPlayPause: () -> Unit,
+    label: String,
+    before: @Composable (Float) -> Unit,
+    after: @Composable (Float) -> Unit
+) {
+    // Wide rows (landscape, tablets) keep the cluster together instead of spreading it to the edges
+    BoxWithConstraints(Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 420.dp)) {
+        // 52 + 68 + 96 + 68 + 52 = 336 dp of buttons; narrower rows scale them down
+        val fit = (maxWidth / 344.dp).coerceIn(0.7f, 1f)
+        val k = if (compact) fit * 0.8f else fit
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            before(k)
+            HiFiKnob(onClick = onPlayPause, contentDescription = label, size = 96.dp * k) {
+                PlayPauseGlyph(isPlaying = isPlaying, size = 40.dp * k)
+            }
+            after(k)
         }
     }
 }
@@ -124,7 +144,12 @@ private fun GlassPressButton(
 }
 
 @Composable
-fun LikeHeartButton(isLiked: Boolean, onToggleLike: () -> Unit, size: Dp = 52.dp) {
+fun LikeHeartButton(
+    isLiked: Boolean,
+    onToggleLike: () -> Unit,
+    size: Dp = 52.dp,
+    contentDescription: String = stringResource(R.string.cd_nravitsya)
+) {
     val palette = HiFi.palette
     val pop = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
@@ -136,7 +161,7 @@ fun LikeHeartButton(isLiked: Boolean, onToggleLike: () -> Unit, size: Dp = 52.dp
             }
             onToggleLike()
         },
-        contentDescription = stringResource(R.string.cd_nravitsya),
+        contentDescription = contentDescription,
         size = size
     ) {
         Icon(

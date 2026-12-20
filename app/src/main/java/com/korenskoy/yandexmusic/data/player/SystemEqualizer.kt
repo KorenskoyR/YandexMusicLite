@@ -204,7 +204,6 @@ class SystemEqualizer(
         )
         private val WORD = Regex("(^|[^a-zа-я])(eq|dsp)([^a-zа-я]|$)")
         private val PACKAGE = Regex("(^|\\.)(eq|equalizer|equaliser|dsp|audiofx|soundfx|musicfx)(\\.|$)")
-        private val OEM_HEAD_UNIT_AUDIO = Regex("^(com\\.(dudu|teyes|ts|fyt|syu|autochips|xyauto|zeekr|voyah|hicar)\\.(sound|audio|eq|dsp))(\\.|$)")
 
         fun looksLikeOne(label: String, packageName: String): Boolean = strength(label, packageName) > 0
 
@@ -214,7 +213,7 @@ class SystemEqualizer(
             return when {
                 STRONG.any { it in l } -> 3
                 WORD.containsMatchIn(l) -> 2
-                PACKAGE.containsMatchIn(p) || OEM_HEAD_UNIT_AUDIO.containsMatchIn(p) || STRONG.any { it.replace(" ", "") in p } -> 1
+                PACKAGE.containsMatchIn(p) || STRONG.any { it.replace(" ", "") in p } -> 1
                 else -> 0
             }
         }

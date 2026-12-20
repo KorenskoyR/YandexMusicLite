@@ -14,7 +14,6 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
 import com.korenskoy.yandexmusic.presentation.main.HomeScreen
 import com.korenskoy.yandexmusic.presentation.main.LibraryScreen
 import com.korenskoy.yandexmusic.presentation.main.SearchScreen
@@ -124,19 +123,5 @@ class ScreenInsetsInstrumentedTest {
         assertBelowStatusBar("Radio")
     }
 
-    @Test
-    fun carStaysClearOfBothSystemBars() {
-        show {
-            CarScreen(
-                currentTrack = tracks[0], isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = {},
-                onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, progress = { 60_000L }, durationMs = 215_000
-            )
-        }
-        assertBelowStatusBar("Car")
-        val navBar = systemBars().bottom
-        val windowHeight = compose.activity.window.decorView.height
-        val bottom = visibleContent().maxOf { it.boundsInWindow.bottom }
-        assertTrue("Car: content down to y=$bottom is under the navigation bar", bottom <= windowHeight - navBar + 1)
-    }
+
 }

@@ -18,6 +18,7 @@ object UpdatePolicy {
         /** Nothing: the update window says it all, or there is nothing to say. */
         data object Clear : Status
         data object Latest : Status
+        data object NoPublishedRelease : Status
         data class Skipped(val version: String) : Status
         data class Failed(val reason: String) : Status
     }
@@ -26,10 +27,11 @@ object UpdatePolicy {
      * A finished check never leaves "Проверяем обновления…" behind: before, it stayed under the offer for
      * good and, when the check failed, in Settings too, which read as a hang.
      */
-    fun statusAfterCheck(available: String?, upToDate: Boolean, error: String?, skipped: String?, silent: Boolean): Status = when {
+    fun statusAfterCheck(available: String?, upToDate: Boolean, error: String?, skipped: String?, silent: Boolean, noPublishedRelease: Boolean = false): Status = when {
         available != null && !offerOnLaunch(available, skipped, silent) -> Status.Skipped(available)
         silent -> Status.Keep
         available != null -> Status.Clear
+        noPublishedRelease -> Status.NoPublishedRelease
         upToDate -> Status.Latest
         error != null -> Status.Failed(error)
         else -> Status.Clear

@@ -155,7 +155,7 @@ fun HiFiTimeline(
         if (touching) dragFraction else (TimelineMath.fraction(progress(), duration) + glide.value).coerceIn(0f, 1f)
     }
     val percent by remember { derivedStateOf { (shown() * 100).toInt() } }
-    val description = stringResource(R.string.car_timeline)
+    val description = stringResource(R.string.mobile_timeline)
 
     val palette = HiFi.palette
     val boxDescription = description

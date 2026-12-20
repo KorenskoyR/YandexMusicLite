@@ -10,7 +10,6 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLyrics
 import com.korenskoy.yandexmusic.presentation.hifi.LyricsUi
 import com.korenskoy.yandexmusic.presentation.hifi.TrackLyrics
@@ -88,23 +87,5 @@ class LyricsFollowTest {
         assertFalse(lyricsClose(TrackLyrics(LyricsAnswer.Text("слова"), offered = true) {}))
     }
 
-    @Test
-    fun inTheCarNextWorksAtOnceWithTheWordsOpen() {
-        cache["555"] = LyricsAnswer.Text("слова 555")
-        var next = 0
-        compose.setContent {
-            YandexMusicTheme {
-                CompositionLocalProvider(LocalLyrics provides ui) {
-                    CarScreen(
-                        currentTrack = track("555", "Первая"), isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = { next++ },
-                        onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                        onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = true, progress = { 10_000L }, durationMs = 200_000,
-                        source = PlaylistSource.VIBE, initialLyricsOpen = true
-                    )
-                }
-            }
-        }
-        compose.onNodeWithContentDescription("Следующий трек").performClick()
-        assertEquals("the first tap switches the track", 1, next)
-    }
+
 }

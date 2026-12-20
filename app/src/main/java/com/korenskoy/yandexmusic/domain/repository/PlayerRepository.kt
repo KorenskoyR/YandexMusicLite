@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.StateFlow
 data class DetectedAudioFormat(
     val trackId: String,
     val codec: String,
-    val bitrateKbps: Int
+    val bitrateKbps: Int,
+    val container: String? = null,
+    val rateKind: MusicRateKind = MusicRateKind.REPORTED
 )
 
 /** Per-track positive boost and speech AGC configuration for quiet radio stations. */

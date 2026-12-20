@@ -13,10 +13,10 @@ class UpdateCheckTest {
 
     @Test
     fun theTagComesFromWhereTheLatestReleaseSends() {
-        assertEquals("v1.15.0", GitHubUpdateManager.tagFromLocation("https://github.com/KorenskoyR/YandexMusicLite/releases/tag/v1.15.0"))
-        assertEquals("v1.16.0", GitHubUpdateManager.tagFromLocation("https://github.com/KorenskoyR/YandexMusicLite/releases/tag/v1.16.0?ref=x"))
+        assertEquals("v1.15.0", GitHubUpdateManager.tagFromLocation("https://github.com/djmustdie-png/YandexMusicLite/releases/tag/v1.15.0"))
+        assertEquals("v1.16.0", GitHubUpdateManager.tagFromLocation("https://github.com/djmustdie-png/YandexMusicLite/releases/tag/v1.16.0?ref=x"))
         // No release yet, a sign-in page, nothing at all
-        assertNull(GitHubUpdateManager.tagFromLocation("https://github.com/KorenskoyR/YandexMusicLite/releases"))
+        assertNull(GitHubUpdateManager.tagFromLocation("https://github.com/djmustdie-png/YandexMusicLite/releases"))
         assertNull(GitHubUpdateManager.tagFromLocation("https://github.com/login"))
         assertNull(GitHubUpdateManager.tagFromLocation(null))
     }

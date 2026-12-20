@@ -218,10 +218,6 @@ object LocalRules {
         .map { (_, theirs) -> LocalArtist(theirs.first().artist, sorted(theirs, LocalSort.ARTIST)) }
         .sortedWith { a, b -> compareNullsLast(a.name, b.name) }
 
-    /** The folders the car offers: those on a flash drive first, then the SD card's, then the phone's. */
-    fun carFolders(tracks: List<LocalTrack>, limit: Int): List<LocalFolder> =
-        folders(tracks).sortedBy { if (it.source == LocalSource.FLASH) 0 else if (it.source == LocalSource.SD) 1 else 2 }.take(limit)
-
     /** Where a document of an added folder lies: "<volume>:<relative path>" from the document's id. */
     fun placeOfDocument(documentId: String): Pair<String, String> {
         val volume = documentId.substringBefore(':', "")

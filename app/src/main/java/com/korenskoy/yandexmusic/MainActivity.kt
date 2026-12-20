@@ -21,6 +21,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.korenskoy.yandexmusic.presentation.podcast.PodcastScreen
+import com.korenskoy.yandexmusic.presentation.podcast.PodcastViewModel
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -77,7 +88,6 @@ import com.korenskoy.yandexmusic.presentation.main.MainScreen
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
 import com.korenskoy.yandexmusic.presentation.main.components.TamperBannerOverlay
 import com.korenskoy.yandexmusic.presentation.splash.SplashScreen
-import com.korenskoy.yandexmusic.presentation.voice.VoiceInput
 import com.korenskoy.yandexmusic.ui.theme.YandexMusicTheme
 import com.korenskoy.yandexmusic.utils.DisplayScale
 import dagger.hilt.android.AndroidEntryPoint
@@ -103,8 +113,6 @@ class MainActivity : ComponentActivity() {
     /** Incremented on each "open the player" request (notification tap); MainScreen reacts to changes. */
     private var openPlayerSignal by mutableIntStateOf(0)
 
-    /** The steering wheel's voice button asked to listen (YandexMusicLite.KorenskoyR.START_VOICE). */
-    private var voiceSignal by mutableIntStateOf(0)
 
     /** A widget asked for «Моя волна» (each new value starts it once). */
     private var waveSignal by mutableIntStateOf(0)
@@ -216,7 +224,6 @@ class MainActivity : ComponentActivity() {
         restored = savedInstanceState != null
         if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true && savedInstanceState == null) openPlayerSignal++
         if (savedInstanceState == null) intent?.let { playFromSearch(it) }
-        if (savedInstanceState == null && intent?.action == ACTION_START_VOICE) voiceSignal++
         if (savedInstanceState == null) takeWidgetAsks(intent)
 
         enableEdgeToEdge(
@@ -334,7 +341,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Box(Modifier.fillMaxSize().extraSafeInsetsPadding()) {
                         // Skip the splash when the app is re-entered with a session already on screen
-                        AppNavigation(skipSplash = restored, openPlayerSignal = openPlayerSignal, voiceSignal = voiceSignal, launch = launch, waveSignal = waveSignal, tabSignal = tabSignal)
+                        AppNavigation(skipSplash = restored, openPlayerSignal = openPlayerSignal, launch = launch, waveSignal = waveSignal, tabSignal = tabSignal)
                         if (tampered) {
                             TamperBannerOverlay()
                         }
@@ -361,43 +368,6 @@ class MainActivity : ComponentActivity() {
         applySystemUi(latestDarkTheme, latestFullscreenMode, force = needsRehide)
     }
 
-    private val wheelVoiceTimeout = android.os.Handler(android.os.Looper.getMainLooper())
-
-    /**
-     * The steering wheel asked to listen and the system's voice window is the way: it is opened from here, so that
-     * with no words heard it is closed after [WHEEL_VOICE_TIMEOUT_MS] instead of waiting on the screen of a moving
-     * car (the window offers "try again" and stays). What is heard plays, as from the microphone button.
-     */
-    fun listenFromWheel() {
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(VoiceInput.intent(getString(R.string.voice_prompt)), REQUEST_WHEEL_VOICE)
-        } catch (e: android.content.ActivityNotFoundException) {
-            android.util.Log.w("MainActivity", "No voice window after all", e)
-            return
-        }
-        wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        wheelVoiceTimeout.postDelayed({ finishActivity(REQUEST_WHEEL_VOICE) }, WHEEL_VOICE_TIMEOUT_MS)
-    }
-
-    @Deprecated("The steering wheel's voice window needs its own request code to be closed")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        @Suppress("DEPRECATION")
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_WHEEL_VOICE) return
-        wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        if (resultCode != RESULT_OK) return
-        val phrase = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() } ?: return
-        mainViewModel.playByVoice(phrase)
-    }
-
-    /** The same model as the screens' (the activity's own store). */
-    private val mainViewModel: MainViewModel by lazy { androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java] }
-
-    override fun onDestroy() {
-        wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        super.onDestroy()
-    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -426,7 +396,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) openPlayerSignal++
-        if (intent.action == ACTION_START_VOICE) voiceSignal++
         takeWidgetAsks(intent)
         playFromSearch(intent)
     }
@@ -466,13 +435,6 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_TAB = "open_tab"
         private const val KEY_LAUNCH = "launch"
 
-        /** Listen for a track by voice now: the steering wheel's button through the head unit or a key-mapping app. */
-        const val ACTION_START_VOICE = "YandexMusicLite.KorenskoyR.START_VOICE"
-
-        private const val REQUEST_WHEEL_VOICE = 7401
-
-        /** The voice window listens about 5 s and answers within a few more: no answer by then — nothing was said. */
-        private const val WHEEL_VOICE_TIMEOUT_MS = 15_000L
 
         private fun currentMinuteOfDay(): Int {
             val cal = Calendar.getInstance()
@@ -485,13 +447,25 @@ class MainActivity : ComponentActivity() {
 fun AppNavigation(
     skipSplash: Boolean = false,
     openPlayerSignal: Int = 0,
-    voiceSignal: Int = 0,
     launch: Long = 0L,
     waveSignal: Int = 0,
     tabSignal: Pair<Int, String>? = null
 ) {
     val navController = rememberNavController()
     val mainViewModel: MainViewModel = hiltViewModel()
+    val podcasts: PodcastViewModel = hiltViewModel()
+    val destination by navController.currentBackStackEntryAsState()
+    var consumedPodcastSignal by rememberSaveable { mutableIntStateOf(0) }
+    val openPodcasts = { navController.navigate("rss_podcasts") { launchSingleTop = true } }
+    LaunchedEffect(tabSignal, destination) {
+        val signal = tabSignal
+        if (signal?.second == "podcasts" && signal.first != consumedPodcastSignal &&
+            destination?.destination?.route != null && destination?.destination?.route != "splash"
+        ) {
+            consumedPodcastSignal = signal.first
+            openPodcasts()
+        }
+    }
     val isAuthorized by mainViewModel.isAuthorized.collectAsStateWithLifecycle()
     // Music is playing or a session was restored: open straight to the player UI, like Apple Music.
     val startDestination = remember {
@@ -501,7 +475,7 @@ fun AppNavigation(
 
     LaunchedEffect(isAuthorized) {
         val currentRoute = navController.currentBackStackEntry?.destination?.route
-        if (!isAuthorized && currentRoute != "splash" && currentRoute != "auth") {
+        if (!isAuthorized && currentRoute != "splash" && currentRoute != "auth" && currentRoute != "rss_podcasts") {
             navController.navigate("auth") {
                 popUpTo(0) { inclusive = true }
             }
@@ -522,7 +496,17 @@ fun AppNavigation(
                 }
             )
         }
+        composable("rss_podcasts") {
+            val state by podcasts.state.collectAsStateWithLifecycle()
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                TextButton(onClick = { navController.popBackStack() }) {
+                    Text(stringResource(R.string.podcasts_return))
+                }
+                PodcastScreen(state, podcasts::action, Modifier.weight(1f), contentBottom = 16.dp)
+            }
+        }
         composable("auth") {
+            MusicWithPodcastsLink(openPodcasts) {
             AuthScreen(
                 onAuthSuccess = {
                     navController.navigate("main") {
@@ -530,6 +514,7 @@ fun AppNavigation(
                     }
                 }
             )
+            }
         }
         composable("main") {
             val plusBlocked by mainViewModel.plusBlocked.collectAsStateWithLifecycle()
@@ -556,6 +541,7 @@ fun AppNavigation(
                 plusBlocked -> {
                     val accountVm: AccountViewModel = hiltViewModel()
                     val account by accountVm.accountName.collectAsStateWithLifecycle()
+                    MusicWithPodcastsLink(openPodcasts) {
                     NoPlusScreen(
                         account = account,
                         checking = checking,
@@ -564,15 +550,16 @@ fun AppNavigation(
                         onSignOut = accountVm::logoutCurrentAccount,
                         offlineExpired = !isOnline && (activeAccount?.isPlusGraceExpired() != false)
                     )
+                    }
                 }
                 else -> {
                     MainScreen(
                         viewModel = mainViewModel,
                         openPlayerSignal = openPlayerSignal,
-                        voiceSignal = voiceSignal,
                         launch = launch,
                         waveSignal = waveSignal,
-                        tabSignal = tabSignal,
+                        tabSignal = tabSignal?.takeUnless { it.second == "podcasts" },
+                        podcasts = podcasts,
                         onNavigateToAuth = {
                             navController.navigate("auth")
                         }
@@ -580,5 +567,15 @@ fun AppNavigation(
                 }
             }
         }
+    }
+}
+/** RSS is independent of the gated Yandex Music catalog. */
+@Composable
+private fun MusicWithPodcastsLink(onOpen: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        TextButton(onClick = onOpen, contentPadding = PaddingValues(horizontal = 24.dp)) {
+            Text(stringResource(R.string.podcasts_without_account))
+        }
+        Box(Modifier.weight(1f)) { content() }
     }
 }

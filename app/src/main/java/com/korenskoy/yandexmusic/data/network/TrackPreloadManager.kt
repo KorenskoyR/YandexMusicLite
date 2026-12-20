@@ -65,7 +65,7 @@ class TrackPreloadManager(
     @Volatile
     private var stickyHqStrategyName: String? = null
 
-    data class StreamQuality(val codec: String, val bitrateKbps: Int) {
+    data class StreamQuality(val codec: String, val bitrateKbps: Int, val declaredLosslessKbps: Int? = null) {
         val isLossless: Boolean get() = codec.startsWith("flac", ignoreCase = true)
     }
     private val qualities = ConcurrentHashMap<String, StreamQuality>()
@@ -239,7 +239,7 @@ class TrackPreloadManager(
                     if (authRepository.getActiveAccount()?.hasPlus != true) {
                         "нужен Яндекс Плюс"
                     } else {
-                        "нет FLAC для этого трека"
+                        "этот запрос не вернул FLAC"
                     }
                 }
                 losslessErr.contains("bad-signature", ignoreCase = true) -> "ошибка подписи"
@@ -347,7 +347,8 @@ class TrackPreloadManager(
                     }
                     val playableUrl = allPlayableUrls.first()
                     val fallbackUrls = allPlayableUrls.drop(1)
-                    val quality = StreamQuality(codec, downloadInfo.bitrate?.takeIf { it > 0 } ?: 1411)
+                    val declaredKbps = downloadInfo.bitrate?.takeIf { it > 0 }
+                    val quality = StreamQuality(codec, declaredKbps ?: 1411, declaredKbps)
 
                     stickyLosslessStrategyName = strategy.name
                     val label = "FLAC Lossless"
@@ -370,7 +371,7 @@ class TrackPreloadManager(
             }
         }
 
-        lastLosslessError[trackId] = finalError ?: "нет FLAC для этого трека"
+        lastLosslessError[trackId] = finalError ?: "этот запрос не вернул FLAC"
         return null
     }
 

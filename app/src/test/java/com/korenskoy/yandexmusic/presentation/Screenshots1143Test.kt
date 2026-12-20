@@ -22,8 +22,6 @@ import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -117,7 +115,6 @@ class Screenshots1143Test {
                 CompositionLocalProvider(
                     LocalArtworkTint provides tint,
                     LocalLyrics provides lyrics,
-                    LocalCarClock provides { FIXED_TIME },
                     LocalLinkState provides LinkState.GOOD
                 ) {
                     Box(Modifier.fillMaxSize()) {
@@ -148,16 +145,6 @@ class Screenshots1143Test {
             onTrackSelect = {}, onRemoveFromQueue = {}, onCollapse = {}, onCloseAndClear = {}, onDislikeClick = {},
             sourceLabel = "Моя волна", onTrackWave = {}, offline = TrackOfflineState.NONE,
             initialLyricsOpen = lyricsOpen, coverOnRight = coverOnRight
-        )
-    }
-
-    private fun car(source: PlaylistSource = PlaylistSource.VIBE, lyricsOpen: Boolean = false, shuffled: Boolean = false) = show {
-        CarScreen(
-            currentTrack = tracks[0], isPlaying = true, likedTrackIds = setOf("201"), onPlayPauseClick = {}, onNextClick = {},
-            onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-            onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = true, progress = { 82_000L }, durationMs = 215_000,
-            upcoming = tracks.drop(1), source = source, initialLyricsOpen = lyricsOpen, shuffled = shuffled,
-            onOpenSettings = {}, onVoiceSearch = {}, waveTuning = WaveTuning()
         )
     }
 
@@ -200,65 +187,6 @@ class Screenshots1143Test {
     fun theCoverOnThePassengersSide() {
         player(lyricsOpen = false, coverOnRight = false)
         snap("v1143_player_right_wheel_flat")
-    }
-
-    @Test
-    @Config(qualifiers = CAR)
-    fun theWordsInTheCar() {
-        car(lyricsOpen = true)
-        snap("v1143_car_lyrics")
-    }
-
-    @Test
-    @Config(qualifiers = CAR)
-    fun lovedShuffledInTheCar() {
-        car(source = PlaylistSource.LIBRARY, shuffled = true)
-        snap("v1143_car_liked_shuffled")
-    }
-
-    private fun carRadio(open: Boolean, portrait: Boolean = false) = show {
-        val stations = com.korenskoy.yandexmusic.data.repository.RadioRepository(androidx.test.core.app.ApplicationProvider.getApplicationContext()).getBuiltinStations()
-        val radio = com.korenskoy.yandexmusic.presentation.car.CarRadio(
-            stations, setOf(stations[0].id, stations[3].id, stations[8].id, stations[16].id, stations[20].id), onAir = stations[0].id, onPlay = {}, onToggleFavourite = {}
-        )
-        val station = TrackDetailsDto(
-            id = JsonPrimitive("radio_${stations[0].id}"), title = stations[0].name,
-            artists = listOf(ArtistDto(name = "Прямой эфир • ${stations[0].frequency}")), durationMs = 0, isRadio = true
-        )
-        CarScreen(
-            currentTrack = station, isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = {},
-            onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-            onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = !portrait, source = PlaylistSource.RADIO,
-            isLiked = true, radio = radio, initialStationsOpen = open, onOpenSettings = {}, onVoiceSearch = {}
-        )
-    }
-
-    @Test
-    @Config(qualifiers = CAR)
-    fun theCarStationsFavourites() {
-        carRadio(open = true)
-        snap("v1144_car_stations")
-    }
-
-    @Test
-    @Config(qualifiers = CAR)
-    fun aFavouriteStationOnAir() {
-        carRadio(open = false)
-        snap("v1144_car_radio")
-    }
-
-    @Test
-    @Config(qualifiers = "w1920dp-h720dp-land-mdpi")
-    fun theFavouritesBesideTheRadioOnAFlatUnit() {
-        carRadio(open = false)
-        snap("v1144_car_radio_flat")
-    }
-
-    @Test
-    @Config(qualifiers = "w960dp-h1280dp-port-mdpi")
-    fun theCarStationsStanding() {
-        carRadio(open = true, portrait = true)
-        snap("v1144_car_stations_standing")
     }
 
     @Test

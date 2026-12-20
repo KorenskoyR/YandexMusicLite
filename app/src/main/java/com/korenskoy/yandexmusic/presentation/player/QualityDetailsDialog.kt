@@ -24,8 +24,12 @@ fun QualityDetailsDialog(details: PlaybackController.QualityDetails, onDismiss: 
         title = stringResource(R.string.quality_details_title),
         content = {
             Column {
-                details.playing?.let {
-                    Text(stringResource(R.string.quality_details_playing, it), color = palette.textPrimary, fontSize = 15.sp)
+                Text(
+                    stringResource(R.string.quality_details_playing, details.playing ?: stringResource(R.string.quality_undetected)),
+                    color = palette.textPrimary, fontSize = 15.sp
+                )
+                details.source?.let {
+                    Text(stringResource(R.string.quality_source, it), color = palette.textSecondary, fontSize = 14.sp)
                 }
                 details.offered?.let {
                     Spacer(Modifier.height(8.dp))

@@ -7,9 +7,10 @@ import org.junit.Test
 
 class UpdateUrlTest {
     @Test
-    fun onlyGithubHttpsDownloadsAreTrusted() {
-        assertTrue(GitHubUpdateManager.isTrustedDownloadUrl("https://github.com/KorenskoyR/YandexMusicLite/releases/download/v1.4.1/YandexMusicLite.apk"))
-        assertTrue(GitHubUpdateManager.isTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/1"))
+    fun onlyCanonicalForkAssetIsTrusted() {
+        assertTrue(GitHubUpdateManager.isTrustedDownloadUrl("https://github.com/djmustdie-png/YandexMusicLite/releases/download/v1.4.1/YandexMusicLite.apk"))
+        assertFalse(GitHubUpdateManager.isTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/1"))
+        assertFalse(GitHubUpdateManager.isTrustedDownloadUrl("https://github.com/KorenskoyR/YandexMusicLite/releases/download/v1.4.1/YandexMusicLite.apk"))
         assertFalse(GitHubUpdateManager.isTrustedDownloadUrl("http://github.com/x.apk"))
         assertFalse(GitHubUpdateManager.isTrustedDownloadUrl("https://github.com.evil.com/x.apk"))
         assertFalse(GitHubUpdateManager.isTrustedDownloadUrl("https://evil.com/github.com/x.apk"))

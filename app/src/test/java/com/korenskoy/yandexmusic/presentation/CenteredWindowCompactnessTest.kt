@@ -14,8 +14,6 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLinkState
@@ -101,55 +99,6 @@ class CenteredWindowCompactnessTest {
     @Test
     fun waveTuneSheet_isCenteredAndCompactInLandscape() =
         checkWaveTune("w1138dp-h711dp-land-xhdpi", 0.90f)
-
-    private fun checkCarWaveTune(qualifiers: String, maxFrac: Float) {
-        val sampleTrack = TrackDetailsDto(
-            id = JsonPrimitive("1"),
-            title = "Test Track",
-            artists = listOf(ArtistDto(name = "Artist")),
-            durationMs = 200_000L
-        )
-        RuntimeEnvironment.setQualifiers(qualifiers)
-        compose.mainClock.autoAdvance = false
-        val isLandscape = qualifiers.contains("land")
-        compose.setContent {
-            YandexMusicTheme(darkTheme = true) {
-                CompositionLocalProvider(
-                    LocalCarClock provides { 1_700_000_000_000L },
-                    LocalArtworkTint provides ArtworkTint.Neutral,
-                    LocalLinkState provides LinkState.GOOD
-                ) {
-                    CarScreen(
-                        currentTrack = sampleTrack,
-                        isPlaying = true,
-                        likedTrackIds = emptySet(),
-                        onPlayPauseClick = {},
-                        onNextClick = {},
-                        onPrevClick = {},
-                        onToggleLike = {},
-                        onDislikeClick = {},
-                        onPlayMyVibe = {},
-                        onPlayFavorites = {},
-                        onPlayRadio = {},
-                        onExit = {},
-                        isLandscape = isLandscape,
-                        source = PlaylistSource.VIBE,
-                        initialTuneOpen = true
-                    )
-                }
-            }
-        }
-        advanceFrames()
-        assertCenteredCompact("car_tune_window", maxFrac)
-    }
-
-    @Test
-    fun carScreenWaveTune_opensAsCenteredModalWindowInPortrait() =
-        checkCarWaveTune("w711dp-h1138dp-port-xhdpi", 0.72f)
-
-    @Test
-    fun carScreenWaveTune_opensAsCenteredModalWindowInLandscape() =
-        checkCarWaveTune("w1138dp-h711dp-land-xhdpi", 0.90f)
 
     @Test
     fun settingsSheet_startsCompactAndGrowsOnPlayback() {

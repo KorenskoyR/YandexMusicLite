@@ -22,10 +22,6 @@ import com.korenskoy.yandexmusic.data.local.LocalSource
 import com.korenskoy.yandexmusic.data.local.LocalTrack
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
-import com.korenskoy.yandexmusic.presentation.car.CarDeviceFolder
-import com.korenskoy.yandexmusic.presentation.car.CarDeviceMusic
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -211,69 +207,8 @@ class ScreenshotsLocalTest {
 
     // --- The car: "Скачанные" opens a choice ---
 
-    private val carMusic = CarDeviceMusic(
-        downloadedCount = 128,
-        deviceCount = 240,
-        sources = listOf(LocalSource.PHONE, LocalSource.FLASH),
-        folders = listOf(
-            CarDeviceFolder("FLASH:", null, 12, LocalSource.FLASH),
-            CarDeviceFolder("FLASH:Рок/", "Рок", 64, LocalSource.FLASH),
-            CarDeviceFolder("FLASH:Дорожное/", "Дорожное", 38, LocalSource.FLASH),
-            CarDeviceFolder("FLASH:Сборник 2019/", "Сборник 2019", 21, LocalSource.FLASH)
-        )
-    )
+
     private val playing = track("1", "Хочешь?", "Земфира")
-
-    @Composable
-    private fun Car(wheelOnLeft: Boolean = true, landscape: Boolean = true, open: Boolean = true, current: TrackDetailsDto = playing, source: PlaylistSource = PlaylistSource.VIBE) =
-        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
-            CarScreen(
-                currentTrack = current, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
-                onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = landscape, steeringWheelOnLeft = wheelOnLeft,
-                progress = { 82_000L }, durationMs = 286_000, upcoming = liked.drop(1), source = source,
-                onOpenSettings = {}, onVoiceSearch = {}, deviceMusic = carMusic, initialDownloadsOpen = open
-            )
-        }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun carDownloads() {
-        show { Car() }
-        snapScreen("v1141_car_downloads")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun carDownloadsRightWheel() {
-        show { Car(wheelOnLeft = false) }
-        snapScreen("v1141_car_downloads_right")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT)
-    fun carDownloadsOnAFlatHeadUnit() {
-        show { Car() }
-        snapScreen("v1141_car_downloads_flat")
-    }
-
-    @Test
-    @Config(qualifiers = "w960dp-h1280dp-port-hdpi")
-    fun carDownloadsStanding() {
-        show { Car(landscape = false) }
-        snapScreen("v1141_car_downloads_standing")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun carPlaysAFileOfTheDevice() {
-        val file = TrackDetailsDto(
-            id = JsonPrimitive("local_m5"), title = "Кукушка", artists = listOf(ArtistDto(name = "Кино")),
-            durationMs = 395_000, localUri = "content://media/external/audio/media/5"
-        )
-        show { Car(open = false, current = file, source = PlaylistSource.DEVICE) }
-        snapScreen("v1141_car_local_playing")
-    }
 
     private companion object {
         const val FIXED_TIME = 1_792_567_800_000L

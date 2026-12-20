@@ -1,7 +1,6 @@
 package com.korenskoy.yandexmusic.data.updater
 
-import java.net.URI
-import java.net.URISyntaxException
+import java.io.IOException
 import java.security.NoSuchAlgorithmException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
@@ -55,6 +54,7 @@ sealed class UpdateCheckResult {
     ) : UpdateCheckResult()
 
     data class UpToDate(val currentVersion: String) : UpdateCheckResult()
+    data object NoPublishedRelease : UpdateCheckResult()
     data class Error(val message: String) : UpdateCheckResult()
 }
 
@@ -65,10 +65,22 @@ class GitHubUpdateManager @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
-    // GitHub repository endpoint
-    private val repoOwner = "KorenskoyR"
-    private val repoName = "YandexMusicLite"
-    private val releasesApiUrl = "https://api.github.com/repos/$repoOwner/$repoName/releases/latest"
+    private val releaseClient = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
+    // Only a fork release path may start a download; each redirect is checked before following it.
+    private val assetClient = releaseClient.newBuilder().addInterceptor(okhttp3.Interceptor { chain ->
+        var request = chain.request()
+        repeat(4) {
+            val response = chain.proceed(request)
+            if (response.code !in 300..399) return@Interceptor response
+            val redirect = response.use { it.header("Location")?.let(request.url::resolve) }
+            if (redirect == null || !GitHubReleaseSource.isReleaseAssetRedirect(redirect.toString())) {
+                throw IOException("Unexpected GitHub release asset redirect")
+            }
+            request = request.newBuilder().url(redirect).build()
+        }
+        throw IOException("Too many GitHub release asset redirects")
+    }).build()
 
     /**
      * Checks if a newer release exists on GitHub Releases.
@@ -88,20 +100,25 @@ class GitHubUpdateManager @Inject constructor(
     /** The latest release's tag from where github.com/…/releases/latest sends; the APK's address follows from it. */
     private suspend fun checkViaReleasePage(): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
-            val noRedirects = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
-            val location = noRedirects.newCall(
-                Request.Builder().url("https://github.com/$repoOwner/$repoName/releases/latest").header("User-Agent", "YandexMusicLite-Android").build()
-            ).execute().use { it.header("Location") }
+            val location = releaseClient.newCall(
+                Request.Builder().url(GitHubReleaseSource.LATEST_URL).header("User-Agent", "YandexMusicLite-Android").build()
+            ).execute().use {
+                if (it.code == 404) return@withContext UpdateCheckResult.NoPublishedRelease
+                it.header("Location")
+            }
             val tag = tagFromLocation(location) ?: return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_network))
-            val remoteVersion = tag.removePrefix("v").trim()
+            val remoteVersion = tag.removePrefix("v")
             val localVersion = BuildConfig.VERSION_NAME.removePrefix("v").trim()
             if (!isVersionNewer(remoteVersion, localVersion)) return@withContext UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
-            val apkUrl = "https://github.com/$repoOwner/$repoName/releases/download/$tag/$APK_NAME"
-            // Its size, where the server says it (the window shows it); not needed to go on
-            val size = runCatching {
-                okHttpClient.newCall(Request.Builder().url(apkUrl).head().header("User-Agent", "YandexMusicLite-Android").build())
-                    .execute().use { it.header("Content-Length")?.toLongOrNull() ?: 0L }
-            }.getOrDefault(0L)
+            val apkUrl = GitHubReleaseSource.apkUrl(tag) ?: return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_network))
+            val size = assetClient.newCall(
+                Request.Builder().url(apkUrl).head().header("User-Agent", "YandexMusicLite-Android").build()
+            ).execute().use {
+                if (!it.isSuccessful || !GitHubReleaseSource.isApkType(it.header("Content-Type").orEmpty())) {
+                    return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_no_apk, remoteVersion))
+                }
+                it.header("Content-Length")?.toLongOrNull()?.coerceAtLeast(0) ?: 0L
+            }
             UpdateCheckResult.UpdateAvailable(
                 versionName = remoteVersion,
                 title = "Yandex Music Lite $tag",
@@ -120,15 +137,15 @@ class GitHubUpdateManager @Inject constructor(
     private suspend fun checkViaApi(): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
-                .url(releasesApiUrl)
+                .url(GitHubReleaseSource.API_URL)
                 .header("Accept", "application/vnd.github.v3+json")
                 .header("User-Agent", "YandexMusicLite-Android")
                 .build()
 
-            val release = okHttpClient.newCall(request).execute().use { response ->
+            val release = releaseClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     if (response.code == 404) {
-                        return@withContext UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
+                        return@withContext UpdateCheckResult.NoPublishedRelease
                     }
                     return@withContext UpdateCheckResult.Error("HTTP ${response.code}: ${response.message}")
                 }
@@ -137,11 +154,17 @@ class GitHubUpdateManager @Inject constructor(
                 json.decodeFromString<GitHubReleaseDto>(body)
             }
 
-            val remoteVersion = release.tagName.removePrefix("v").trim()
+            val tag = release.tagName
+            if (GitHubReleaseSource.apkUrl(tag) == null) {
+                return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_network))
+            }
+            val remoteVersion = tag.removePrefix("v")
             val localVersion = BuildConfig.VERSION_NAME.removePrefix("v").trim()
 
             if (isVersionNewer(remoteVersion, localVersion)) {
-                val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                val apkAsset = release.assets.firstOrNull {
+                    GitHubReleaseSource.matchesAsset(tag, it.name, it.browserDownloadUrl, it.size, it.contentType.orEmpty())
+                }
                     ?: return@withContext UpdateCheckResult.Error(context.getString(R.string.update_err_no_apk, remoteVersion))
 
                 UpdateCheckResult.UpdateAvailable(
@@ -248,7 +271,7 @@ class GitHubUpdateManager @Inject constructor(
                 .header("User-Agent", "YandexMusicLite-Android")
                 .build()
 
-            val call = okHttpClient.newCall(request)
+            val call = assetClient.newCall(request)
             // The request is blocking: cancelling the job (the window was closed) must cut the connection too.
             // The watcher wakes the moment the job is cancelled; reading then fails and the download ends.
             watcher = launch {
@@ -263,6 +286,9 @@ class GitHubUpdateManager @Inject constructor(
                     return@withContext Result.failure(Exception(context.getString(R.string.update_err_http, response.code)))
                 }
 
+                if (!GitHubReleaseSource.isApkType(response.header("Content-Type").orEmpty())) {
+                    return@withContext Result.failure(SecurityException(context.getString(R.string.update_err_apk_corrupt)))
+                }
                 val responseBody = response.body
                 val contentLength = responseBody.contentLength()
 
@@ -510,13 +536,8 @@ class GitHubUpdateManager @Inject constructor(
     }
 
     companion object {
-        /** The name every release's APK has (release.yml). */
-        const val APK_NAME = "YandexMusicLite.apk"
-
-        /** The tag in a release page's address (…/releases/tag/v1.15.0); null for anything else. Pure; unit-tested. */
-        fun tagFromLocation(location: String?): String? =
-            location?.substringAfter("/releases/tag/", "")?.substringBefore('?')?.substringBefore('#')
-                ?.takeIf { it.isNotBlank() && !it.contains('/') }
+        /** The fallback may follow only a stable tag in the fork, never an upstream or foreign URL. */
+        fun tagFromLocation(location: String?): String? = GitHubReleaseSource.tagFromLocation(location)
 
         private const val TAG = "GitHubUpdateManager"
         /** Used without a Context (tests); the app passes the localized string. */
@@ -555,12 +576,8 @@ class GitHubUpdateManager @Inject constructor(
         /**
          * Compares two semantic version strings (e.g. "1.2.0" vs "1.1.1").
          */
-        /** Release assets are served from github.com and redirected to GitHub's object storage. */
-        fun isTrustedDownloadUrl(url: String): Boolean {
-            val uri = try { URI(url) } catch (e: URISyntaxException) { return false }
-            val host = uri.host?.lowercase() ?: return false
-            return uri.scheme == "https" && (host == "github.com" || host.endsWith(".githubusercontent.com"))
-        }
+        /** The initial APK URL must be a canonical download from this fork. */
+        fun isTrustedDownloadUrl(url: String): Boolean = GitHubReleaseSource.isApkUrl(url)
 
         fun isVersionNewer(remoteVersion: String, localVersion: String): Boolean {
             val rParts = remoteVersion.removePrefix("v").split(".", "-", "_").mapNotNull { it.toIntOrNull() }

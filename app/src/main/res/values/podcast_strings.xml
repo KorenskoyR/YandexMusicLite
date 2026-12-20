@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_podcasts">Подкасты</string>
+    <string name="podcasts_without_account">Подкасты без входа</string>
+    <string name="podcasts_return">Назад</string>
+</resources>

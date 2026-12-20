@@ -336,16 +336,17 @@ private fun OnAirCard(
     onTune: (RadioStation) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val start by animateColorAsState(Color(station.brandColorStart), HiFiMotion.tint(), label = "radio_card_start")
-    val end by animateColorAsState(Color(station.brandColorEnd), HiFiMotion.tint(), label = "radio_card_end")
+    val palette = HiFi.palette
+    val start by animateColorAsState(if (palette.isDark) Color.Black else Color(station.brandColorStart), HiFiMotion.tint(), label = "radio_card_start")
+    val end by animateColorAsState(if (palette.isDark) Color.Black else Color(station.brandColorEnd), HiFiMotion.tint(), label = "radio_card_end")
     val shape = RoundedCornerShape(28.dp)
     Column(
         modifier
             .fillMaxWidth()
             .hifiSoftShadow(shape, 30.dp, start.copy(alpha = 0.45f))
             .clip(shape)
-            .background(Brush.linearGradient(listOf(start, end, HiFi.Ground)))
-            .hifiGrain(enabled = !LocalHiFiLite.current, alpha = 0.5f)
+            .then(if (palette.isDark) Modifier.background(palette.ground) else Modifier.background(Brush.linearGradient(listOf(start, end, HiFi.Ground))))
+            .hifiGrain(enabled = !palette.isDark && !LocalHiFiLite.current, alpha = 0.5f)
             .drawBehind { drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent), endY = 2.dp.toPx())) }
             .padding(16.dp)
     ) {

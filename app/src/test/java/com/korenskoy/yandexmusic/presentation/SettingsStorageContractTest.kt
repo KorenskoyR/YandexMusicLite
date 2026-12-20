@@ -49,7 +49,6 @@ class SettingsStorageContractTest {
                             if (status.place == Place.INTERNAL) {
                                 assertNotEquals(StorageHintKind.CARD_DEFAULT, hint)
                                 assertNotEquals(StorageHintKind.CARD_DRIVE_APP, hint)
-                                assertNotEquals(StorageHintKind.CARD_DRIVE_DIRECT, hint)
                                 assertNotEquals(StorageHintKind.CARD_MISSING, hint)
                             }
 

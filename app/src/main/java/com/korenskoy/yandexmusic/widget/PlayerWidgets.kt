@@ -283,8 +283,6 @@ private fun WaveInvite(context: Context, spec: WaveInviteSpec, theme: WidgetThem
             PageChip(context.getString(R.string.widget_page_liked), WidgetActions.open(context, MainTab.LIBRARY.route), theme)
             Spacer(GlanceModifier.width(8.dp))
             PageChip(context.getString(R.string.widget_page_radio), WidgetActions.open(context, MainTab.RADIO.route), theme)
-            Spacer(GlanceModifier.width(8.dp))
-            PageChip(context.getString(R.string.widget_page_car), WidgetActions.open(context, MainTab.CAR.route), theme)
         }
     }
 }

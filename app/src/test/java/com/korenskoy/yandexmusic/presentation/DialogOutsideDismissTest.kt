@@ -28,9 +28,6 @@ import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.presentation.account.AccountManagementDialog
 import com.korenskoy.yandexmusic.presentation.account.StartupAccountPickerDialog
-import com.korenskoy.yandexmusic.presentation.car.CarRadio
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiAlertDialog
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogAction
@@ -257,94 +254,4 @@ class DialogOutsideDismissTest {
         assertTrue(settingsDismissed)
     }
 
-    @Test
-    fun carStationsPanelDismissesOnOutsideTap() {
-        RuntimeEnvironment.setQualifiers("w1280dp-h720dp-land-mdpi")
-        val radioTrack = TrackDetailsDto(id = JsonPrimitive("radio_frisky"), title = "Frisky Radio", isRadio = true)
-        val radio = CarRadio(
-            stations = listOf(RadioStation("frisky", "Frisky Radio", "", "https://stream.frisky.friskyradio.com/", "", RadioCategory.DANCE)),
-            favourites = emptySet(),
-            onAir = "frisky",
-            onPlay = {},
-            onToggleFavourite = {}
-        )
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            YandexMusicTheme(darkTheme = true) {
-                CompositionLocalProvider(
-                    LocalArtworkTint provides ArtworkTint(Color(0xFF3F6FC4), Color(0xFF1B2A6B)),
-                    LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
-                ) {
-                    Box(Modifier.fillMaxSize()) {
-                        CarScreen(
-                            currentTrack = radioTrack,
-                            isPlaying = true,
-                            likedTrackIds = emptySet(),
-                            onPlayPauseClick = {},
-                            onNextClick = {},
-                            onPrevClick = {},
-                            onToggleLike = {},
-                            onDislikeClick = {},
-                            onPlayMyVibe = {},
-                            onPlayFavorites = {},
-                            onPlayRadio = {},
-                            onExit = {},
-                            isLandscape = true,
-                            source = PlaylistSource.RADIO,
-                            initialStationsOpen = true,
-                            radio = radio
-                        )
-                    }
-                }
-            }
-        }
-        advanceFrames()
-        compose.onNodeWithText("Станции").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Закрыть").assertIsDisplayed()
-        compose.onRoot().performTouchInput { click(Offset(width * 0.12f, height * 0.25f)) }
-        advanceFrames()
-        compose.onNodeWithContentDescription("Закрыть").assertDoesNotExist()
-    }
-
-    @Test
-    fun carQueuePanelDismissesOnOutsideTap() {
-        RuntimeEnvironment.setQualifiers("w1280dp-h720dp-land-mdpi")
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            YandexMusicTheme(darkTheme = true) {
-                CompositionLocalProvider(
-                    LocalArtworkTint provides ArtworkTint(Color(0xFF3F6FC4), Color(0xFF1B2A6B)),
-                    LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
-                ) {
-                    Box(Modifier.fillMaxSize()) {
-                        CarScreen(
-                            currentTrack = sampleTrack,
-                            isPlaying = true,
-                            likedTrackIds = emptySet(),
-                            onPlayPauseClick = {},
-                            onNextClick = {},
-                            onPrevClick = {},
-                            onToggleLike = {},
-                            onDislikeClick = {},
-                            onPlayMyVibe = {},
-                            onPlayFavorites = {},
-                            onPlayRadio = {},
-                            onExit = {},
-                            isLandscape = true,
-                            source = PlaylistSource.VIBE,
-                            initialQueueOpen = true
-                        )
-                    }
-                }
-            }
-        }
-        advanceFrames()
-        compose.onNodeWithText("Очередь").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Закрыть").assertIsDisplayed()
-        compose.onRoot().performTouchInput { click(Offset(width * 0.12f, height * 0.25f)) }
-        advanceFrames()
-        compose.onNodeWithContentDescription("Закрыть").assertDoesNotExist()
-    }
 }

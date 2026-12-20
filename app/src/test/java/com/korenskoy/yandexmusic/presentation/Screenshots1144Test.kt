@@ -26,14 +26,10 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
-import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.presentation.auth.CodeFallbackStrip
 import com.korenskoy.yandexmusic.presentation.auth.PhoneSignInScreen
 import com.korenskoy.yandexmusic.presentation.auth.PhoneSignInState
-import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -102,7 +98,7 @@ class Screenshots1144Test {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             YandexMusicTheme {
-                CompositionLocalProvider(LocalArtworkTint provides tint, LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
+                CompositionLocalProvider(LocalArtworkTint provides tint, LocalLinkState provides LinkState.GOOD) {
                     Box(Modifier.fillMaxSize()) {
                         HiFiBackdrop(tint = tint)
                         content()
@@ -135,59 +131,6 @@ class Screenshots1144Test {
 
     @OptIn(ExperimentalRoborazziApi::class)
     private fun snap(name: String) = captureScreenRoboImage("src/test/screenshots/$name.png", options)
-
-    private val playlists = CarPlaylists(
-        listOf("В дорогу" to 42, "Рок" to 118, "Русское" to 67, "Спокойное" to 23, "Для пробежки" to 31).mapIndexed { i, (name, count) ->
-            UserPlaylistDto(kind = JsonPrimitive(1003 + i), title = name, trackCount = count, revision = 1)
-        },
-        QuickAdd("201", mapOf("1004" to QuickMark.ADDED, "1006" to QuickMark.ALREADY), QuickNote("Добавлено в «Рок»", 0)),
-        onOpen = {}, onAdd = { _, _ -> }, onCreate = { _, _ -> }
-    )
-
-    private fun car(landscape: Boolean = true, playlistsOpen: Boolean = false, layout: CarLayout = CarLayout.AUTO) = show {
-        CarScreen(
-            currentTrack = tracks[0], isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = {},
-            onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-            onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = landscape, progress = { 82_000L }, durationMs = 215_000,
-            upcoming = tracks.drop(1), source = PlaylistSource.VIBE, onOpenSettings = {}, onVoiceSearch = {}, waveTuning = WaveTuning(),
-            playlists = playlists, initialPlaylistsOpen = playlistsOpen, layout = layout
-        )
-    }
-
-    @Test
-    @Config(qualifiers = CAR)
-    fun theButtonBesideTheTitle() {
-        car()
-        snap("v1144_car_playlist_button")
-    }
-
-    @Test
-    @Config(qualifiers = CAR)
-    fun thePlaylistsOverTheCover() {
-        car(playlistsOpen = true)
-        snap("v1144_car_playlists")
-    }
-
-    @Test
-    @Config(qualifiers = STANDING)
-    fun thePlaylistsStanding() {
-        car(landscape = false, playlistsOpen = true)
-        snap("v1144_car_playlists_standing")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT_SCALED)
-    fun threeColumnsKeptAtALargeScale() {
-        car(layout = CarLayout.THREE)
-        snap("v1144_car_three_scaled")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT_SCALED)
-    fun twoColumnsByTheRoomAtALargeScale() {
-        car(layout = CarLayout.AUTO)
-        snap("v1144_car_two_scaled")
-    }
 
     @Test
     fun theWayOutOfTheSignInPage() {

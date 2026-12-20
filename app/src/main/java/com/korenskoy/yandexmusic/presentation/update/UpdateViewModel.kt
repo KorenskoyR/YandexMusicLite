@@ -24,6 +24,7 @@ import com.korenskoy.yandexmusic.R
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.korenskoy.yandexmusic.data.updater.ApkInstallPreCheck
+import com.korenskoy.yandexmusic.data.updater.GitHubReleaseSource
 import com.korenskoy.yandexmusic.data.updater.GitHubUpdateManager
 import com.korenskoy.yandexmusic.data.updater.UpdateCheckResult
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -128,13 +129,15 @@ class UpdateViewModel @Inject constructor(
                 upToDate = result is UpdateCheckResult.UpToDate,
                 error = (result as? UpdateCheckResult.Error)?.message,
                 skipped = skipped,
-                silent = silent
+                silent = silent,
+                noPublishedRelease = result is UpdateCheckResult.NoPublishedRelease
             )
             // The launch check keeps quiet about a skipped version; Settings say it is there
             if (status !is UpdatePolicy.Status.Skipped && (!silent || available != null)) _checkResult.value = result
             when (status) {
                 UpdatePolicy.Status.Keep -> Unit
                 UpdatePolicy.Status.Clear -> _statusMessage.value = null
+                UpdatePolicy.Status.NoPublishedRelease -> _statusMessage.value = context.getString(R.string.update_status_no_release)
                 UpdatePolicy.Status.Latest -> _statusMessage.value = context.getString(R.string.update_status_latest)
                 is UpdatePolicy.Status.Skipped -> _statusMessage.value = context.getString(R.string.update_status_skipped, status.version)
                 is UpdatePolicy.Status.Failed -> _statusMessage.value =
@@ -296,7 +299,7 @@ class UpdateViewModel @Inject constructor(
 
     fun copyDownloadLink() {
         val update = _checkResult.value as? UpdateCheckResult.UpdateAvailable ?: return
-        val link = update.apkDownloadUrl.ifBlank { "https://github.com/KorenskoyR/YandexMusicLite/releases/latest" }
+        val link = update.apkDownloadUrl.takeIf(GitHubReleaseSource::isApkUrl) ?: GitHubReleaseSource.LATEST_URL
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText("Update URL", link))
@@ -326,7 +329,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     private companion object {
-        const val PREFS = "update_install"
+        const val PREFS = "update_install_${GitHubReleaseSource.CHANNEL_ID}"
 
         /** The network that came back is given this long before the check goes out. */
         private const val NETWORK_SETTLE_MS = 10_000L

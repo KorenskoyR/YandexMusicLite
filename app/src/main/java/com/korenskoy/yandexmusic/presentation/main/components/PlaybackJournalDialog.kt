@@ -233,7 +233,6 @@ internal fun eventText(r: Resources, e: PlaybackJournal.Event): String {
         PlaybackJournal.Kind.MEDIA_KEY -> r.getString(R.string.journal_event_media_key, e.detail.orEmpty())
         PlaybackJournal.Kind.RETURN_TRY -> r.getString(R.string.journal_event_return_try)
         PlaybackJournal.Kind.RETURN_FAILED -> r.getString(R.string.journal_event_return_failed, minutes(e.valueMs))
-        PlaybackJournal.Kind.AUTOSTART -> r.getString(R.string.journal_event_autostart, e.detail.orEmpty())
         PlaybackJournal.Kind.FOCUS -> r.getString(R.string.journal_event_focus, e.detail.orEmpty())
         PlaybackJournal.Kind.SERVICE -> r.getString(R.string.journal_event_service, e.detail.orEmpty())
         PlaybackJournal.Kind.SUPPRESSED -> r.getString(R.string.journal_event_suppressed, title, e.detail.orEmpty()).removePrefix(" — ").trim()
@@ -260,7 +259,6 @@ internal fun controllerText(r: Resources, packageName: String?): String = when (
     null, "" -> r.getString(R.string.journal_by_unknown)
     "com.android.systemui" -> r.getString(R.string.journal_by_system_ui)
     "com.android.bluetooth" -> r.getString(R.string.journal_by_bluetooth)
-    "com.google.android.projection.gearhead", "com.android.car.media" -> r.getString(R.string.journal_by_car)
     "android", "com.android.server.telecom" -> r.getString(R.string.journal_by_headset)
     else -> if (packageName.startsWith("YandexMusicLite")) r.getString(R.string.journal_by_widget) else packageName
 }

@@ -56,11 +56,10 @@ fun Modifier.hifiGrain(enabled: Boolean, alpha: Float = 0.5f): Modifier = if (!e
 }
 
 /**
- * The living background of every page: the app tint as a soft glow (or, on Android 12+ outside light
- * mode, the real cover blurred), a vignette and film grain. Static: drawn once, then only when the
- * tint changes, so it costs nothing while scrolling.
+ * An opaque black canvas in the default AMOLED theme. The optional light theme keeps its
+ * decorative cover, glow and vignette.
  *
- * [glowCenter] is a fraction of the size; [bottomFade] darkens the lower part for overlays.
+ * [glowCenter] and [bottomFade] apply only to the decorative light backdrop.
  */
 @Composable
 fun HiFiBackdrop(
@@ -71,8 +70,13 @@ fun HiFiBackdrop(
     intensity: Float = 1f,
     bottomFade: Boolean = true
 ) {
-    val lite = LocalHiFiLite.current
     val palette = HiFi.palette
+    if (palette.isDark) {
+        // Keep the entire dark canvas unlit: no secondary cover decode, blur, tint or grain.
+        Box(modifier.fillMaxSize().background(palette.ground))
+        return
+    }
+    val lite = LocalHiFiLite.current
     val liveBlur = !lite && coverUrl != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Box(
         modifier = modifier
@@ -88,7 +92,7 @@ fun HiFiBackdrop(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = (if (palette.isDark) 0.55f else 0.20f) * intensity }
+                    .graphicsLayer { alpha = (0.20f) * intensity }
                     .blur(48.dp, BlurredEdgeTreatment.Rectangle)
             )
         }
@@ -98,12 +102,8 @@ fun HiFiBackdrop(
                 .drawWithCache {
                     val maxDim = max(size.width, size.height)
                     val center = Offset(size.width * glowCenter.x, size.height * glowCenter.y)
-                    val glowAlpha = if (palette.isDark) {
-                        if (liveBlur) 0.30f else 0.55f
-                    } else {
-                        if (liveBlur) 0.14f else 0.22f
-                    }
-                    val secondAlpha = if (palette.isDark) 0.40f else 0.16f
+                    val glowAlpha = if (liveBlur) 0.14f else 0.22f
+                    val secondAlpha = 0.16f
                     val glow = Brush.radialGradient(
                         colors = listOf(
                             tint.primary.copy(alpha = glowAlpha * intensity),
@@ -119,14 +119,14 @@ fun HiFiBackdrop(
                         radius = maxDim * 0.5f
                     )
                     val vignette = Brush.radialGradient(
-                        colors = listOf(Color.Transparent, Color.Transparent, palette.ground.copy(alpha = if (palette.isDark) 0.82f else 0.65f)),
+                        colors = listOf(Color.Transparent, Color.Transparent, palette.ground.copy(alpha = 0.65f)),
                         center = Offset(size.width * 0.5f, size.height * 0.36f),
                         radius = maxDim * 0.85f
                     )
                     val fade = Brush.verticalGradient(
                         0f to Color.Transparent,
                         0.55f to Color.Transparent,
-                        1f to palette.ground.copy(alpha = if (palette.isDark) 0.92f else 0.88f)
+                        1f to palette.ground.copy(alpha = 0.88f)
                     )
                     onDrawBehind {
                         drawRect(glow)
@@ -135,7 +135,7 @@ fun HiFiBackdrop(
                         if (bottomFade) drawRect(fade)
                     }
                 }
-                .hifiGrain(enabled = !lite, alpha = if (palette.isDark) 0.45f else 0.18f)
+                .hifiGrain(enabled = !lite, alpha = 0.18f)
         )
     }
 }

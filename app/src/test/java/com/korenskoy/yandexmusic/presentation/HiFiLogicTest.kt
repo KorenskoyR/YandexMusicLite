@@ -3,8 +3,6 @@ package com.korenskoy.yandexmusic.presentation
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.RadioStation
-import com.korenskoy.yandexmusic.presentation.car.CarSource
-import com.korenskoy.yandexmusic.presentation.car.carSourceOf
 import com.korenskoy.yandexmusic.presentation.hifi.TimelineMath
 import com.korenskoy.yandexmusic.presentation.main.waveShelfOf
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
@@ -186,17 +184,6 @@ class HiFiLogicTest {
     }
 
     // --- Car -------------------------------------------------------------------------------------
-
-    @Test
-    fun dockLightsThePlayingSource() {
-        assertEquals(CarSource.WAVE, carSourceOf(PlaylistSource.VIBE, isRadio = false))
-        assertEquals(CarSource.LIKED, carSourceOf(PlaylistSource.LIBRARY, false))
-        assertEquals(CarSource.HITS, carSourceOf(PlaylistSource.TRENDS, false))
-        assertEquals(CarSource.RADIO, carSourceOf(PlaylistSource.RADIO, false))
-        assertEquals("a radio stream wins over the queue source", CarSource.RADIO, carSourceOf(PlaylistSource.VIBE, true))
-        assertNull(carSourceOf(PlaylistSource.SEARCH, false))
-        assertNull(carSourceOf(PlaylistSource.NONE, false))
-    }
 
     // --- Car timeline ----------------------------------------------------------------------------
 

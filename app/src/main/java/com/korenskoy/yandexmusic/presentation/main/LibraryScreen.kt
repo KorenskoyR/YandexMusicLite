@@ -192,7 +192,6 @@ fun LibraryScreen(
     initialSection: String? = null,
     /** The view "Музыка с устройства" opens on (screenshots). */
     initialLocalView: Int = 0,
-    carModalMode: Boolean = false,
     bottomPaddingOverride: Dp? = null
 ) {
     var showSettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -249,7 +248,7 @@ fun LibraryScreen(
         val listPadding = PaddingValues(start = contentStart, end = 20.dp, bottom = contentBottom)
         when (shown) {
             null -> Box(Modifier.fillMaxSize()) {
-            val statusBar = if (carModalMode) 0.dp else WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
+            val statusBar = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
             val density = LocalDensity.current
             val list = rememberLazyListState()
             val collapse by rememberHeaderCollapse(list)
@@ -258,26 +257,23 @@ fun LibraryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (carModalMode) Modifier
-                        else Modifier.fadeUnderHeader({ with(density) { (statusBar + LibraryFadeStart).toPx() } }, with(density) { LibraryFadeLength.toPx() })
+                        Modifier.fadeUnderHeader({ with(density) { (statusBar + LibraryFadeStart).toPx() } }, with(density) { LibraryFadeLength.toPx() })
                     ),
                 contentPadding = PaddingValues(
                     start = contentStart,
                     end = 20.dp,
-                    top = if (carModalMode) 8.dp else statusBar + LibraryFadeStart + LibraryFadeLength + 2.dp,
+                    top = statusBar + LibraryFadeStart + LibraryFadeLength + 2.dp,
                     bottom = contentBottom
                 )
             ) {
-                if (!carModalMode) {
                     item(key = "buttons") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             MetalPillButton(stringResource(R.string.library_listen), onPlayAllClick, Modifier.weight(1f), icon = Icons.Rounded.PlayArrow)
                             GlassPillButton(stringResource(R.string.library_shuffle), onShuffleClick, Modifier.weight(1f), icon = Icons.Rounded.Shuffle)
                         }
                     }
-                }
                 item(key = "sections") {
-                    Column(Modifier.padding(top = if (carModalMode) 0.dp else 14.dp)) {
+                    Column(Modifier.padding(top = 14.dp)) {
                         SectionRow(Icons.Rounded.Favorite, stringResource(R.string.library_liked), tracks.size) { sectionName = LibrarySection.LIKED.name }
                         SectionRow(Icons.Rounded.DownloadDone, stringResource(R.string.library_downloaded), downloaded.size) { sectionName = LibrarySection.DOWNLOADED.name }
                         SectionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.library_playlists_row), playlists.size + savedPlaylists.size) { sectionName = LibrarySection.PLAYLISTS.name }
@@ -308,7 +304,6 @@ fun LibraryScreen(
                     }
                 }
             }
-            if (!carModalMode) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = contentStart, end = 20.dp, top = statusBar + 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -324,7 +319,6 @@ fun LibraryScreen(
                         Icon(Icons.Rounded.Settings, contentDescription = null, tint = HiFi.palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(20.dp))
                     }
                 }
-            }
             }
             LibrarySection.LIKED, LibrarySection.DOWNLOADED -> {
                 val list = if (shown == LibrarySection.LIKED) tracks else downloaded

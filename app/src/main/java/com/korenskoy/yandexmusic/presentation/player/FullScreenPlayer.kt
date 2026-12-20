@@ -89,9 +89,9 @@ fun queueSplitOf(queue: List<TrackDetailsDto>, currentId: String): QueueSplit {
 
 /** The source name under "СЕЙЧАС ИГРАЕТ"; null where it would be vague (search, catalog pages). */
 fun playerSourceLabelRes(source: PlaylistSource, isRadio: Boolean): Int? = when {
-    isRadio || source == PlaylistSource.RADIO -> R.string.car_source_radio
-    source == PlaylistSource.VIBE -> R.string.car_source_wave
-    source == PlaylistSource.TRENDS -> R.string.car_source_hits
+    isRadio || source == PlaylistSource.RADIO -> R.string.mobile_source_radio
+    source == PlaylistSource.VIBE -> R.string.mobile_source_wave
+    source == PlaylistSource.TRENDS -> R.string.mobile_source_hits
     source == PlaylistSource.LIBRARY -> R.string.library_title
     source == PlaylistSource.DEVICE -> R.string.local_title
     else -> null
@@ -190,21 +190,11 @@ fun FullScreenPlayer(
             null -> Unit
         }
     }
-    val back = rememberPredictiveBack(enabled = !showQueue, onBack = onCollapse)
-
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val split = remember(queue, track.idString) { queueSplitOf(queue, track.idString) }
     val nextTrack = if (track.isRadio) null else split.next.firstOrNull()
     val durationMs = (track.durationMs ?: 0L).coerceAtLeast(0L)
     val direction = rememberTrackDirection(track.idString, queue.indexOfFirst { it.idString == track.idString })
-
-    // Pull-down to close, following the finger; reset on entry so a rapid re-open never keeps a stale offset
-    val pull = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { pull.snapTo(0f) }
-    val landscapeControlsScroll = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    var heightPx by remember { mutableFloatStateOf(0f) }
-    val cornerPx = with(LocalDensity.current) { 28.dp.toPx() }
 
     val header = @Composable {
         PlayerHeader(
@@ -373,8 +363,97 @@ fun FullScreenPlayer(
         )
     }
 
-    val canPullToCollapse by remember(isLandscape, landscapeControlsScroll) {
-        androidx.compose.runtime.derivedStateOf { (!isLandscape || landscapeControlsScroll.value == 0) }
+    PlayerSurface(
+        coverUrl = if (track.isRadio) null else track.coverUri.toCoverUrl(CoverSize.Small),
+        coverOnRight = coverOnRight,
+        backEnabled = !showQueue,
+        pullEnabled = !showQueue && !lyricsOpen,
+        onCollapse = onCollapse,
+        header = header,
+        cover = cover,
+        details = details,
+        footer = {
+            if (!track.isRadio) {
+                Spacer(Modifier.height(20.dp))
+                // The plate's place is kept while the queue loads, so the controls do not jump
+                if (nextTrack != null) NextPlate(nextTrack, onClick = { showQueue = true })
+                else Spacer(Modifier.height(64.dp))
+            }
+        },
+        stripTitle = {
+            TitleRow(
+                track = track,
+                direction = direction,
+                compact = true,
+                onAddToPlaylist = onAddToPlaylist,
+                onTrackWave = onTrackWave,
+                offline = offline,
+                onDownloadClick = onDownloadClick,
+                lyrics = lyrics,
+                lyricsOpen = lyricsOpen,
+                onLyrics = { lyricsOpen = !lyricsOpen },
+                repeatMode = repeatMode,
+                onCycleRepeat = onCycleRepeat,
+                shuffled = shuffled,
+                onToggleShuffle = onToggleShuffle,
+                showRepeatAndShuffle = showRepeatAndShuffle,
+                strip = true
+            )
+            if (track.isRadio) HiFiLiveLine(height = 34f) else PlayerTimeline(progress, durationMs, isPlaying, onSeekTo, height = 34f)
+        },
+        stripControls = {
+            PlayerControls(
+                isPlaying = isPlaying, isLiked = isLiked, isRadio = track.isRadio, canReact = !track.isLocal, compact = true,
+                onDislike = onDislikeClick, onPrev = onPrevClick, onPlayPause = onPlayPauseClick, onNext = onNextClick, onLike = onToggleLike
+            )
+        }
+    ) {
+        QueueSheet(
+            visible = showQueue,
+            split = split,
+            isPlaying = isPlaying,
+            sourceLabel = sourceLabel,
+            isFetchingMore = isFetchingMoreQueue,
+            fullHeight = isLandscape,
+            onDismiss = { showQueue = false },
+            onTrackSelect = onTrackSelect,
+            onRemove = onRemoveFromQueue,
+            onMove = onMoveInQueue,
+            onLoadMore = onLoadMoreQueue
+        )
+    }
+}
+
+/** Common music and podcast surface. Navigation, data and optional actions stay with each host. */
+@Composable
+internal fun PlayerSurface(
+    coverUrl: String?,
+    coverOnRight: Boolean,
+    backEnabled: Boolean,
+    pullEnabled: Boolean,
+    onCollapse: () -> Unit,
+    header: @Composable () -> Unit,
+    cover: @Composable (Modifier) -> Unit,
+    details: @Composable (compact: Boolean, tight: Boolean) -> Unit,
+    footer: @Composable () -> Unit,
+    scrollDetails: Boolean = false,
+    stripTitle: (@Composable () -> Unit)? = null,
+    stripControls: (@Composable () -> Unit)? = null,
+    overlay: @Composable () -> Unit = {}
+) {
+    val palette = HiFi.palette
+    val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
+    val back = rememberPredictiveBack(enabled = backEnabled, onBack = onCollapse)
+    // Pull-down to close, following the finger; reset on entry so a rapid re-open never keeps a stale offset
+    val pull = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { pull.snapTo(0f) }
+    val landscapeControlsScroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var heightPx by remember { mutableFloatStateOf(0f) }
+    val cornerPx = with(LocalDensity.current) { 28.dp.toPx() }
+
+    val canPullToCollapse by remember(landscapeControlsScroll) {
+        androidx.compose.runtime.derivedStateOf { landscapeControlsScroll.value == 0 }
     }
     val groundColor = palette.ground
     Box(
@@ -396,7 +475,7 @@ fun FullScreenPlayer(
             .background(groundColor)
             .draggable(
                 orientation = Orientation.Vertical,
-                enabled = !showQueue && !lyricsOpen && canPullToCollapse,
+                enabled = pullEnabled && canPullToCollapse,
                 state = rememberDraggableState { delta ->
                     scope.launch { pull.snapTo((pull.value + delta).coerceAtLeast(0f)) }
                 },
@@ -406,38 +485,39 @@ fun FullScreenPlayer(
                 }
             )
     ) {
-        // Living background: the app tint and (Android 12+) the cover itself, blurred; then a vignette
-        // around the cover and a fade to the ground under the controls
-        HiFiBackdrop(coverUrl = if (track.isRadio) null else track.coverUri.toCoverUrl(CoverSize.Small), bottomFade = false)
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val vignette = Brush.radialGradient(
-                        0.3f to Color.Transparent,
-                        1f to groundColor.copy(alpha = 0.80f),
-                        center = Offset(size.width / 2f, size.height * 0.3f),
-                        radius = maxOf(size.width, size.height) * 0.62f
-                    )
-                    val fade = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        1f to groundColor,
-                        startY = size.height * 0.45f,
-                        endY = size.height * 0.84f
-                    )
-                    onDrawBehind {
-                        drawRect(vignette)
-                        drawRect(fade)
+        // The AMOLED panel already has a solid black background.
+        if (!palette.isDark) {
+            HiFiBackdrop(coverUrl = coverUrl, bottomFade = false)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val vignette = Brush.radialGradient(
+                            0.3f to Color.Transparent,
+                            1f to groundColor.copy(alpha = 0.80f),
+                            center = Offset(size.width / 2f, size.height * 0.3f),
+                            radius = maxOf(size.width, size.height) * 0.62f
+                        )
+                        val fade = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to groundColor,
+                            startY = size.height * 0.45f,
+                            endY = size.height * 0.84f
+                        )
+                        onDrawBehind {
+                            drawRect(vignette)
+                            drawRect(fade)
+                        }
                     }
-                }
-        )
+            )
+        }
 
         if (isLandscape) BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
-            val isStrip = maxHeight - 24.dp < PLAYER_STRIP_HEIGHT && maxWidth - 48.dp >= PLAYER_STRIP_MIN_WIDTH
+            val isStrip = stripTitle != null && stripControls != null && maxHeight - 24.dp < PLAYER_STRIP_HEIGHT && maxWidth - 48.dp >= PLAYER_STRIP_MIN_WIDTH
             val tightLandscape = !isStrip && maxWidth < 460.dp
             val vPad = if (isStrip && maxHeight < 230.dp) 4.dp else if (tightLandscape) 6.dp else 12.dp
             val hPad = if (tightLandscape) 12.dp else 24.dp
@@ -461,31 +541,10 @@ fun FullScreenPlayer(
                 if (!coverOnRight) stripCover()
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceEvenly) {
                     header()
-                    TitleRow(
-                        track = track,
-                        direction = direction,
-                        compact = true,
-                        onAddToPlaylist = onAddToPlaylist,
-                        onTrackWave = onTrackWave,
-                        offline = offline,
-                        onDownloadClick = onDownloadClick,
-                        lyrics = lyrics,
-                        lyricsOpen = lyricsOpen,
-                        onLyrics = { lyricsOpen = !lyricsOpen },
-                        repeatMode = repeatMode,
-                        onCycleRepeat = onCycleRepeat,
-                        shuffled = shuffled,
-                        onToggleShuffle = onToggleShuffle,
-                        showRepeatAndShuffle = showRepeatAndShuffle,
-                        strip = true
-                    )
-                    if (track.isRadio) HiFiLiveLine(height = 34f) else PlayerTimeline(progress, durationMs, isPlaying, onSeekTo, height = 34f)
+                    stripTitle()
                 }
                 Box(Modifier.width(PLAYER_STRIP_CONTROLS)) {
-                    PlayerControls(
-                        isPlaying = isPlaying, isLiked = isLiked, isRadio = track.isRadio, canReact = !track.isLocal, compact = true,
-                        onDislike = onDislikeClick, onPrev = onPrevClick, onPlayPause = onPlayPauseClick, onNext = onNextClick, onLike = onToggleLike
-                    )
+                    stripControls()
                 }
                 if (coverOnRight) stripCover()
             } else Row(
@@ -493,7 +552,7 @@ fun FullScreenPlayer(
                 horizontalArrangement = Arrangement.spacedBy(colGap),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val scrollableControls = innerHeight < PLAYER_STRIP_HEIGHT
+                val scrollableControls = scrollDetails || innerHeight < PLAYER_STRIP_HEIGHT
                 val controls = @Composable {
                     Column(
                         Modifier
@@ -507,48 +566,26 @@ fun FullScreenPlayer(
                         header()
                         if (scrollableControls) Spacer(Modifier.height(6.dp)) else Spacer(Modifier.weight(1f))
                         details(true, tightLandscape)
+                        if (scrollDetails) footer()
                     }
                 }
                 val coverBox = @Composable { cover(Modifier.size(coverSide)) }
                 if (coverOnRight) { controls(); coverBox() } else { coverBox(); controls() }
             }
             }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    // A phone's width on a phone; wider on a tablet, so the cover grows with the screen
-                    .widthIn(max = com.korenskoy.yandexmusic.presentation.hifi.Adaptive.standingColumn(com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp))
-                    .align(Alignment.TopCenter)
-                    .safeDrawingPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)
-            ) {
+        } else if (scrollDetails && com.korenskoy.yandexmusic.utils.currentWindowSizeDp().heightDp < 600) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(landscapeControlsScroll).padding(16.dp)) {
                 header()
-                cover(Modifier.weight(1f).fillMaxWidth().padding(top = 20.dp, start = 22.dp, end = 22.dp))
-                Spacer(Modifier.height(22.dp))
-                details(false, false)
-                if (!track.isRadio) {
-                    Spacer(Modifier.height(20.dp))
-                    // The plate's place is kept while the queue loads, so the controls do not jump
-                    if (nextTrack != null) NextPlate(nextTrack, onClick = { showQueue = true })
-                    else Spacer(Modifier.height(64.dp))
-                }
+                cover(Modifier.fillMaxWidth().height(130.dp))
+                details(true, false)
+                footer()
+            }
+        } else {
+            StandingPlayerColumn(header = header, cover = cover, details = { details(false, false) }) {
+                footer()
             }
         }
-
-        QueueSheet(
-            visible = showQueue,
-            split = split,
-            isPlaying = isPlaying,
-            sourceLabel = sourceLabel,
-            isFetchingMore = isFetchingMoreQueue,
-            fullHeight = isLandscape,
-            onDismiss = { showQueue = false },
-            onTrackSelect = onTrackSelect,
-            onRemove = onRemoveFromQueue,
-            onMove = onMoveInQueue,
-            onLoadMore = onLoadMoreQueue
-        )
+        overlay()
     }
 }
 
@@ -576,4 +613,30 @@ private fun rememberTrackDirection(trackId: String, queueIndex: Int): Int {
         last[0] = queueIndex
         d
     }
+}
+
+
+/** The portrait geometry of both full players; changes to music spacing apply to podcasts too. */
+@Composable
+internal fun androidx.compose.foundation.layout.BoxScope.StandingPlayerColumn(
+    header: @Composable () -> Unit,
+    cover: @Composable (Modifier) -> Unit,
+    details: @Composable () -> Unit,
+    footer: @Composable () -> Unit
+) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    // A phone's width on a phone; wider on a tablet, so the cover grows with the screen
+                    .widthIn(max = com.korenskoy.yandexmusic.presentation.hifi.Adaptive.standingColumn(com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp))
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)
+            ) {
+                header()
+                cover(Modifier.weight(1f).fillMaxWidth().padding(top = 20.dp, start = 22.dp, end = 22.dp))
+                Spacer(Modifier.height(22.dp))
+                details()
+                footer()
+            }
 }

@@ -62,11 +62,11 @@ class LandscapeDockInstrumentedTest {
             assertTrue("tabs", waitFor(15_000) { device.findObject(By.desc("Волна")) != null })
             // A head unit is on its side from the start
             if (device.displayWidth < device.displayHeight) device.setOrientationLeft()
-            assertTrue("on its side", waitFor(10_000) { device.displayWidth > device.displayHeight && device.findObject(By.desc("В авто")) != null })
+            assertTrue("on its side", waitFor(10_000) { device.displayWidth > device.displayHeight && device.findObject(By.desc("Радио")) != null })
             Thread.sleep(800)
             device.executeShellCommand("screencap -p /data/local/tmp/dock_wave.png")
 
-            val tabs = listOf("Волна", "Поиск", "Музыка", "Радио", "В авто").map(::bounds)
+            val tabs = listOf("Волна", "Поиск", "Музыка", "Радио").map(::bounds)
             val row = tabs.first().centerY()
             tabs.forEach { assertTrue("all tabs in one row: $tabs", abs(it.centerY() - row) <= 2) }
             assertEquals("from left to right", tabs.sortedBy { it.left }, tabs)

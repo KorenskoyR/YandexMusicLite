@@ -17,8 +17,6 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.AiMarksUi
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
@@ -141,22 +139,6 @@ class ScreenshotsAiTest {
             )
         }
         snapScreen("v1142_ai_menu")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun theMarkInTheCar() {
-        show {
-            CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
-                CarScreen(
-                    currentTrack = aiTrack, isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = {},
-                    onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                    onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = true, progress = { 82_000L }, durationMs = 215_000,
-                    upcoming = liked.drop(2), source = PlaylistSource.VIBE, initialQueueOpen = true, onOpenSettings = {}, onVoiceSearch = {}
-                )
-            }
-        }
-        snapScreen("v1142_ai_car")
     }
 
     // A tall screen shows the whole page

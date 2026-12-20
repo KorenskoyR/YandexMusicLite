@@ -18,8 +18,6 @@ import com.korenskoy.yandexmusic.presentation.auth.PhoneSignInState
 import com.korenskoy.yandexmusic.presentation.main.QuickNote
 import com.korenskoy.yandexmusic.presentation.main.QuickMark
 import com.korenskoy.yandexmusic.presentation.main.QuickAdd
-import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
-import com.korenskoy.yandexmusic.domain.model.CarLayout
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
@@ -56,9 +54,6 @@ import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
-import com.korenskoy.yandexmusic.presentation.car.CarRadio
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -158,7 +153,6 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
                     CompositionLocalProvider(
                         LocalArtworkTint provides tint,
                         LocalLyrics provides lyrics,
-                        LocalCarClock provides { FIXED_TIME },
                         LocalLinkState provides LinkState.GOOD
                     ) {
                         Box(Modifier.fillMaxSize()) {
@@ -206,48 +200,6 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
             onShareClick = {},
             isOriginalVersion = repeatAndShuffle
         )
-    }
-
-    private fun car(
-        source: PlaylistSource = PlaylistSource.VIBE,
-        tune: Boolean = false,
-        queue: Boolean = false,
-        lyricsOpen: Boolean = false,
-        shuffled: Boolean = false,
-        onRadio: Boolean = false,
-        stationsOpen: Boolean = false,
-        playlistsOpen: Boolean = false,
-        layout: CarLayout = CarLayout.AUTO,
-        wheelOnLeft: Boolean = true,
-        underCover: com.korenskoy.yandexmusic.domain.model.CarUnderCover = com.korenskoy.yandexmusic.domain.model.CarUnderCover.QUEUE,
-        darkTheme: Boolean = true,
-        repeatMode: RepeatMode = RepeatMode.OFF
-    ) = show(darkTheme = darkTheme) {
-        val stations = RadioRepository(ApplicationProvider.getApplicationContext()).getBuiltinStations()
-        val radio = CarRadio(stations, setOf(stations[0].id, stations[3].id, stations[9].id, stations[14].id), onAir = stations[0].id, onPlay = {}, onToggleFavourite = {})
-        val station = TrackDetailsDto(
-            id = JsonPrimitive("radio_${stations[0].id}"), title = stations[0].name,
-            artists = listOf(ArtistDto(name = "Прямой эфир • ${stations[0].frequency}")), durationMs = 0, isRadio = true
-        )
-        val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        CarScreen(
-            currentTrack = if (onRadio) station else tracks[1], isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = {},
-            onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-            onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = landscape, progress = { 82_000L }, durationMs = 215_000,
-            upcoming = tracks.drop(2), source = source, initialTuneOpen = tune, initialQueueOpen = queue, initialLyricsOpen = lyricsOpen,
-            shuffled = shuffled, onOpenSettings = {}, onVoiceSearch = {}, waveTuning = WaveTuning(),
-            radio = radio, initialStationsOpen = stationsOpen, isLiked = onRadio,
-            playlists = carPlaylists(tracks[1].idString), initialPlaylistsOpen = playlistsOpen, layout = layout,
-            steeringWheelOnLeft = wheelOnLeft, underCover = underCover, repeatMode = repeatMode, onShareClick = {}
-        )
-    }
-
-    /** Five playlists, each row in another state, and the note at the bottom: the fullest the panel gets. */
-    private fun carPlaylists(trackId: String): CarPlaylists {
-        val names = listOf("Рок", "Русское и очень длинное название для проверки", "Спокойное", "Для пробежки", "В дорогу")
-        val own = names.mapIndexed { i, name -> UserPlaylistDto(kind = JsonPrimitive(1003 + i), title = name, trackCount = 10 * i + 1, revision = 1) }
-        val marks = mapOf("1003" to QuickMark.ADDED, "1004" to QuickMark.ALREADY, "1005" to QuickMark.WAITING, "1006" to QuickMark.ADDING)
-        return CarPlaylists(own, QuickAdd(trackId, marks, QuickNote("Добавится в «Спокойное», когда появится связь", 0)), onOpen = {}, onAdd = { _, _ -> }, onCreate = { _, _ -> })
     }
 
     private fun waiting() = PhoneSignInState.Waiting(
@@ -338,27 +290,9 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
                     )
                 }
             }
-            "car" -> car()
-            "car_tune" -> car(tune = true)
-            "car_queue" -> car(queue = true)
-            "car_lyrics" -> car(lyricsOpen = true)
-            "car_liked" -> car(source = PlaylistSource.LIBRARY, shuffled = true)
-            "car_radio" -> car(source = PlaylistSource.RADIO, onRadio = true)
-            "car_stations" -> car(source = PlaylistSource.RADIO, onRadio = true, stationsOpen = true)
-            "car_playlists" -> car(playlistsOpen = true)
-            "car_three" -> car(layout = CarLayout.THREE)
+
             // The wheel on the right: every car layout and panel mirrored, the player's cover on the other side
-            "car_right" -> car(wheelOnLeft = false)
-            "car_tune_right" -> car(tune = true, wheelOnLeft = false)
-            "car_queue_right" -> car(queue = true, wheelOnLeft = false)
-            "car_lyrics_right" -> car(lyricsOpen = true, wheelOnLeft = false)
-            "car_liked_right" -> car(source = PlaylistSource.LIBRARY, shuffled = true, wheelOnLeft = false)
-            "car_radio_right" -> car(source = PlaylistSource.RADIO, onRadio = true, wheelOnLeft = false)
-            "car_stations_right" -> car(source = PlaylistSource.RADIO, onRadio = true, stationsOpen = true, wheelOnLeft = false)
-            "car_playlists_right" -> car(playlistsOpen = true, wheelOnLeft = false)
-            "car_three_right" -> car(layout = CarLayout.THREE, wheelOnLeft = false)
-            "car_next" -> car(underCover = com.korenskoy.yandexmusic.domain.model.CarUnderCover.NEXT)
-            "car_next_right" -> car(wheelOnLeft = false, underCover = com.korenskoy.yandexmusic.domain.model.CarUnderCover.NEXT)
+
             "account_management" -> show {
                 val accs = listOf(
                     com.korenskoy.yandexmusic.domain.model.UserAccount("1", "ivan.petrov", "Иван Петров", "tok1", hasPlus = true),
@@ -549,8 +483,8 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
             }
             "player_repeat" -> player(lyricsOpen = false, repeatAndShuffle = true)
             "player_light" -> player(lyricsOpen = false, darkTheme = false, repeatAndShuffle = true)
-            "car_repeat" -> car(source = PlaylistSource.LIBRARY, shuffled = true, repeatMode = RepeatMode.ALL)
-            "car_light" -> car(source = PlaylistSource.LIBRARY, shuffled = true, darkTheme = false, repeatMode = RepeatMode.ONE)
+
+
             "search_topchart" -> show {
                 SearchScreen(
                     query = "", onQueryChange = {}, results = emptyList(), weeklyHits = tracks, topChart = tracks, trendTracks = tracks,
@@ -640,7 +574,7 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
                 )
             }
             "wave_tune_light" -> show(darkTheme = false) { WaveTuneSheet(WaveTuning(), onChange = {}, onDismiss = {}) }
-            "car_tune_light" -> car(tune = true, darkTheme = false)
+
             "share_track" -> show(darkTheme = true) { com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(tracks[1], onDismiss = {}) }
             "share_track_light" -> show(darkTheme = false) { com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(tracks[1], onDismiss = {}) }
             "update_light" -> show(darkTheme = false) {
@@ -715,18 +649,14 @@ internal object LayoutAuditMatrix {
     private val SCREENS = listOf(
         "wave_paused", "wave_playing", "wave_mini", "wave_tune", "player", "player_lyrics", "track_menu", "mini_player",
         "settings_root", "settings_interface", "settings_playback", "library", "search", "radio",
-        "car", "car_tune", "car_queue", "car_lyrics", "car_liked", "car_radio", "car_stations",
-        "car_playlists", "car_three", "car_right", "car_tune_right", "car_queue_right", "car_lyrics_right",
-        "car_liked_right", "car_radio_right", "car_stations_right", "car_playlists_right", "car_three_right",
-        "car_next", "car_next_right", "account_management", "startup_account_picker", "quality_details",
+        "account_management", "startup_account_picker", "quality_details",
         "crash_log", "playlist_name_dialog", "voice_listening", "queue_sheet", "playlist_screen",
         "catalog_album", "local_music",
         "player_right", "player_lyrics_right", "auth_strip", "auth_code", "settings_drives", "settings_no_drive",
         "settings_about", "settings_support", "no_plus", "update_failed", "equalizer",
-        "player_repeat", "player_light", "car_repeat", "car_light", "search_topchart", "search_light",
+        "player_repeat", "player_light", "search_topchart", "search_light",
         "settings_schedule", "settings_light", "radio_light", "tamper_dark", "tamper_light",
-        "playback_journal", "playback_journal_light", "wave_tune_light", "car_tune_light",
-        "share_track", "share_track_light", "update_light", "account_management_light", "equalizer_light"
+        "playback_journal", "playback_journal_light", "wave_tune_light", "share_track", "share_track_light", "update_light", "account_management_light", "equalizer_light"
     )
 
     private val FALLBACK_SIZES = listOf(

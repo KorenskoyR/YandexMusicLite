@@ -1,6 +1,10 @@
 package com.korenskoy.yandexmusic.data.player
 
 import android.util.Log
+import com.korenskoy.yandexmusic.data.podcast.PodcastDownloads
+import com.korenskoy.yandexmusic.data.podcast.PodcastHistoryEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.korenskoy.yandexmusic.data.download.OfflineCollections
 import com.korenskoy.yandexmusic.data.download.OfflineRules
 import kotlinx.coroutines.CancellationException
@@ -41,6 +45,8 @@ class MediaLibraryTree @Inject constructor(
     private val voiceSearch: VoiceSearch,
     private val playlistsRepository: UserPlaylistsRepository,
     private val offlineCollections: OfflineCollections,
+    private val podcasts: PodcastPlayback,
+    private val podcastDownloads: PodcastDownloads,
     private val localMusic: LocalMusicRepository
 ) {
     fun root(): MediaItem = folder(ROOT_ID, context.getString(R.string.app_name), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
@@ -64,16 +70,22 @@ class MediaLibraryTree @Inject constructor(
         }
         return when (parentId) {
             ROOT_ID -> listOf(
-                playable(
-                    WAVE_ID, context.getString(R.string.auto_my_wave), context.getString(R.string.auto_my_wave_subtitle),
-                    artwork = resourceUri(R.drawable.ic_notification), mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION
-                ),
-                folder(LIKED_ID, context.getString(R.string.auto_liked), MediaMetadata.MEDIA_TYPE_PLAYLIST),
+                folder(MUSIC_ID, context.getString(R.string.tab_music), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
                 folder(DOWNLOADED_ID, context.getString(R.string.auto_downloaded), MediaMetadata.MEDIA_TYPE_PLAYLIST),
-                folder(PLAYLISTS_ID, context.getString(R.string.auto_playlists), MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
                 folder(RADIO_ID, context.getString(R.string.auto_radio), MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS)
-                    .withExtras(Bundle().apply { putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_GRID) })
+                    .withExtras(Bundle().apply { putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_GRID) }),
+                folder(PODCASTS_ID, context.getString(R.string.tab_podcasts), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
             )
+            MUSIC_ID -> listOf(
+                playable(WAVE_ID, context.getString(R.string.auto_my_wave), context.getString(R.string.auto_my_wave_subtitle),
+                    resourceUri(R.drawable.ic_notification), MediaMetadata.MEDIA_TYPE_RADIO_STATION),
+                folder(LIKED_ID, context.getString(R.string.auto_liked), MediaMetadata.MEDIA_TYPE_PLAYLIST),
+                folder(PLAYLISTS_ID, context.getString(R.string.auto_playlists), MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS)
+            )
+            PODCASTS_ID -> podcastEntries().map { entry ->
+                playable(PODCAST_PREFIX + PodcastDownloads.keyFor(entry), entry.episode.title, entry.feedTitle,
+                    null, MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+            }
             LIKED_ID -> libraryRepository.likedTracks.value.map { trackItem(LIKED_PREFIX, it) }
             // With music on the device: what the app downloaded and the device's own, side by side
             DOWNLOADED_ID -> if (localMusic.current().tracks.isEmpty()) {
@@ -114,6 +126,8 @@ class MediaLibraryTree @Inject constructor(
     suspend fun item(mediaId: String): MediaItem? {
         if (mediaId == ROOT_ID) return root()
         val parent = when {
+            mediaId.startsWith(PODCAST_PREFIX) -> PODCASTS_ID
+            mediaId == WAVE_ID || mediaId == PLAYLISTS_ID || mediaId == LIKED_ID -> MUSIC_ID
             mediaId.startsWith(PLAYLIST_TRACK_PREFIX) ->
                 PLAYLIST_PREFIX + mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).substringBefore('/')
             mediaId.startsWith(PLAYLIST_PREFIX) -> PLAYLISTS_ID
@@ -137,6 +151,11 @@ class MediaLibraryTree @Inject constructor(
      * @return null for an id this tree does not know.
      */
     suspend fun startAction(mediaId: String, searchQuery: String? = null): (() -> Unit)? {
+        if (mediaId.startsWith(PODCAST_PREFIX)) {
+            val key = mediaId.removePrefix(PODCAST_PREFIX)
+            val entry = podcastEntries().firstOrNull { PodcastDownloads.keyFor(it) == key } ?: return null
+            return { podcasts.play(entry.episode, entry.feedUrl, entry.feedTitle) }
+        }
         libraryRepository.loadCached()
         val liked = libraryRepository.likedTracks.value
         return when {
@@ -215,6 +234,14 @@ class MediaLibraryTree @Inject constructor(
         artwork = null,
         mediaType = MediaMetadata.MEDIA_TYPE_MUSIC
     )
+
+    /** Only entries already known to this app, never an externally supplied feed or media URI. */
+    private suspend fun podcastEntries(): List<PodcastHistoryEntry> {
+        val downloads = podcastDownloads.readyEntries()
+        return withContext(Dispatchers.IO) {
+            (podcasts.history.value + downloads).distinctBy { PodcastDownloads.keyFor(it) }.take(100)
+        }
+    }
 
     private fun sourceLabel(source: LocalSource): String = context.getString(
         when (source) {
@@ -295,6 +322,9 @@ class MediaLibraryTree @Inject constructor(
     private fun resourceUri(resId: Int): Uri = "android.resource://${BuildConfig.APPLICATION_ID}/$resId".toUri()
 
     companion object {
+        const val MUSIC_ID = "music"
+        const val PODCASTS_ID = "podcasts"
+        private const val PODCAST_PREFIX = "podcast/"
         const val ROOT_ID = "root"
         const val WAVE_ID = "wave"
         const val LIKED_ID = "liked"

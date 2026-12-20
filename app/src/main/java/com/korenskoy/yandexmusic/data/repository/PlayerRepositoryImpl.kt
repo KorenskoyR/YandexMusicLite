@@ -4,6 +4,8 @@ import androidx.media3.common.Format
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import com.korenskoy.yandexmusic.domain.repository.MusicRateKind
+import com.korenskoy.yandexmusic.domain.repository.musicFileAverageKbps
 import com.korenskoy.yandexmusic.domain.repository.DetectedAudioFormat
 import com.korenskoy.yandexmusic.domain.repository.TrackBoost
 import com.korenskoy.yandexmusic.data.player.BoostConfig
@@ -271,7 +273,22 @@ class PlayerRepositoryImpl(
                     journal.recordUnderrun(title, bufferSizeMs = bufferMs, elapsedSinceLastFeedMs = feedMs)
                 },
                 onStandbyOutputOpened = outputMonitor::markStandbyOpened,
-                onDetectedFormat = { _detectedAudioFormat.value = it }
+                onDetectedFormat = { fmt ->
+                    _detectedAudioFormat.value = fmt
+                    val item = player.currentMediaItem
+                    val uri = item?.localConfiguration?.uri
+                    val duration = player.duration
+                    if (fmt.codec == "FLAC" && fmt.bitrateKbps == 0 && uri?.scheme == "file" && duration > 0) {
+                        val path = uri.path
+                        if (path != null) scope.launch {
+                            val length = withContext(Dispatchers.IO) { runCatching { java.io.File(path).length() }.getOrDefault(0L) }
+                            val rate = musicFileAverageKbps(length, duration)
+                            if (rate != null && player === activePlayer && player.currentMediaItem == item && _detectedAudioFormat.value == fmt) {
+                                _detectedAudioFormat.value = fmt.copy(bitrateKbps = rate, rateKind = MusicRateKind.FILE_AVERAGE)
+                            }
+                        }
+                    }
+                }
             )
         )
         player.addListener(
@@ -945,16 +962,29 @@ internal fun resolveDetectedAudioFormat(
     bitrateBps: Int,
     averageBitrateBps: Int,
     bytesLoaded: Long = -1L,
-    durationMs: Long = -1L
+    durationMs: Long = -1L,
+    containerMimeType: String? = null
 ): DetectedAudioFormat? {
-    val codec = when {
-        mimeType.isNullOrBlank() -> "MP3"
-        mimeType.contains("mpeg", ignoreCase = true) || mimeType.contains("mp3", ignoreCase = true) -> "MP3"
-        mimeType.contains("flac", ignoreCase = true) -> "FLAC"
-        mimeType.contains("mp4a", ignoreCase = true) || mimeType.contains("aac", ignoreCase = true) -> "AAC"
-        mimeType.contains("opus", ignoreCase = true) -> "OPUS"
-        mimeType.contains("vorbis", ignoreCase = true) || mimeType.contains("ogg", ignoreCase = true) -> "OGG"
-        else -> mimeType.substringAfter('/').uppercase().take(6).ifBlank { "AUDIO" }
+    val codec = when (mimeType?.substringBefore(';')?.trim()?.lowercase()) {
+        "audio/mpeg", "audio/mp3", "audio/x-mp3" -> "MP3"
+        "audio/flac", "audio/x-flac" -> "FLAC"
+        "audio/mp4a-latm", "audio/aac", "audio/aacp", "audio/x-aac" -> "AAC"
+        "audio/opus" -> "OPUS"
+        "audio/vorbis" -> "VORBIS"
+        "audio/alac" -> "ALAC"
+        else -> return null // A container, PCM output or missing MIME does not identify the input codec.
+    }
+    if (codec == "FLAC") {
+        val container = when (containerMimeType?.substringBefore(';')?.trim()?.lowercase()) {
+            "audio/mp4", "video/mp4", "application/mp4" -> "MP4"
+            "audio/flac", "audio/x-flac" -> "FLAC"
+            else -> null
+        }
+        val avg = averageBitrateBps.takeIf { it > 0 }
+        val peak = bitrateBps.takeIf { it > 0 }
+        val kbps = (((avg ?: peak ?: 0).toLong() + 500L) / 1000L).toInt()
+        return DetectedAudioFormat(trackId, codec, kbps, container,
+            if (avg == null && peak != null) MusicRateKind.PEAK else MusicRateKind.REPORTED)
     }
     val rawKbps = when {
         averageBitrateBps > 0 -> (averageBitrateBps + 500) / 1000
@@ -962,7 +992,7 @@ internal fun resolveDetectedAudioFormat(
         bytesLoaded > 0L && durationMs > 5_000L -> ((bytesLoaded * 8L) / durationMs).toInt()
         else -> 0
     }
-    if (rawKbps <= 0) return if (codec == "FLAC") DetectedAudioFormat(trackId, codec, 0) else null
+    if (rawKbps <= 0) return DetectedAudioFormat(trackId, codec, 0)
     val nearest = STANDARD_BITRATES_KBPS.minByOrNull { abs(it - rawKbps) }
     val snapped = if (nearest != null && abs(nearest - rawKbps) <= 12) nearest else rawKbps
     return DetectedAudioFormat(trackId, codec, snapped)
@@ -1005,9 +1035,10 @@ private fun buildPlayerAnalyticsListener(
         val trackId = player.currentMediaItem?.mediaId ?: currentTrackIdProvider() ?: return
         resolveDetectedAudioFormat(
             trackId = trackId,
-            mimeType = format.sampleMimeType ?: format.containerMimeType,
+            mimeType = format.sampleMimeType,
             bitrateBps = format.bitrate,
-            averageBitrateBps = format.averageBitrate
+            averageBitrateBps = format.averageBitrate,
+            containerMimeType = format.containerMimeType
         )?.let(onDetectedFormat)
     }
 
@@ -1019,14 +1050,13 @@ private fun buildPlayerAnalyticsListener(
         if (!isActive()) return
         if (detectedFormatProvider()?.trackId == player.currentMediaItem?.mediaId) return
         val trackId = player.currentMediaItem?.mediaId ?: currentTrackIdProvider() ?: return
-        val fmt = mediaLoadData.trackFormat
+        val fmt = mediaLoadData.trackFormat ?: return
         resolveDetectedAudioFormat(
             trackId = trackId,
-            mimeType = fmt?.sampleMimeType ?: fmt?.containerMimeType ?: "audio/mpeg",
-            bitrateBps = fmt?.bitrate ?: Format.NO_VALUE,
-            averageBitrateBps = fmt?.averageBitrate ?: Format.NO_VALUE,
-            bytesLoaded = loadEventInfo.bytesLoaded,
-            durationMs = player.duration
+            mimeType = fmt.sampleMimeType,
+            bitrateBps = fmt.bitrate,
+            averageBitrateBps = fmt.averageBitrate,
+            containerMimeType = fmt.containerMimeType
         )?.let(onDetectedFormat)
     }
 }

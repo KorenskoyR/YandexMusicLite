@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 13+ themed icon: the note glyph, inset into the adaptive-icon safe zone -->
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_notification"
-    android:inset="28%" />
+<!-- Theme-tinted Я and headphones, centered within the safe area. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M44,56 L36,72 H43 L52,58 H58 V72 H65 V36 H52 C43,36 38,40 38,47 C38,51 40,54 44,56 Z M52,42 H58 V52 H52 C47,52 45,50 45,47 C45,44 47,42 52,42 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M29,53 V47 C29,33 40,25 54,25 C68,25 79,33 79,47 V53" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M30,49 C26,49 24,52 24,55 V62 C24,66 26,68 30,68 H33 V49 Z M78,49 C82,49 84,52 84,55 V62 C84,66 82,68 78,68 H75 V49 Z" />
+</vector>

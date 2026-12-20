@@ -45,7 +45,7 @@ class StreamVariantsTest {
 
     @Test
     fun betterDecidesWhetherADownloadIsUpgraded() {
-        val q = TrackPreloadManager::StreamQuality
+        val q = { codec: String, bitrate: Int -> TrackPreloadManager.StreamQuality(codec, bitrate) }
         // Lossless beats any lossy stream
         assertTrue(StreamVariants.isBetter(q("flac", 1411), q("mp3", 320)))
         assertTrue(StreamVariants.isBetter(q("flac-mp4", 0), q("mp3", 320)))

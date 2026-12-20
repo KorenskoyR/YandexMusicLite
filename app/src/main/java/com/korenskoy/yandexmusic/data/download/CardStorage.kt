@@ -12,8 +12,6 @@ import android.os.Environment
 import android.os.StatFs
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.system.ErrnoException
-import android.system.OsConstants
 import android.util.Base64
 import android.util.Log
 import androidx.annotation.OptIn
@@ -82,7 +80,9 @@ class CardStorage(
      */
     fun cardRoot(): File? {
         cardRootOverride?.let { return it() }
-        chosen.value?.let { return File(it).takeIf(::writableDir) }
+        chosen.value?.let { selected ->
+            return drives().firstOrNull { it.path == selected }?.let { File(it.path) }?.takeIf(::writableDir)
+        }
         return defaultRoot()
     }
 
@@ -101,60 +101,6 @@ class CardStorage(
     fun rootIsUsb(): Boolean {
         val root = cardRoot()?.path ?: return false
         return drives().firstOrNull { it.path == root }?.usb ?: RemovableDrives.isUsb(null, root)
-    }
-
-    /**
-     * A path typed by the user: on a drive the app knows, its own folder there; any other folder — a folder of
-     * the app's made in it, or Android/data/<pkg>/files fallback when direct root write is blocked by Scoped Storage.
-     */
-    fun check(input: String): PathCheck {
-        val path = RemovableDrives.normalize(input) ?: return PathCheck.NotFound
-        RemovableDrives.driveFor(path, drives())?.let { return PathCheck.Ok(it.path, it.freeBytes) }
-        val base = File(path)
-        if (!base.isDirectory) return PathCheck.NotFound
-        val folder = File(base, RemovableDrives.FOLDER)
-        val directResult = probeDetailed(folder, base)
-        if (directResult is PathCheck.Ok) return directResult
-        if (directResult == PathCheck.PermissionNeeded && !RemovableDrives.isAppFolder(path)) {
-            val appFolder = File(base, "Android/data/${context.packageName}/files")
-            if (probeDetailed(appFolder, base) is PathCheck.Ok) {
-                return PathCheck.Ok(appFolder.path, free(appFolder))
-            }
-        }
-        return directResult
-    }
-
-    /** Candidate removable mount points (System drives + /storage & /mnt scan), excluding already selected path. */
-    fun candidatePaths(): List<String> {
-        val known = drives().map { RemovableDrives.volumeRoot(it.path) }
-        val discovered = RemovableDrives.discoverMountPoints()
-        val currentRoot = cardRoot()?.path?.let(RemovableDrives::volumeRoot)
-        return (known + discovered)
-            .distinct()
-            .filter { candidate -> currentRoot == null || RemovableDrives.volumeRoot(candidate) != currentRoot }
-    }
-
-    internal fun probeDetailed(dir: File, fallbackBase: File? = dir.parentFile): PathCheck {
-        return try {
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                // mkdirs() swallows ErrnoException; probe parent or dir directly to surface EACCES/EROFS/ENOSPC.
-                val target = if (dir.isDirectory) dir else fallbackBase ?: return PathCheck.NotWritable
-                val probeFile = File(target, ".write-check-${System.nanoTime()}")
-                probeFile.writeBytes(PROBE)
-                probeFile.delete()
-            }
-            val file = File(dir, ".write-check")
-            file.writeBytes(PROBE)
-            val read = file.readBytes()
-            file.delete()
-            if (read.contentEquals(PROBE)) PathCheck.Ok(dir.path, free(dir)) else PathCheck.NotWritable
-        } catch (e: SecurityException) {
-            Log.i(TAG, "Not allowed to write to $dir", e)
-            PathCheck.PermissionNeeded
-        } catch (e: IOException) {
-            Log.i(TAG, "Cannot write to $dir", e)
-            classifyIoError(e)
-        }
     }
 
     private fun writableDir(dir: File): Boolean = mounted(dir) && (dir.isDirectory || dir.mkdirs()) && dir.canWrite()
@@ -192,32 +138,8 @@ class CardStorage(
     companion object {
         const val TAG = "CardStorage"
         const val EXTENSION = "enc"
-        private val PROBE = byteArrayOf(0x59, 0x4D, 0x4C)
         private const val IV_BYTES = 16
 
-        /** Maps an IOException (or nested ErrnoException) into an actionable PathCheck diagnosis. */
-        internal fun classifyIoError(error: Throwable): PathCheck {
-            var cur: Throwable? = error
-            while (cur != null) {
-                if (cur is ErrnoException) {
-                    return when (cur.errno) {
-                        OsConstants.EROFS -> PathCheck.ReadOnly
-                        OsConstants.ENOSPC -> PathCheck.NoSpace
-                        OsConstants.EACCES, OsConstants.EPERM -> PathCheck.PermissionNeeded
-                        else -> PathCheck.NotWritable
-                    }
-                }
-                cur = cur.cause
-            }
-            val msg = error.message.orEmpty()
-            return when {
-                msg.contains("EROFS", ignoreCase = true) || msg.contains("Read-only file system", ignoreCase = true) -> PathCheck.ReadOnly
-                msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space left", ignoreCase = true) -> PathCheck.NoSpace
-                msg.contains("EACCES", ignoreCase = true) || msg.contains("EPERM", ignoreCase = true) ||
-                    msg.contains("Permission denied", ignoreCase = true) -> PathCheck.PermissionNeeded
-                else -> PathCheck.NotWritable
-            }
-        }
 
         /** Wraps [out] so what is written lands encrypted; writes the IV first. */
         fun encrypting(key: ByteArray, out: OutputStream): OutputStream {

@@ -6,8 +6,6 @@ import com.korenskoy.yandexmusic.data.player.PlaybackQueue
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.SessionButtons
 import com.korenskoy.yandexmusic.data.player.VoicePhrase
-import com.korenskoy.yandexmusic.presentation.car.CarSource
-import com.korenskoy.yandexmusic.presentation.car.carSourceOf
 import com.korenskoy.yandexmusic.presentation.local.durationText
 import com.korenskoy.yandexmusic.presentation.player.playerSourceLabelRes
 import kotlinx.coroutines.flow.first
@@ -154,7 +152,6 @@ class LocalMusicLogicTest {
         assertEquals("the drive's root first", null, folders.first().name)
         assertEquals("the same folder on two drives is two folders", 2, folders.count { it.name == "Rock" })
         assertEquals("by track number", listOf("А", "Б"), folders.first { it.key == "FLASH:Rock/" }.tracks.map { it.title })
-        assertEquals("the flash drive's folders first in the car", LocalSource.FLASH, LocalRules.carFolders(tracks, 3).map { it.source }.distinct().single())
         val artists = LocalRules.artists(listOf(track(1, "x", "Кино"), track(2, "y", null), track(3, "z", "кино")))
         assertEquals("one artist whatever the case, no artist last", listOf("Кино", null), artists.map { it.name })
     }
@@ -169,7 +166,6 @@ class LocalMusicLogicTest {
         assertEquals("content://media/external/audio/media/7", dto.localUri)
         assertNull("no artist page to open", dto.artists.single().idString)
         assertEquals("no like or dislike in the notification", emptyList<SessionButtons.Kind>(), SessionButtons.kindsFor(dto, liked = false))
-        assertEquals("the car lights «Скачанные»", CarSource.DOWNLOADED, carSourceOf(PlaylistSource.DEVICE, isRadio = false))
         assertEquals(com.korenskoy.yandexmusic.R.string.local_title, playerSourceLabelRes(PlaylistSource.DEVICE, isRadio = false))
         // A playlist of the device's music loops like any other
         assertEquals(com.korenskoy.yandexmusic.data.player.NextAction.PlayIndex(0), PlaybackQueue.nextAction(3, 2, PlaylistSource.DEVICE))

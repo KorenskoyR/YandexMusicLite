@@ -39,13 +39,13 @@ class UpdateRequestsTest {
     private val sent = mutableListOf<Request>()
 
     /** Answers instead of the network, after every interceptor of the client has run. */
-    private fun OkHttpClient.answering(body: String) = newBuilder()
+    private fun OkHttpClient.answering(body: String, code: Int = 200) = newBuilder()
         .addInterceptor(Interceptor { chain ->
             sent += chain.request()
             Response.Builder()
                 .request(chain.request())
                 .protocol(Protocol.HTTP_1_1)
-                .code(200)
+                .code(code)
                 .message("OK")
                 .body(body.toResponseBody("application/octet-stream".toMediaType()))
                 .build()
@@ -83,6 +83,7 @@ class UpdateRequestsTest {
         assertTrue("the answer is still read: $result", result is UpdateCheckResult.UpToDate)
         val request = sent.single()
         assertEquals("api.github.com", request.url.host)
+        assertEquals("/repos/djmustdie-png/YandexMusicLite/releases/latest", request.url.encodedPath)
         assertNull(request.header("Authorization"))
         assertNull(request.header("X-Yandex-Music-Client"))
         assertEquals("YandexMusicLite-Android", request.header("User-Agent"))
@@ -90,10 +91,18 @@ class UpdateRequestsTest {
     }
 
     @Test
+    fun unpublishedForkDoesNotFallBackToUpstream() = runBlocking {
+        val manager = GitHubUpdateManager(context, update.answering("{}", code = 404))
+
+        assertEquals(UpdateCheckResult.NoPublishedRelease, manager.checkForUpdates())
+        assertEquals(listOf(GitHubReleaseSource.API_URL), sent.map { it.url.toString() })
+    }
+
+    @Test
     fun downloadingTheApkSendsNoToken() = runBlocking {
         val manager = GitHubUpdateManager(context, update.answering("apk"))
 
-        val result = manager.downloadApk("https://github.com/KorenskoyR/YandexMusicLite/releases/download/v1/a.apk", APK_SHA256) {}
+        val result = manager.downloadApk("https://github.com/djmustdie-png/YandexMusicLite/releases/download/v1.0.0/YandexMusicLite.apk", APK_SHA256) {}
 
         assertEquals("the file still arrives and passes the checksum", "apk", result.getOrThrow().readText())
         val request = sent.single()

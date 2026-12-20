@@ -61,11 +61,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "YandexMusicLite.KorenskoyR"
+        applicationId = "dev.local.yandexmusiclite.amoled"
         minSdk = 25
         targetSdk = 36
-        versionCode = 71
-        versionName = "1.17.4"
+        versionCode = 101
+        versionName = "1.9.6.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -146,8 +146,6 @@ android {
         // 11, 13, 15, 16); Android 15 alone otherwise, so CI stays quick
         unitTests.all {
             it.systemProperty("robolectric.enabledSdks", providers.gradleProperty("auditSdks").getOrElse("35"))
-            // The report of «В авто»'s button sizes in millimetres (CarSizeReport), only when asked: -PcarSizeReport
-            it.systemProperty("carSizeReport", providers.gradleProperty("carSizeReport").map { "true" }.getOrElse("false"))
             // Android 16's runtime reaches into the JDK's file descriptors: allowed, or every test on it fails at setup
             it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
             val forks = providers.gradleProperty("testForks").map { it.toInt() }.getOrElse(1)
@@ -192,6 +190,7 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
     implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.datasource.okhttp)
 
     // Coroutines & Serialization
     implementation(libs.kotlinx.coroutines.core)

@@ -37,7 +37,7 @@ class BaselineProfileGenerator {
         device.waitForIdle()
     }
 
-    /** The tabs (Волна, Поиск, Музыка, Радио, В авто), a playlist and the player; skipped on the sign-in screen. */
+    /** The tabs (Волна, Поиск, Музыка, Радио), a playlist and the player; skipped on the sign-in screen. */
     @Test
     fun mainScreens() = rule.collect(
         packageName = PACKAGE,
@@ -65,10 +65,6 @@ class BaselineProfileGenerator {
         openTab("Радио")
         scrollList()
 
-        // The car screen: gauge, timeline and dock
-        openTab("В авто")
-        Thread.sleep(1_000)
-        device.pressBack()
 
         // The mini-player opens the full player, if anything is in the queue
         device.findObject(By.desc("Воспроизведение или пауза"))?.let {
@@ -101,6 +97,6 @@ class BaselineProfileGenerator {
     }
 
     private companion object {
-        const val PACKAGE = "YandexMusicLite.KorenskoyR"
+        const val PACKAGE = "dev.local.yandexmusiclite.amoled"
     }
 }

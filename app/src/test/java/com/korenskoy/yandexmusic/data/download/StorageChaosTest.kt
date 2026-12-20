@@ -72,40 +72,6 @@ class StorageChaosTest {
     }
 
     @Test
-    fun classifyIoErrorDistinguishesReadOnlyNoSpaceAndPermissions() {
-        assertEquals(PathCheck.ReadOnly, CardStorage.classifyIoError(IOException("ro", ErrnoException("open", OsConstants.EROFS))))
-        assertEquals(PathCheck.NoSpace, CardStorage.classifyIoError(IOException("full", ErrnoException("write", OsConstants.ENOSPC))))
-        assertEquals(PathCheck.PermissionNeeded, CardStorage.classifyIoError(IOException("denied", ErrnoException("open", OsConstants.EACCES))))
-        assertEquals(PathCheck.PermissionNeeded, CardStorage.classifyIoError(IOException("perm", ErrnoException("open", OsConstants.EPERM))))
-        assertEquals(PathCheck.ReadOnly, CardStorage.classifyIoError(IOException("Read-only file system")))
-        assertEquals(PathCheck.NotWritable, CardStorage.classifyIoError(IOException("unknown i/o error")))
-    }
-
-    @Test
-    fun probeDetailedAndCandidateFilterWorkForHeadUnits() {
-        val fakeStorage = File(tempRoot, "storage").apply { mkdirs() }
-        File(fakeStorage, "emulated").mkdirs()
-        File(fakeStorage, "self").mkdirs()
-        File(fakeStorage, "enc_emulated").mkdirs()
-        val udisk1 = File(fakeStorage, "udisk1").apply { mkdirs() }
-        val usb0 = File(fakeStorage, "USB_DISK0").apply { mkdirs() }
-
-        val discovered = RemovableDrives.filterCandidateMounts(fakeStorage.listFiles()?.toList().orEmpty())
-        assertEquals(listOf(usb0.path, udisk1.path).sorted(), discovered.sorted())
-        assertTrue(RemovableDrives.isUsb(null, "/storage/udisk1"))
-        assertTrue(RemovableDrives.isUsb(null, "/storage/otg1"))
-        assertTrue(RemovableDrives.isUsb(null, "/mnt/mass_storage/usb0"))
-
-        val card = testCard(context, udisk1, ByteArray(32) { 2 }, wanted = false)
-        assertEquals(PathCheck.NotFound, card.check("/definitely/missing/geely/udisk9"))
-        assertEquals("/storage/udisk1", RemovableDrives.normalize(" /storage/udisk1/ "))
-        val folder = File(udisk1, RemovableDrives.FOLDER)
-        val ok = card.probeDetailed(folder, udisk1)
-        assertTrue(ok is PathCheck.Ok)
-        assertEquals(folder.path, (ok as PathCheck.Ok).path)
-    }
-
-    @Test
     fun usbPutInvokesOneShotWriteExactlyOnceEvenWhenRenameDocumentUnsupported() {
         val tree = DocumentsContract.buildTreeDocumentUri(NoRenameProvider.AUTHORITY, "usb:YandexMusicLite")
         val usb = UsbStorage(context, flowOf(true), flowOf(tree.toString()))

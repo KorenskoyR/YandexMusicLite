@@ -57,12 +57,8 @@ data class StorageStatus(
     /** The encrypted downloads' folder (on a card or a flash drive) and whether it is a flash drive. */
     val cardPath: String? = null,
     val cardIsUsb: Boolean = false,
-    /** The answer about the last path typed by the user. */
-    val pathCheck: PathCheck? = null,
     /** Free bytes on internal storage (0L when StatFs cannot measure). */
     val internalFreeBytes: Long = 0L,
-    /** Candidate mount points discovered for manual selection on OEM head units. */
-    val candidatePaths: List<String> = emptyList(),
     /** Last user-facing storage / move / download error message. */
     val lastError: String? = null
 ) {
@@ -119,7 +115,6 @@ class DownloadStorage @Inject constructor(
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).resolveActivity(context.packageManager) != null
             val drives = card.drives()
             val cardPath = card.cardRoot()?.path
-            val candidates = card.candidatePaths()
             val internalFree = downloads.internalFreeBytes() ?: 0L
             _state.update {
                 it.copy(
@@ -137,7 +132,6 @@ class DownloadStorage @Inject constructor(
                     usbLabel = if (usbThere) usb.label() else null,
                     usbPickerStart = usb.pickerStart(),
                     internalFreeBytes = internalFree,
-                    candidatePaths = candidates
                 )
             }
             usb.invalidateCache()
@@ -189,15 +183,12 @@ class DownloadStorage @Inject constructor(
     /** Compact storage diagnostics appended to the shared playback journal. */
     fun diagnosticSummary(): String {
         val s = state.value
-        val allFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
         return buildString {
             append("Хранилище: ${s.place}")
             append(" · внутр=${s.internalFreeBytes / (1024 * 1024)} МБ")
             if (s.cardPath != null) append(" · диск=${s.cardPath} (${s.cardFreeBytes / (1024 * 1024)} МБ)")
             if (s.usbChosen) append(" · SAF=${s.usbAvailable} (${s.usbFreeBytes / (1024 * 1024)} МБ)")
-            append(" · picker=${s.pickerAvailable} · allFiles=$allFiles")
-            if (s.candidatePaths.isNotEmpty()) append(" · тома=${s.candidatePaths.joinToString(",")}")
-            s.pathCheck?.let { append(" · проверка=$it") }
+            append(" · picker=${s.pickerAvailable}")
             s.lastError?.let { append(" · ошибка=$it") }
         }
     }
@@ -208,6 +199,7 @@ class DownloadStorage @Inject constructor(
      * memory or a flash drive's picked folder it moves as for "SD-карта".
      */
     fun useDrive(path: String) {
+        if (card.drives().none { it.path == path }) return
         if (moveJob?.isActive == true) return
         moveJob = scope.launch {
             val onDrive = card.wanted.value && !usb.wanted.value
@@ -227,14 +219,6 @@ class DownloadStorage @Inject constructor(
         }
     }
 
-    /** Checks a path typed by the user; a usable one is taken at once. */
-    fun checkPath(input: String) {
-        scope.launch {
-            val result = card.check(input)
-            _state.update { it.copy(pathCheck = result) }
-            if (result is PathCheck.Ok) useDrive(result.path)
-        }
-    }
 
     /** A folder picked in the system window: kept, and the downloads move there. */
     fun useUsbFolder(tree: Uri) {

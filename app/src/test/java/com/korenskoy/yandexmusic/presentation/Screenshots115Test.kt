@@ -40,8 +40,6 @@ import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.presentation.auth.NoWebViewScreen
 import com.korenskoy.yandexmusic.presentation.auth.PhoneSignInScreen
 import com.korenskoy.yandexmusic.presentation.auth.PhoneSignInState
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiSnackbar
@@ -129,68 +127,6 @@ class Screenshots115Test {
     )
 
     private fun snap(name: String) = compose.onRoot().captureRoboImage("src/test/screenshots/$name.png", options)
-
-    @Composable
-    private fun Car(isLandscape: Boolean = true, wheelOnLeft: Boolean = true) =
-        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME_115 }) {
-            CarScreen(
-                currentTrack = longExplicit, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
-                onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = isLandscape, steeringWheelOnLeft = wheelOnLeft,
-                progress = { 82_000L }, durationMs = 286_000, upcoming = next, source = PlaylistSource.VIBE,
-                onOpenSettings = {}, onVoiceSearch = {}
-            )
-        }
-
-    @Test
-    @Config(qualifiers = "w1550dp-h349dp-land-mdpi")
-    fun theStripInALowerFortyPercentWindow() {
-        show { Car() }
-        snap("v115_car_strip_carlinkit")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h360dp-land-mdpi")
-    fun theStripInAHalfOfALyingUnit() {
-        show { Car() }
-        snap("v115_car_strip_half")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h360dp-land-mdpi")
-    fun theStripMirroredForARightWheel() {
-        show { Car(wheelOnLeft = false) }
-        snap("v115_car_strip_right")
-    }
-
-    @Test
-    @Config(qualifiers = "w426dp-h720dp-port-mdpi")
-    fun aNarrowWindowBesideTheNavigator() {
-        show { Car(isLandscape = false) }
-        snap("v115_car_narrow_left")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun aWholeLyingScreenStaysAsItWas() {
-        show { Car() }
-        snap("v115_car_lying")
-    }
-
-    @Test
-    @Config(qualifiers = "w1920dp-h720dp-land-mdpi")
-    fun aFlatUnitKeepsItsThreeColumns() {
-        show { Car() }
-        snap("v115_car_three")
-    }
-
-    @Test
-    @Config(qualifiers = "w587dp-h240dp-land-xxhdpi")
-    fun theMonjaroAtOneHundredFiftyPercent() {
-        // 1760×720 that says density 2, the interface at 150 %: the whole design in the window, nothing squeezed
-        show { Car() }
-        snap("v115_car_monjaro_150")
-    }
 
     @Composable
     private fun Wave() = com.korenskoy.yandexmusic.presentation.main.HomeScreen(

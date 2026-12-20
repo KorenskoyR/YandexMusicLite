@@ -13,7 +13,6 @@ import com.korenskoy.yandexmusic.data.player.VoiceSearch
 import com.korenskoy.yandexmusic.data.repository.CatalogRepository
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.data.repository.SearchRepository
-import com.korenskoy.yandexmusic.presentation.car.CarWide
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,26 +38,6 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 class AdditionsLogicTest {
 
     // --- The car on a flat head unit ---
-
-    @Test
-    fun aFlatHeadUnitGetsThreeColumnsAndAUsualOneDoesNot() {
-        // 1920×720: the row is 1832 × ~604 units
-        val flat = CarWide.layout(width = 1832f, height = 604f)!!
-        assertEquals("the cover as tall as the row allows", 600f, flat.cover)
-        assertTrue("the player bigger, not too much: ${flat.driverScale}", flat.driverScale > 1f && flat.driverScale <= CarWide.MAX_GROWTH)
-        assertTrue("the next tracks readable: ${flat.middle}", flat.middle >= CarWide.MIN_MIDDLE - 0.01f)
-
-        assertNull("16:9 keeps its layout", CarWide.layout(width = 1192f, height = 604f))
-        assertNull("2560×1080 (2.37:1) is not wide enough for three columns", CarWide.layout(width = 1618f, height = 604f))
-        assertNull("a phone on its side neither", CarWide.layout(width = 1512f, height = 550f))
-    }
-
-    @Test
-    fun aStatusBarLeavesASmallerCoverAndMoreForTheList() {
-        val withBar = CarWide.layout(width = 1832f, height = 556f)!!
-        assertEquals(556f, withBar.cover)
-        assertTrue(withBar.middle > CarWide.layout(1832f, 604f)!!.middle)
-    }
 
     // --- Voice ---
 

@@ -41,22 +41,5 @@ class SystemEqualizerV1173Test {
         assertEquals(101, eq.lastAnnouncedSessionId)
     }
 
-    @Test
-    fun recognizesAutomotiveHeadUnitEqualizerPackages() {
-        val packages = listOf(
-            "Audio" to "com.dudu.eq",
-            "Sound" to "com.teyes.eq",
-            "Sound" to "com.ts.eq",
-            "DSP" to "com.fyt.dsp",
-            "Sound" to "com.syu.sound",
-            "Audio" to "com.autochips.eq",
-            "Audio" to "com.xyauto.eq",
-            "Sound" to "com.zeekr.audio",
-            "Sound" to "com.voyah.sound",
-            "Sound" to "com.hicar.eq"
-        )
-        for ((label, pkg) in packages) {
-            assertTrue("Expected OEM package $pkg ($label) to be recognized", SystemEqualizer.EqualizerNames.looksLikeOne(label, pkg))
-        }
-    }
+
 }

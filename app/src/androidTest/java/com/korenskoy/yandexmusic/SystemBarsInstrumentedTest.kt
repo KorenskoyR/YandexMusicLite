@@ -128,30 +128,15 @@ class SystemBarsInstrumentedTest {
                 accounts = ViewModelProvider(it)[AccountViewModel::class.java]
                 activity = it
             }
-            assertTrue("main screen", waitFor(15_000) { device.findObject(By.desc("В авто")) != null })
+            assertTrue("main screen", waitFor(15_000) { device.findObject(By.desc("Радио")) != null })
             Thread.sleep(1_500)
             val bars = barsOf(activity!!)
             Log.i(TAG, "rotation $rotation, bars $bars")
             shot("r${rotation}_main")
             problems += underBars(bars, "main")
 
-            device.findObject(By.desc("В авто")).click()
-            assertTrue("car screen", waitFor(10_000) { device.findObject(By.text("Моя волна")) != null })
-            Thread.sleep(1_500)
-            shot("r${rotation}_car")
-            problems += underBars(bars, "car")
-            // The source dock: every source there with its name, none squeezed
-            val labels = listOf("Моя волна", "Любимое", "Радио", "Хиты", "Скачанные")
-            for (label in labels) {
-                val node = device.findObject(By.text(label))
-                if (node == null) {
-                    problems += "car: the source «$label» is not on the screen"
-                    continue
-                }
-                val b = node.visibleBounds
-                if (b.height() < 8) problems += "car: the source «$label» squeezed to $b"
-            }
-
+            device.findObject(By.desc("Музыка")).click()
+            assertTrue("library", waitFor(10_000) { device.findObject(By.desc("Настройки")) != null })
             device.findObject(By.desc("Настройки"))?.click()
             assertTrue("settings", waitFor(10_000) { device.findObject(By.text("Настройки")) != null })
             Thread.sleep(1_500)

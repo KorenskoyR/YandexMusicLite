@@ -18,8 +18,6 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -98,62 +96,7 @@ class ScreenshotsAdditionsTest {
     )
     private val station = TrackDetailsDto(id = JsonPrimitive("radio_evropa_plus"), title = "Европа Плюс", isRadio = true)
 
-    @Composable
-    private fun Car(wheelOnLeft: Boolean = true, tuneOpen: Boolean = false, track: TrackDetailsDto = now, voice: Boolean = true) =
-        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
-            CarScreen(
-                currentTrack = track, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
-                onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-                onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = true, steeringWheelOnLeft = wheelOnLeft,
-                progress = { 82_000L }, durationMs = 286_000, upcoming = if (track.isRadio) emptyList() else next,
-                source = if (track.isRadio) PlaylistSource.RADIO else PlaylistSource.VIBE,
-                initialTuneOpen = tuneOpen, onOpenSettings = {}, onVoiceSearch = if (voice) ({}) else null
-            )
-        }
-
     // --- The car on a flat head unit: 1920×720 ---
-
-    @Test
-    @Config(qualifiers = FLAT)
-    fun flatHeadUnit() {
-        show { Car() }
-        snapScreen("v1141_car_flat")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT_HDPI)
-    fun flatHeadUnitAtAHigherDensity() {
-        show { Car() }
-        snapScreen("v1141_car_flat_hdpi")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT)
-    fun flatHeadUnitRightWheel() {
-        show { Car(wheelOnLeft = false) }
-        snapScreen("v1141_car_flat_right")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT)
-    fun flatHeadUnitTuneOpen() {
-        show { Car(tuneOpen = true) }
-        snapScreen("v1141_car_flat_tune")
-    }
-
-    @Test
-    @Config(qualifiers = FLAT)
-    fun flatHeadUnitRadio() {
-        show { Car(track = station) }
-        snapScreen("v1141_car_flat_radio")
-    }
-
-    @Test
-    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
-    fun usualHeadUnitWithTheMicrophone() {
-        show { Car() }
-        snapScreen("v1141_car_voice")
-    }
 
     // --- The microphone on the search page ---
 

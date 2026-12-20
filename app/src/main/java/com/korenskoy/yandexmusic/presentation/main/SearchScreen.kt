@@ -244,7 +244,7 @@ fun SearchScreen(
             if (onBack != null) {
                 GlassCircleButton(
                     onClick = onBack,
-                    contentDescription = stringResource(R.string.car_search_back)
+                    contentDescription = stringResource(R.string.mobile_search_back)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.ArrowBack,

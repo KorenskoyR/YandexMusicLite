@@ -12,7 +12,6 @@ import android.os.BatteryManager
 import android.media.audiofx.AudioEffect
 import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
-import com.korenskoy.yandexmusic.data.start.WakeRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -184,40 +183,6 @@ class AudioSessionAndFocusChaosTest {
                 audioMode = AudioManager.MODE_NORMAL,
                 externalMusicActive = false,
                 lastStopCause = StopCause.USER_DEVICE
-            )
-        )
-    }
-
-    @Test
-    fun headUnitSleepIntentsAndDummyBatteryDetection() {
-        assertTrue(WakeRules.isSleep("com.fyt.boot.ACCOFF"))
-        assertTrue(WakeRules.isSleep("com.xyauto.broadcast.ACC_OFF"))
-        assertTrue(WakeRules.isStart("com.xyauto.broadcast.ACC_ON"))
-        assertTrue(WakeRules.isSleep("com.ts.MainUI.ACC_OFF"))
-        assertTrue(WakeRules.isStart("com.ts.MainUI.ACC_ON"))
-        assertTrue(WakeRules.isSleep("com.qf.action.ACC_OFF"))
-        assertTrue(WakeRules.isStart("com.qf.action.ACC_ON"))
-
-        // Real phone/tablet battery must NOT look like head unit on screen-off
-        assertFalse(
-            WakeRules.isLikelyHeadUnit(
-                batteryPresent = true,
-                voltageMv = 4120,
-                batteryTechnology = "Li-ion",
-                batteryStatus = BatteryManager.BATTERY_STATUS_DISCHARGING,
-                isAutomotive = false,
-                isCarUiMode = false
-            )
-        )
-        // Dummy Battery HAL on Chinese HU (present=true, 0 mV, blank tech, UNKNOWN)
-        assertTrue(
-            WakeRules.isLikelyHeadUnit(
-                batteryPresent = true,
-                voltageMv = 0,
-                batteryTechnology = "",
-                batteryStatus = BatteryManager.BATTERY_STATUS_UNKNOWN,
-                isAutomotive = false,
-                isCarUiMode = false
             )
         )
     }

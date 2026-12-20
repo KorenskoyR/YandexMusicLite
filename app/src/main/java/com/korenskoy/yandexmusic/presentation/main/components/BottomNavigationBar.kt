@@ -28,8 +28,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Waves
@@ -58,7 +58,7 @@ enum class MainTab(@param:StringRes val title: Int, val icon: ImageVector, val r
     SEARCH(R.string.tab_search, Icons.Rounded.Search, "search"),
     LIBRARY(R.string.tab_music, Icons.Rounded.LibraryMusic, "library"),
     RADIO(R.string.tab_radio, Icons.Rounded.Radio, "radio"),
-    CAR(R.string.tab_car, Icons.Rounded.DirectionsCar, "car")
+    PODCASTS(R.string.tab_podcasts, Icons.Rounded.Podcasts, "podcasts")
 }
 
 private val BarShape = RoundedCornerShape(32.dp)

@@ -29,8 +29,6 @@ import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveMood
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -168,110 +166,4 @@ class Phase2BUiTests {
         assertTrue(compact110.showArtist)
     }
 
-    @Test
-    fun carScreenStandingSplitKeepsControlsClearAndShareVisible() {
-        val track = TrackDetailsDto(
-            id = JsonPrimitive("77"),
-            title = "Звезда по имени Солнце",
-            artists = listOf(ArtistDto(name = "Кино")),
-            durationMs = 225_000L
-        )
-        var shared: TrackDetailsDto? = null
-        compose.setContent {
-            YandexMusicTheme(darkTheme = true) {
-                CompositionLocalProvider(
-                    LocalAppWindowSize provides IntSize(400, 626),
-                    LocalArtworkTint provides ArtworkTint(Color(0xFF442222), Color(0xFF1A1010)),
-                    LocalLyrics provides LyricsUi(known = { LyricsAnswer.Text("Белый снег") }, load = { LyricsAnswer.Text("Белый снег") }),
-                    LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
-                ) {
-                    Box(Modifier.size(400.dp, 626.dp)) {
-                        CarScreen(
-                            currentTrack = track,
-                            isPlaying = true,
-                            likedTrackIds = setOf("77"),
-                            onPlayPauseClick = {},
-                            onNextClick = {},
-                            onPrevClick = {},
-                            onToggleLike = {},
-                            onDislikeClick = {},
-                            onPlayMyVibe = {},
-                            onPlayFavorites = {},
-                            onPlayHits = {},
-                            onPlayDownloaded = {},
-                            onPlayRadio = {},
-                            onExit = {},
-                            isLandscape = false,
-                            durationMs = 225_000L,
-                            source = PlaylistSource.VIBE,
-                            onShareClick = { shared = it }
-                        )
-                    }
-                }
-            }
-        }
-
-        val playNode = compose.onNodeWithContentDescription("Воспроизведение или пауза").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Настроить волну").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Текст песни").assertIsDisplayed()
-        val shareNode = compose.onNodeWithContentDescription("Поделиться").assertIsDisplayed()
-        compose.onNodeWithText("Моя волна").assertIsDisplayed()
-
-        val playBounds = playNode.fetchSemanticsNode().boundsInRoot
-        val dockBounds = compose.onNodeWithText("Моя волна").fetchSemanticsNode().boundsInRoot
-        assertTrue("Play knob (${playBounds.bottom}) must not overlap dock (${dockBounds.top})", playBounds.bottom <= dockBounds.top)
-
-        shareNode.performClick()
-        compose.waitForIdle()
-        assertEquals("77", shared?.idString)
-    }
-
-    @Test
-    fun carScreenShortLandscapeShrinksGaugeCleanlyWithoutOverflow() {
-        val track = TrackDetailsDto(
-            id = JsonPrimitive("88"),
-            title = "Спокойная ночь",
-            artists = listOf(ArtistDto(name = "Кино")),
-            durationMs = 300_000L
-        )
-        compose.setContent {
-            YandexMusicTheme(darkTheme = true) {
-                CompositionLocalProvider(
-                    LocalAppWindowSize provides IntSize(1280, 480),
-                    LocalArtworkTint provides ArtworkTint(Color(0xFF283A50), Color(0xFF101824)),
-                    LocalLyrics provides LyricsUi(known = { LyricsAnswer.None }, load = { LyricsAnswer.None }),
-                    LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
-                ) {
-                    Box(Modifier.size(1280.dp, 480.dp)) {
-                        CarScreen(
-                            currentTrack = track,
-                            isPlaying = false,
-                            likedTrackIds = emptySet(),
-                            onPlayPauseClick = {},
-                            onNextClick = {},
-                            onPrevClick = {},
-                            onToggleLike = {},
-                            onDislikeClick = {},
-                            onPlayMyVibe = {},
-                            onPlayFavorites = {},
-                            onPlayHits = {},
-                            onPlayDownloaded = {},
-                            onPlayRadio = {},
-                            onExit = {},
-                            isLandscape = true,
-                            durationMs = 300_000L,
-                            source = PlaylistSource.VIBE,
-                            onShareClick = {}
-                        )
-                    }
-                }
-            }
-        }
-
-        val playBounds = compose.onNodeWithContentDescription("Воспроизведение или пауза").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val dockBounds = compose.onNodeWithText("Моя волна").fetchSemanticsNode().boundsInRoot
-        assertTrue("Play knob (${playBounds.bottom}) must stay above dock (${dockBounds.top}) at 1280x480", playBounds.bottom <= dockBounds.top + 1f)
-    }
 }

@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.repository
 
+import com.korenskoy.yandexmusic.data.updater.GitHubReleaseSource
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -12,8 +13,6 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
-import com.korenskoy.yandexmusic.domain.model.CarLayout
-import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.StartPage
@@ -160,9 +159,6 @@ class SettingsRepositoryImpl(
     override val crossfadeSeconds = crossfadePref.first
     override suspend fun setCrossfadeSeconds(seconds: Int) = crossfadePref.second(seconds)
 
-    private val steeringWheelPref = profileBool("steering_wheel_on_left", SettingsRepository.DEFAULT_STEERING_WHEEL_ON_LEFT)
-    override val steeringWheelOnLeft = steeringWheelPref.first
-    override suspend fun setSteeringWheelOnLeft(onLeft: Boolean) = steeringWheelPref.second(onLeft)
 
     private val uiScaleAutoPref = profileBool("ui_scale_auto", SettingsRepository.DEFAULT_UI_SCALE_AUTO)
     override val uiScaleAuto = uiScaleAutoPref.first
@@ -218,17 +214,6 @@ class SettingsRepositoryImpl(
     override val swipeToCloseMiniPlayer = swipeToClosePref.first
     override suspend fun setSwipeToCloseMiniPlayer(enabled: Boolean) = swipeToClosePref.second(enabled)
 
-    private val carClockPref = profileBool("car_clock", true)
-    override val carClock = carClockPref.first
-    override suspend fun setCarClock(enabled: Boolean) = carClockPref.second(enabled)
-
-    private val carUnderCoverPref = profileChoice("car_under_cover", CarUnderCover.QUEUE)
-    override val carUnderCover = carUnderCoverPref.first
-    override suspend fun setCarUnderCover(value: CarUnderCover) = carUnderCoverPref.second(value)
-
-    private val carLayoutPref = profileChoice("car_layout", CarLayout.AUTO)
-    override val carLayout = carLayoutPref.first
-    override suspend fun setCarLayout(value: CarLayout) = carLayoutPref.second(value)
 
     private val animationPref = profileChoice("animation_mode", AnimationMode.AUTO)
     override val animationMode = animationPref.first
@@ -246,9 +231,6 @@ class SettingsRepositoryImpl(
     override val bluetoothAutoplay = bluetoothPref.first
     override suspend fun setBluetoothAutoplay(enabled: Boolean) = bluetoothPref.second(enabled)
 
-    private val autoStartPref = profileBool("auto_start_with_device", false)
-    override val autoStartWithDevice = autoStartPref.first
-    override suspend fun setAutoStartWithDevice(enabled: Boolean) = autoStartPref.second(enabled)
 
     private val explicitPref = profileBool("skip_explicit", false)
     override val skipExplicit = explicitPref.first
@@ -282,9 +264,6 @@ class SettingsRepositoryImpl(
     override val fullscreenMode = fullscreenPref.first
     override suspend fun setFullscreenMode(enabled: Boolean) = fullscreenPref.second(enabled)
 
-    private val pauseOnHuSleepPref = profileBool("pause_on_hu_sleep", true)
-    override val pauseOnHeadUnitSleep = pauseOnHuSleepPref.first
-    override suspend fun setPauseOnHeadUnitSleep(enabled: Boolean) = pauseOnHuSleepPref.second(enabled)
 
     private val shufflePinnedPref = profileBool("shuffle_pinned", false)
     override val shufflePinned = shufflePinnedPref.first
@@ -331,7 +310,7 @@ class SettingsRepositoryImpl(
 
     // --- Device-wide (shared) settings: physical SD / USB paths & app updates ---
 
-    private val SKIPPED_UPDATE_KEY = stringPreferencesKey("skipped_update_version")
+    private val SKIPPED_UPDATE_KEY = stringPreferencesKey("skipped_update_version_${GitHubReleaseSource.CHANNEL_ID}")
     override val skippedUpdateVersion: Flow<String?> = context.dataStore.data.map { prefs -> prefs[SKIPPED_UPDATE_KEY] }
     override suspend fun setSkippedUpdateVersion(version: String?) {
         context.dataStore.edit { prefs ->
@@ -372,10 +351,10 @@ class SettingsRepositoryImpl(
         val MIGRATED_KEY = booleanPreferencesKey("profile_migration_done_v1173")
 
         val PROFILE_BOOL_KEYS = listOf(
-            "dark_theme", "auto_download_liked", "steering_wheel_on_left", "ui_scale_auto",
-            "compatible_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
-            "normalize_volume", "bluetooth_autoplay", "auto_start_with_device", "skip_explicit",
-            "skip_ai", "smooth_playback", "fullscreen_mode", "pause_on_hu_sleep",
+            "dark_theme", "auto_download_liked", "ui_scale_auto",
+            "compatible_sound", "expand_player_on_play", "swipe_to_close_mini_player",
+            "normalize_volume", "bluetooth_autoplay", "skip_explicit",
+            "skip_ai", "smooth_playback", "fullscreen_mode",
             "shuffle_pinned", "censor_bypass_enabled"
         )
         val PROFILE_INT_KEYS = listOf(
@@ -384,7 +363,7 @@ class SettingsRepositoryImpl(
         )
         val PROFILE_FLOAT_KEYS = listOf("ui_scale_manual")
         val PROFILE_STRING_KEYS = listOf(
-            "start_music", "start_page", "last_tab", "car_under_cover", "car_layout",
+            "start_music", "start_page", "last_tab",
             "animation_mode", "mini_on_wave", "theme_mode", "theme_schedule_type"
         )
         val PROFILE_STRING_SET_KEYS = listOf("preferred_genres")

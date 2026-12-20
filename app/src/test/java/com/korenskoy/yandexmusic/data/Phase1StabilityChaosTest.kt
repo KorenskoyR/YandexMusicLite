@@ -25,7 +25,6 @@ import com.korenskoy.yandexmusic.data.player.PlaybackQueue
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.Recovery
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
-import com.korenskoy.yandexmusic.data.start.WakeRules
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -164,18 +163,6 @@ class Phase1StabilityChaosTest {
         now = 6_200L
         journal.addPlayed(100L)
         assertEquals(4_100L, journal.state.value.summary.playedMs)
-    }
-
-    @Test
-    fun wakeRulesDetectsAllHeadUnitSleepAndWakeSignalsDistinctly() {
-        assertTrue(WakeRules.isSleep("com.fyt.boot.ACCOFF"))
-        assertTrue(WakeRules.isSleep("com.glsx.boot.ACCOFF"))
-        assertTrue(WakeRules.isSleep("com.cayboy.action.ACC_OFF"))
-        assertTrue(WakeRules.isSleep("com.carboy.action.ACC_OFF"))
-        assertTrue(WakeRules.isSleep(Intent.ACTION_SHUTDOWN))
-        assertFalse(WakeRules.isStart("com.fyt.boot.ACCOFF"))
-        assertFalse(WakeRules.isSleep("com.fyt.boot.ACCON"))
-        assertTrue(WakeRules.isStart("com.fyt.boot.ACCON"))
     }
 
     @Test

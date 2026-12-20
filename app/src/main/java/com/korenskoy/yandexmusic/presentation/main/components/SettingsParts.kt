@@ -501,9 +501,6 @@ internal fun UiScaleRow(auto: Boolean, onAutoChange: (Boolean) -> Unit, manualSc
                 )
             }
         }
-        // The car screen fits itself to the screen whatever the scale: said here, where the scale is looked for
-        Spacer(Modifier.height(8.dp))
-        Text(stringResource(R.string.settings_ui_scale_car_note), color = palette.textTertiary, fontSize = 13.sp, lineHeight = 18.sp)
     }
 }
 

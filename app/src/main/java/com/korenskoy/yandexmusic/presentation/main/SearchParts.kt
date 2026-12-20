@@ -430,9 +430,9 @@ internal fun BestResultCard(title: String, subtitle: String, coverUri: String?, 
             .height(104.dp)
             .hifiSoftShadow(shape, 16.dp)
             .clip(shape)
-            .background(
-                if (palette.isDark) Brush.linearGradient(listOf(tint.primary.copy(alpha = 0.55f), tint.secondary.copy(alpha = 0.55f), palette.ground))
-                else Brush.linearGradient(listOf(tint.primary.copy(alpha = 0.22f), tint.secondary.copy(alpha = 0.16f), palette.cardFill))
+            .then(
+                if (palette.isDark) Modifier.background(palette.ground)
+                else Modifier.background(Brush.linearGradient(listOf(tint.primary.copy(alpha = 0.22f), tint.secondary.copy(alpha = 0.16f), palette.cardFill)))
             )
             .hifiGlass(
                 shape,

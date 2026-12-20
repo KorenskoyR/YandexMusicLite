@@ -38,7 +38,6 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
 import com.korenskoy.yandexmusic.presentation.catalog.CatalogActions
 import com.korenskoy.yandexmusic.presentation.catalog.CatalogPage
 import com.korenskoy.yandexmusic.presentation.catalog.CatalogPageScreen
@@ -66,7 +65,6 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.crossfade
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import kotlinx.coroutines.Dispatchers
 import org.junit.Before
 import org.junit.Rule
@@ -522,13 +520,6 @@ class ScreenshotTest {
         snap("player_no_connection")
     }
 
-    @Test
-    @Config(qualifiers = "+land")
-    fun carWeakLink() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Car(isLandscape = true) } }
-        snap("car_weak_link")
-    }
-
     private val album = AlbumDto(
         id = JsonPrimitive(2), title = "Группа крови", year = 1988, trackCount = 3,
         artists = listOf(ArtistDto(id = JsonPrimitive(7), name = "Кино")), volumes = listOf(tracks)
@@ -743,55 +734,6 @@ class ScreenshotTest {
     }
 
     private val catalogActions = CatalogActions({}, {}, { _, _ -> }, { _, _ -> }, { _, _, _ -> }, {})
-
-    @Test
-    fun carPortrait() {
-        show { Car(isLandscape = false) }
-        snap("car_portrait")
-    }
-
-    @Test
-    @Config(qualifiers = "+land")
-    fun carLandscape() {
-        show { Car(isLandscape = true) }
-        snap("car_landscape")
-    }
-
-    @Test
-    @Config(qualifiers = "+land")
-    fun carLandscapeRightHandDrive() {
-        show { Car(isLandscape = true, steeringWheelOnLeft = false) }
-        snap("car_landscape_right_wheel")
-    }
-
-    @Test
-    @Config(qualifiers = "+land")
-    fun carLandscapeUiScaled() {
-        // Enlarged UI, as the global density override produces for a low-reported-density screen.
-        show {
-            val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density * 1.4f, base.fontScale)) {
-                Car(isLandscape = true)
-            }
-        }
-        snap("car_landscape_scaled")
-    }
-
-    @Composable
-    private fun Car(isLandscape: Boolean, steeringWheelOnLeft: Boolean = true, track: TrackDetailsDto = tracks[0]) = CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }) { CarScreen(
-        currentTrack = track, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
-        onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-        onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = isLandscape, steeringWheelOnLeft = steeringWheelOnLeft, progress = { 82_000L }, durationMs = 286_000,
-        upcoming = listOf(tracks[2], tracks[1], tracks[0]), source = com.korenskoy.yandexmusic.data.player.PlaylistSource.VIBE
-    ) }
-
-    /** Radio in the car: no timeline, the on-air line instead. */
-    @Test
-    @Config(qualifiers = "+land")
-    fun carRadio() {
-        show { Car(isLandscape = true, track = tracks[0].copy(id = JsonPrimitive("radio_europa"), title = "Европа Плюс", isRadio = true)) }
-        snap("car_radio")
-    }
 
     private companion object {
         /** 21.10.2026 10:30 MSK: the car clock in the screenshots. */

@@ -51,6 +51,9 @@ import com.korenskoy.yandexmusic.domain.repository.TrackBoost
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
+import com.korenskoy.yandexmusic.domain.repository.MusicBadgeSource
+import com.korenskoy.yandexmusic.domain.repository.MusicSourceKind
+import com.korenskoy.yandexmusic.domain.repository.musicStreamBadge
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -163,8 +166,15 @@ class PlaybackController @Inject constructor(
     val seekEvents: SharedFlow<Long> = _seekEvents
 
     /** Real stream quality of the current track ("MP3 · 320 кбит/с"), null for radio or while unknown. */
-    private val _streamQuality = MutableStateFlow<String?>(null)
-    val streamQuality: StateFlow<String?> = _streamQuality.asStateFlow()
+    private val _streamQuality = MutableStateFlow<MusicBadgeSource?>(null)
+    private fun decodedQuality(id: String?): String? =
+        musicStreamBadge(id, playerRepository.detectedAudioFormat.value, _streamQuality.value)
+
+    val streamQuality: StateFlow<String?> = combine(
+        _currentTrack, playerRepository.detectedAudioFormat, _streamQuality
+    ) { track, detected, source ->
+        if (track == null || track.isRadio) null else musicStreamBadge(track.idString, detected, source)
+    }.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Position of a restored (not yet loaded) session, shown until the player takes over. */
     private val restoredPositionMs = MutableStateFlow(0L)
@@ -478,19 +488,6 @@ class PlaybackController @Inject constructor(
                 failedBypassUrls.clear()
             }
             .launchIn(scope)
-        playerRepository.detectedAudioFormat
-            .onEach { fmt ->
-                val current = _currentTrack.value ?: return@onEach
-                if (fmt != null && fmt.trackId == current.idString && _isOriginalVersion.value) {
-                    _streamQuality.value = if (fmt.codec.equals("FLAC", ignoreCase = true)) {
-                        "FLAC · LOSSLESS"
-                    } else {
-                        context.getString(R.string.quality_stream, fmt.codec.uppercase(), fmt.bitrateKbps)
-                    }
-                }
-            }
-            .launchIn(scope)
-
         // Another track in the player: not heard yet, whichever way it started (a crossfade, a source of its own)
         playerRepository.currentTrackId.onEach { heard.onStart() }.launchIn(scope)
 
@@ -1410,7 +1407,7 @@ class PlaybackController @Inject constructor(
             skipToNextLocal(track)
             return
         }
-        _streamQuality.value = localMusic.qualityOf(track.idString)
+        _streamQuality.value = MusicBadgeSource(track.idString, otherLabel = localMusic.qualityOf(track.idString))
         streamingTrackId = null
         playingCopyId = null
         if (!audioFocusBridge.ensureFocusBeforePlay()) {
@@ -1458,7 +1455,7 @@ class PlaybackController @Inject constructor(
                 playChosenStream(track, crossfade, startPositionMs)
                 return@launch
             }
-            _streamQuality.value = context.getString(R.string.quality_light, light.quality.codec.uppercase(), light.quality.bitrateKbps)
+            _streamQuality.value = sourceBadge(trackId, light.quality, MusicSourceKind.LIGHT)
             streamingTrackId = trackId
             playingCopyId = null
             journal.record(PlaybackJournal.Kind.LIGHT, track.title)
@@ -1515,9 +1512,8 @@ class PlaybackController @Inject constructor(
     }
 
     /**
-     * The sound mode changed. Links and the warmed-up next track came from the old mode. A FLAC track
-     * playing in silence is the reason for the switch, so it goes on from the same second at once;
-     * anything else plays on, and the next tracks follow the new mode.
+     * Re-resolve the current live online source when explicitly upgrading, preserving position.
+     * Downloads, local tracks, radio, paused/reserve copies and network fallback remain independent.
      */
     fun onSoundModeChanged(compatible: Boolean) {
         val track = _currentTrack.value?.takeIf { !it.isRadio }
@@ -1527,9 +1523,11 @@ class PlaybackController @Inject constructor(
         } else {
             downloadManager.downloadedQuality(id)?.isLossless == true
         }
+        val upgradeLive = track != null && !track.isLocal && id != null && streamingTrackId == id &&
+            playingCopyId != id && !_isOriginalVersion.value && !playingFlac && isPlaying.value && !isOffline()
         preloadManager.clearCache()
         playerRepository.dropStandby()
-        if (!compatible || track == null || !playingFlac) return
+        if (track == null || !shouldRefreshSoundSource(compatible, playingFlac, upgradeLive)) return
         if (isPlaying.value) {
             resolveAndPlay(track, crossfade = false, startPositionMs = progress.value)
         } else {
@@ -1576,7 +1574,7 @@ class PlaybackController @Inject constructor(
         }
         currentPlayJob?.cancel()
         _isStarting.value = true
-        _streamQuality.value = reserve.qualityOf(trackId)?.let { context.getString(R.string.quality_from_cache, it.codec.uppercase(), it.bitrateKbps) }
+        _streamQuality.value = sourceBadge(trackId, reserve.qualityOf(trackId), MusicSourceKind.CACHE)
         streamingTrackId = null
         playingCopyId = trackId
         if (!audioFocusBridge.ensureFocusBeforePlay()) {
@@ -1694,7 +1692,7 @@ class PlaybackController @Inject constructor(
         val artist = track.artists.firstOrNull()?.name
         val copy = copyUri(trackId)
         if (copy != null) {
-            _streamQuality.value = reserve.qualityOf(trackId)?.let { context.getString(R.string.quality_from_cache, it.codec.uppercase(), it.bitrateKbps) }
+            _streamQuality.value = sourceBadge(trackId, reserve.qualityOf(trackId), MusicSourceKind.CACHE)
             streamingTrackId = null
             playingCopyId = trackId
             journal.record(PlaybackJournal.Kind.COPY, track.title, progress.value)
@@ -1706,7 +1704,7 @@ class PlaybackController @Inject constructor(
         scope.launch {
             val light = lightStream(trackId) ?: return@launch
             if (_currentTrack.value?.idString != trackId || !steadiness.uneven) return@launch
-            _streamQuality.value = context.getString(R.string.quality_light, light.quality.codec.uppercase(), light.quality.bitrateKbps)
+            _streamQuality.value = sourceBadge(trackId, light.quality, MusicSourceKind.LIGHT)
             journal.record(PlaybackJournal.Kind.LIGHT, track.title)
             playerRepository.switchSource(trackId, light.url, track.title, artist, coverUrlFor(track), track.albums.firstOrNull()?.title)
         }
@@ -1956,7 +1954,7 @@ class PlaybackController @Inject constructor(
         scope.launch {
             val light = lightStream(current.idString)
             if (_currentTrack.value?.idString == current.idString && light != null && audioFocusBridge.ensureFocusBeforePlay()) {
-                _streamQuality.value = context.getString(R.string.quality_light, light.quality.codec.uppercase(), light.quality.bitrateKbps)
+                _streamQuality.value = sourceBadge(current.idString, light.quality, MusicSourceKind.LIGHT)
                 playerRepository.playTrack(
                     current.idString, light.url, current.title,
                     current.artists.firstOrNull()?.name, coverUrlFor(current),
@@ -2120,36 +2118,41 @@ class PlaybackController @Inject constructor(
     data class QualityDetails(
         val playing: String?,
         val offered: String?,
-        val hasPlus: Boolean? = null
+        val hasPlus: Boolean? = null,
+        val source: String? = null
     )
 
     fun qualityDetails(): QualityDetails? {
         val track = _currentTrack.value?.takeIf { !it.isRadio } ?: return null
         val id = track.idString
-        if (track.isLocal) return QualityDetails(_streamQuality.value, offered = null)
+        if (track.isLocal) return QualityDetails(decodedQuality(id), offered = null, source = _streamQuality.value?.takeIf { it.trackId == id }?.description())
         val hasPlus = authRepository.getActiveAccount()?.hasPlus
         return QualityDetails(
-            _streamQuality.value,
+            decodedQuality(id),
             preloadManager.offeredOf(id),
-            hasPlus
+            hasPlus,
+            _streamQuality.value?.takeIf { it.trackId == id }?.description()
         )
     }
 
-    private fun publishQuality(trackId: String) {
-        _streamQuality.value = if (preloadManager.hasPlayableCopy(trackId)) {
-            val q = downloadManager.downloadedQuality(trackId)
-            if (q != null) {
-                if (q.codec.startsWith("flac", ignoreCase = true)) "FLAC · ОФЛАЙН"
-                else context.getString(R.string.quality_offline_known, q.codec.uppercase(), q.bitrateKbps)
-            } else {
-                context.getString(R.string.quality_offline)
-            }
-        } else {
-            preloadManager.qualityOf(trackId)?.let {
-                if (it.isLossless) "FLAC · LOSSLESS"
-                else context.getString(R.string.quality_stream, it.codec.uppercase(), it.bitrateKbps)
-            }
+    private fun sourceBadge(id: String, q: TrackPreloadManager.StreamQuality?, kind: MusicSourceKind): MusicBadgeSource {
+        val label = when {
+            q == null -> if (kind == MusicSourceKind.OFFLINE) context.getString(R.string.quality_offline) else null
+            q.isLossless -> null // Render only real metadata, never a resolver default.
+            else -> context.getString(when (kind) {
+                MusicSourceKind.STREAM -> R.string.quality_stream
+                MusicSourceKind.CACHE -> R.string.quality_from_cache
+                MusicSourceKind.OFFLINE -> R.string.quality_offline_known
+                MusicSourceKind.LIGHT -> R.string.quality_light
+            }, q.codec.uppercase(), q.bitrateKbps)
         }
+        return MusicBadgeSource(id, q?.codec, q?.declaredLosslessKbps, kind, label)
+    }
+
+    private fun publishQuality(trackId: String) {
+        _streamQuality.value = if (preloadManager.hasPlayableCopy(trackId))
+            sourceBadge(trackId, downloadManager.downloadedQuality(trackId), MusicSourceKind.OFFLINE)
+        else sourceBadge(trackId, preloadManager.qualityOf(trackId), MusicSourceKind.STREAM)
     }
 
     private fun isOffline(): Boolean = !networkMonitor.isCurrentlyConnected() || link.state == LinkState.NONE
@@ -2558,3 +2561,6 @@ class PlaybackController @Inject constructor(
         private const val SERVER_CHECK_TIMEOUT_MS = 6_000
     }
 }
+
+internal fun shouldRefreshSoundSource(compatible: Boolean, playingFlac: Boolean, upgradeLive: Boolean): Boolean =
+    if (compatible) playingFlac else upgradeLive

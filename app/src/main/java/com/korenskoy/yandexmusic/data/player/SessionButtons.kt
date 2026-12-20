@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.player
 
 import android.content.Context
 import android.os.Bundle
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
@@ -43,6 +44,17 @@ internal object SessionButtons {
         track.isRadio -> listOf(if (liked) Kind.UNLIKE else Kind.LIKE)
         else -> listOf(Kind.DISLIKE, if (liked) Kind.UNLIKE else Kind.LIKE)
     }
+
+    // The system owns compact/lock-screen placement. Request time jumps only in expanded slots.
+    fun podcastButtons(): List<CommandButton> =
+        listOf(
+            CommandButton.Builder(CommandButton.ICON_SKIP_BACK_15)
+                .setDisplayName("Назад на 15 секунд").setPlayerCommand(Player.COMMAND_SEEK_BACK)
+                .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW).build(),
+            CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
+                .setDisplayName("Вперёд на 30 секунд").setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+                .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW).build()
+        )
 
     fun buttonsFor(context: Context, track: TrackDetailsDto?, liked: Boolean): List<CommandButton> =
         kindsFor(track, liked).map { kind ->

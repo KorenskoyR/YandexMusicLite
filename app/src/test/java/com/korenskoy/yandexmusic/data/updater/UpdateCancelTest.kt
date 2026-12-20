@@ -65,7 +65,7 @@ class UpdateCancelTest {
     fun cancellingTheDownloadCutsTheConnection() = runBlocking {
         val manager = GitHubUpdateManager(context, OkHttpClient.Builder().addInterceptor(slowServer).build())
         val download = async(Dispatchers.IO) {
-            manager.downloadApk("https://github.com/KorenskoyR/YandexMusicLite/releases/download/v9/app.apk", null) {}
+            manager.downloadApk("https://github.com/djmustdie-png/YandexMusicLite/releases/download/v9.0.0/YandexMusicLite.apk", null) {}
         }
         delay(300)
         download.cancel()

@@ -6,13 +6,11 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
 import com.korenskoy.yandexmusic.data.repository.LikedArtistsRepository
 import com.korenskoy.yandexmusic.data.repository.SearchRepository
-import com.korenskoy.yandexmusic.data.start.DeviceStartReceiver
 import com.korenskoy.yandexmusic.presentation.main.components.EqualizerActions
 import com.korenskoy.yandexmusic.presentation.main.components.GenreItem
 import com.korenskoy.yandexmusic.presentation.main.components.TastesUiState
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
 import com.korenskoy.yandexmusic.data.player.PlaybackEnvironment
-import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Log
@@ -42,7 +40,6 @@ import android.net.Uri
 import androidx.core.net.toUri
 import com.korenskoy.yandexmusic.data.download.DownloadStorage
 import com.korenskoy.yandexmusic.data.player.SystemEqualizer
-import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
@@ -98,8 +95,6 @@ class SettingsViewModel @Inject constructor(
         val equalizer: SystemEqualizer.Target?,
         val ai: Boolean = false,
         val appEqualizer: AppEqualizer.State = AppEqualizer.State(),
-        val autoStart: Boolean = false,
-        val pauseOnHuSleep: Boolean = true,
         val censorEnabled: Boolean = true,
         val censorTrackCount: Int = 0,
         val censorRefreshing: Boolean = false
@@ -115,11 +110,7 @@ class SettingsViewModel @Inject constructor(
         val startPage: StartPage,
         val expand: Boolean,
         val swipe: Boolean,
-        val left: Boolean,
-        val clock: Boolean,
-        val under: CarUnderCover = CarUnderCover.QUEUE,
         val mini: MiniOnWave = MiniOnWave.LANDSCAPE,
-        val carLayout: CarLayout = CarLayout.AUTO,
         val safeInsets: SafeInsets = SafeInsets()
     )
     private data class ThemePref(
@@ -158,10 +149,10 @@ class SettingsViewModel @Inject constructor(
             combine(soundMode.compatible, settings.crossfadeSeconds, settings.normalizeVolume, ::Triple),
             combine(settings.startMusic, settings.bluetoothAutoplay, settings.skipExplicit, ::Triple),
             equalizerFound,
-            combine(settings.skipAi, settings.autoStartWithDevice, settings.pauseOnHeadUnitSleep, ::Triple),
+            settings.skipAi,
             appEqualizer.state
-        ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStart, pauseSleep), appEq ->
-            Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStart, pauseSleep)
+        ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, ai, appEq ->
+            Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq)
         },
         censorUi
     ) { s, (censorEnabled, censorCount, refreshing) ->
@@ -177,12 +168,10 @@ class SettingsViewModel @Inject constructor(
     )
 
     private val look: Flow<Look> = combine(
-        combine(settings.startPage, settings.expandPlayerOnPlay, settings.swipeToCloseMiniPlayer, settings.steeringWheelOnLeft, settings.carClock, ::Look),
-        settings.carUnderCover,
+        combine(settings.startPage, settings.expandPlayerOnPlay, settings.swipeToCloseMiniPlayer) { page, expand, swipe -> Look(page, expand, swipe) },
         settings.miniOnWave,
-        settings.carLayout,
         safeInsetsFlow
-    ) { look, under, mini, carLayout, safe -> look.copy(under = under, mini = mini, carLayout = carLayout, safeInsets = safe) }
+    ) { look, mini, safe -> look.copy(mini = mini, safeInsets = safe) }
 
     private val themePref: Flow<ThemePref> = combine(
         settings.themeMode,
@@ -220,7 +209,6 @@ class SettingsViewModel @Inject constructor(
             appEqualizer = s.appEqualizer,
             startMusic = s.startMusic,
             bluetoothAutoplay = s.bluetooth,
-            autoStart = s.autoStart,
             skipExplicit = s.explicit,
             skipAi = s.ai,
             reserveMb = lib.reserveMb,
@@ -234,11 +222,7 @@ class SettingsViewModel @Inject constructor(
             startPage = l.startPage,
             expandPlayerOnPlay = l.expand,
             swipeToCloseMiniPlayer = l.swipe,
-            steeringWheelOnLeft = l.left,
-            carClock = l.clock,
-            carUnderCover = l.under,
             miniOnWave = l.mini,
-            carLayout = l.carLayout,
             uiScaleAuto = sc.auto,
             uiScaleManual = sc.manual,
             animationMode = sc.animations,
@@ -248,7 +232,6 @@ class SettingsViewModel @Inject constructor(
             themeLightMinutes = sc.theme.lightMinutes,
             themeDarkMinutes = sc.theme.darkMinutes,
             fullscreenMode = sc.theme.fullscreen,
-            pauseOnHeadUnitSleep = s.pauseOnHuSleep,
             censorBypassEnabled = s.censorEnabled,
             censorBypassTrackCount = s.censorTrackCount,
             censorBypassRefreshing = s.censorRefreshing,
@@ -269,8 +252,9 @@ class SettingsViewModel @Inject constructor(
 
     fun setCompatibleSound(enabled: Boolean) {
         viewModelScope.launch {
+            val changed = soundMode.isCompatible() != enabled
             soundMode.choose(enabled)
-            playbackController.onSoundModeChanged(enabled)
+            if (changed) playbackController.onSoundModeChanged(enabled)
         }
     }
 
@@ -362,28 +346,6 @@ class SettingsViewModel @Inject constructor(
     fun setStartMusic(value: StartMusic) = save { setStartMusic(value) }
     fun setBluetoothAutoplay(enabled: Boolean) = save { setBluetoothAutoplay(enabled) }
 
-    /**
-     * «Запуск с устройством». From Android 10 the app may open itself only with «Поверх других приложений»:
-     * switching it on shows that system screen when it is not allowed yet (without it — a notification at start).
-     */
-    fun setAutoStart(enabled: Boolean) {
-        save { setAutoStartWithDevice(enabled) }
-        if (enabled && !DeviceStartReceiver.mayOpenItself(context)) askToOpenItself()
-    }
-
-    private fun askToOpenItself() {
-        val ours = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, ("package:" + context.packageName).toUri())
-        val any = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-        // Some head units have no such screen at all: then the notification at start stays the way
-        for (intent in listOf(ours, any)) {
-            try {
-                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return
-            } catch (e: android.content.ActivityNotFoundException) {
-                Log.w("SettingsViewModel", "No screen for «Поверх других приложений»", e)
-            }
-        }
-    }
     fun setSkipExplicit(enabled: Boolean) = save { setSkipExplicit(enabled) }
     fun setSkipAi(enabled: Boolean) = save { setSkipAi(enabled) }
     fun setReserveMb(megabytes: Int) = save { setRoadReserveMb(megabytes) }
@@ -416,16 +378,11 @@ class SettingsViewModel @Inject constructor(
     fun setStoragePlace(place: TrackDownloadManager.Place) = storage.moveTo(place)
     fun useUsbFolder(tree: Uri) = storage.useUsbFolder(tree)
     fun useDrive(path: String) = storage.useDrive(path)
-    fun checkStoragePath(input: String) = storage.checkPath(input)
     fun clearStorageError() = storage.clearError()
     fun setStartPage(value: StartPage) = save { setStartPage(value) }
     fun setExpandPlayer(enabled: Boolean) = save { setExpandPlayerOnPlay(enabled) }
     fun setSwipeToClose(enabled: Boolean) = save { setSwipeToCloseMiniPlayer(enabled) }
-    fun setSteeringWheelOnLeft(onLeft: Boolean) = save { setSteeringWheelOnLeft(onLeft) }
-    fun setCarClock(enabled: Boolean) = save { setCarClock(enabled) }
-    fun setCarUnderCover(value: CarUnderCover) = save { setCarUnderCover(value) }
     fun setMiniOnWave(value: MiniOnWave) = save { setMiniOnWave(value) }
-    fun setCarLayout(value: CarLayout) = save { setCarLayout(value) }
     fun setUiScaleAuto(enabled: Boolean) = save { setUiScaleAuto(enabled) }
     fun setUiScaleManual(scale: Float) = save { setUiScaleManual(scale) }
     fun setAnimationMode(value: AnimationMode) = save { setAnimationMode(value) }
@@ -435,7 +392,6 @@ class SettingsViewModel @Inject constructor(
     fun setThemeLightMinutes(minutes: Int) = save { setThemeLightMinutes(minutes) }
     fun setThemeDarkMinutes(minutes: Int) = save { setThemeDarkMinutes(minutes) }
     fun setFullscreenMode(enabled: Boolean) = save { setFullscreenMode(enabled) }
-    fun setPauseOnHeadUnitSleep(enabled: Boolean) = save { setPauseOnHeadUnitSleep(enabled) }
     fun setCensorBypassEnabled(enabled: Boolean) = save { setCensorBypassEnabled(enabled) }
 
     fun refreshCensorBypass() {

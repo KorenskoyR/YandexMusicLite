@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.presentation.hifi.LyricsUi
 import com.korenskoy.yandexmusic.data.lyrics.Lyrics
@@ -23,9 +22,6 @@ import com.korenskoy.yandexmusic.data.local.LocalMusicRepository
 import com.korenskoy.yandexmusic.data.local.LocalRules
 import com.korenskoy.yandexmusic.data.local.LocalSource
 import com.korenskoy.yandexmusic.data.local.LocalTrack
-import com.korenskoy.yandexmusic.presentation.car.CAR_DEVICE_FOLDERS
-import com.korenskoy.yandexmusic.presentation.car.CarDeviceFolder
-import com.korenskoy.yandexmusic.presentation.car.CarDeviceMusic
 import android.net.Uri
 import com.korenskoy.yandexmusic.R
 import androidx.annotation.StringRes
@@ -40,7 +36,6 @@ import com.korenskoy.yandexmusic.data.download.OfflineDownloads
 import com.korenskoy.yandexmusic.data.download.OfflineRules
 import com.korenskoy.yandexmusic.data.network.NetworkMonitor
 import com.korenskoy.yandexmusic.data.player.TrackReactions
-import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.first
@@ -187,21 +182,6 @@ class MainViewModel @Inject constructor(
     val localLibrary: StateFlow<LocalMusicRepository.Library> = localMusic.library
     val localSeen: StateFlow<Boolean> = localMusic.seen
 
-    /** "Скачанные" in the car: with music on the device the tile opens a choice of what to play. */
-    val carDeviceMusic: StateFlow<CarDeviceMusic?> = combine(localMusic.library, downloadedTracks) { library, downloaded ->
-        if (library.tracks.isEmpty()) {
-            null
-        } else {
-            CarDeviceMusic(
-                downloadedCount = downloaded.size,
-                deviceCount = library.tracks.size,
-                sources = LocalSource.entries.filter { s -> library.tracks.any { it.source == s } },
-                folders = LocalRules.carFolders(library.tracks, CAR_DEVICE_FOLDERS)
-                    .takeIf { it.size > 1 }.orEmpty()
-                    .map { CarDeviceFolder(it.key, it.name, it.tracks.size, it.source) }
-            )
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun localTrack(track: LocalTrack): TrackDetailsDto = localMusic.toDto(track)
 
@@ -224,14 +204,11 @@ class MainViewModel @Inject constructor(
         )
     }
 
-    /**
-     * The car: all the music on the device, folder by folder as it lies on the drive, or one folder by its key.
-     * @return false when there is none.
-     */
-    fun playDevice(folderKey: String? = null, only: LocalSource? = null): Boolean {
+
+    /** Play local songs in folder order, optionally restricting them to a storage location. */
+    private fun playDevice(only: LocalSource? = null): Boolean {
         val tracks = localMusic.library.value.tracks.filter { only == null || it.source == only }
-        val folders = LocalRules.folders(tracks)
-        val queue = if (folderKey != null) folders.firstOrNull { it.key == folderKey }?.tracks.orEmpty() else folders.flatMap { it.tracks }
+        val queue = LocalRules.folders(tracks).flatMap { it.tracks }
         val first = queue.firstOrNull() ?: return false
         playLocal(first, queue)
         return true
@@ -252,8 +229,6 @@ class MainViewModel @Inject constructor(
 
     // endregion
 
-    val steeringWheelOnLeft: StateFlow<Boolean> = settingsRepository.steeringWheelOnLeft
-        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsRepository.DEFAULT_STEERING_WHEEL_ON_LEFT)
     val linkState = playbackController.linkState
 
     // endregion
@@ -367,7 +342,7 @@ class MainViewModel @Inject constructor(
                 playDownloaded()
                 _trackMessages.tryEmit(UiMessage(R.string.voice_downloaded, listOf(phrase)))
             } else {
-                _trackMessages.tryEmit(UiMessage(R.string.car_downloads_in_app_none))
+                _trackMessages.tryEmit(UiMessage(R.string.mobile_downloads_in_app_none))
             }
             else -> {
                 val (only, what) = when (pick.target) {
@@ -656,12 +631,6 @@ class MainViewModel @Inject constructor(
 
     val swipeToCloseMiniPlayer: StateFlow<Boolean> = settingsRepository.swipeToCloseMiniPlayer
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-    val carClock: StateFlow<Boolean> = settingsRepository.carClock
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-    val carUnderCover: StateFlow<CarUnderCover> = settingsRepository.carUnderCover
-        .stateIn(viewModelScope, SharingStarted.Eagerly, CarUnderCover.QUEUE)
-    val carLayout: StateFlow<CarLayout> = settingsRepository.carLayout
-        .stateIn(viewModelScope, SharingStarted.Eagerly, CarLayout.AUTO)
     val animationMode: StateFlow<AnimationMode?> = settingsRepository.animationMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val miniOnWave: StateFlow<MiniOnWave> = settingsRepository.miniOnWave
@@ -671,7 +640,6 @@ class MainViewModel @Inject constructor(
     val startTab: StateFlow<MainTab?> = combine(settingsRepository.startPage, settingsRepository.lastTab) { page, last ->
         when (page) {
             StartPage.WAVE -> MainTab.HOME
-            StartPage.CAR -> MainTab.CAR
             StartPage.LAST -> MainTab.entries.firstOrNull { it.route == last } ?: MainTab.HOME
         }
     }.take(1).stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -692,18 +660,12 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             val mode = settingsRepository.startMusic.first()
             playbackController.awaitRestoredSession()
-            // The music the settings start counts as the user's own: «Разворачивать плеер» opens the player for it
-            // too (not in «В авто», where the car screen is the player) — it stayed folded (1.14.11 feedback)
-            // The tab may not be chosen yet at this moment: «Открывать: В авто» is asked directly
-            val startPage = settingsRepository.startPage.first()
-            val lastTab = settingsRepository.lastTab.first()
-            val toCar = startPage == StartPage.CAR || (startPage == StartPage.LAST && lastTab == MainTab.CAR.route)
             if (playbackController.isPlaying.value) {
-                if (!toCar) playRequests.userStarted()
+                playRequests.userStarted()
                 return@launch
             }
             if (mode == StartMusic.OFF) return@launch
-            if (!toCar) playRequests.userStarted()
+            playRequests.userStarted()
             when (mode) {
                 StartMusic.CONTINUE -> playbackController.play()
                 StartMusic.WAVE -> if (playbackController.currentSource.value == PlaylistSource.VIBE && playbackController.currentTrack.value != null) {

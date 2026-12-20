@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
+import com.korenskoy.yandexmusic.data.updater.GitHubReleaseSource
 import android.app.TimePickerDialog
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
@@ -28,16 +29,13 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Usb
 import com.korenskoy.yandexmusic.data.download.RemovableDrives
 import com.korenskoy.yandexmusic.utils.currentWindowSizeDp
-import com.korenskoy.yandexmusic.presentation.car.carWidePossible
 import androidx.compose.material.icons.rounded.ViewColumn
-import com.korenskoy.yandexmusic.domain.model.CarLayout
 import androidx.compose.material.icons.rounded.Waves
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import androidx.compose.material.icons.rounded.Timeline
 import android.content.ActivityNotFoundException
 import android.util.Log
 import androidx.activity.result.contract.ActivityResultContracts
-import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.data.download.StorageStatus
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager.Place
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -82,7 +80,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Explicit
@@ -144,7 +141,6 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiType
 import com.korenskoy.yandexmusic.presentation.hifi.IconPlaque
 import kotlin.math.roundToInt
 
-private const val SOURCE_URL = "https://github.com/KorenskoyR/YandexMusicLite"
 private const val LICENSE_URL = "https://github.com/KorenskoyR/YandexMusicLite/blob/main/LICENSE"
 
 /**
@@ -393,13 +389,11 @@ private fun interfaceSummary(state: SettingsUiState): String {
         when (state.startPage) {
             StartPage.LAST -> R.string.settings_open_last
             StartPage.WAVE -> R.string.settings_open_wave
-            StartPage.CAR -> R.string.settings_open_car
         }
     )
-    val wheel = stringResource(if (state.steeringWheelOnLeft) R.string.settings_summary_wheel_left else R.string.settings_summary_wheel_right)
     val scale = if (state.uiScaleAuto) stringResource(R.string.settings_summary_scale_auto)
     else stringResource(R.string.settings_summary_scale_percent, (state.uiScaleManual * 100).roundToInt())
-    return stringResource(R.string.settings_summary_interface, open.unbroken(), wheel.unbroken(), scale.unbroken())
+    return stringResource(R.string.settings_summary_interface, open.unbroken(), scale.unbroken())
 }
 
 /** A value such as "100 МБ" never breaks across two lines. */
@@ -573,10 +567,7 @@ private fun ColumnScope.PlaybackPage(
             SettingsHint(stringResource(R.string.settings_start_music_note))
         }
         SwitchRow(Icons.Rounded.Bluetooth, stringResource(R.string.settings_bluetooth), stringResource(R.string.settings_bluetooth_hint), state.bluetoothAutoplay, actions.onBluetoothAutoplayChange)
-        SwitchRow(Icons.Rounded.RestartAlt, stringResource(R.string.settings_autostart), stringResource(R.string.settings_autostart_hint), state.autoStart, actions.onAutoStartChange)
-        SwitchRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.settings_pause_hu_sleep), stringResource(R.string.settings_pause_hu_sleep_desc), state.pauseOnHeadUnitSleep, actions.onPauseOnHeadUnitSleepChange)
     }
-    if (state.autoStart) SettingsNote(stringResource(R.string.settings_autostart_note))
     SettingsGroup(stringResource(R.string.settings_g_content)) {
         SettingsRow(
             icon = Icons.Rounded.AutoAwesome,
@@ -657,15 +648,13 @@ private fun ColumnScope.PlaybackPage(
                 onSelect = { actions.onDriveChosen(storage.drives[it].path) }
             )
         }
-        // Manual drive path entry is always accessible when no move is in progress (some OEM pickers hide USB drives)
-        if (storage.moving == null) {
-            StoragePathRow(
-                check = storage.pathCheck,
-                noDrive = shouldShowNoDriveBanner(storage),
-                onCheck = actions.onCheckPath,
-                candidates = storage.candidatePaths,
-                lastError = storage.lastError,
-                onClearError = actions.onClearStorageError
+        storage.lastError?.let { error ->
+            SettingsRow(
+                icon = Icons.Rounded.Storage,
+                title = error,
+                subtitle = null,
+                chevron = false,
+                onClick = actions.onClearStorageError
             )
         }
         SettingsRow(
@@ -692,7 +681,6 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
             options = listOf(
                 stringResource(R.string.settings_open_last) to stringResource(R.string.settings_open_last_hint),
                 stringResource(R.string.settings_open_wave) to null,
-                stringResource(R.string.settings_open_car) to stringResource(R.string.settings_open_car_hint)
             ),
             selectedIndex = state.startPage.ordinal,
             onSelect = { actions.onStartPageChange(StartPage.entries[it]) }
@@ -716,51 +704,6 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
         SwitchRow(Icons.Rounded.MusicNote, stringResource(R.string.settings_expand_player), stringResource(R.string.settings_expand_player_hint), state.expandPlayerOnPlay, actions.onExpandPlayerChange)
         SwitchRow(Icons.Rounded.SwipeLeft, stringResource(R.string.settings_swipe_close), stringResource(R.string.settings_swipe_close_hint), state.swipeToCloseMiniPlayer, actions.onSwipeToCloseChange)
     }
-    SettingsGroup(stringResource(R.string.settings_group_car)) {
-        SegmentedRow(Icons.Rounded.DirectionsCar, stringResource(R.string.settings_steering)) {
-            HiFiSegmented(
-                options = listOf(stringResource(R.string.settings_steering_left_short), stringResource(R.string.settings_steering_right_short)),
-                selectedIndex = if (state.steeringWheelOnLeft) 0 else 1,
-                onSelect = { actions.onSteeringWheelChange(it == 0) }
-            )
-            Spacer(Modifier.heightIn(min = 10.dp))
-            SettingsHint(stringResource(R.string.settings_steering_hint))
-        }
-        SwitchRow(Icons.Rounded.Schedule, stringResource(R.string.settings_car_clock), stringResource(R.string.settings_car_clock_hint), state.carClock, actions.onCarClockChange)
-        SegmentedRow(Icons.AutoMirrored.Rounded.QueueMusic, stringResource(R.string.settings_car_under)) {
-            HiFiSegmented(
-                options = listOf(stringResource(R.string.settings_car_under_queue), stringResource(R.string.settings_car_under_next)),
-                selectedIndex = if (state.carUnderCover == CarUnderCover.NEXT) 1 else 0,
-                onSelect = {
-                    actions.onCarUnderCoverChange(
-                        if (it == 1) CarUnderCover.NEXT else CarUnderCover.QUEUE
-                    )
-                },
-                fontSize = 13.sp
-            )
-            Spacer(Modifier.heightIn(min = 10.dp))
-            SettingsHint(stringResource(R.string.settings_car_under_hint))
-        }
-        // Only where three columns can be at all: a flat head unit, not a phone or a tablet
-        val window = currentWindowSizeDp()
-        if (carWidePossible(maxOf(window.widthDp, window.heightDp).dp, minOf(window.widthDp, window.heightDp).dp)) {
-            SegmentedRow(Icons.Rounded.ViewColumn, stringResource(R.string.settings_car_layout)) {
-                HiFiSegmented(
-                    options = listOf(
-                        stringResource(R.string.settings_car_layout_auto),
-                        stringResource(R.string.settings_car_layout_three),
-                        stringResource(R.string.settings_car_layout_two)
-                    ),
-                    selectedIndex = state.carLayout.ordinal,
-                    onSelect = { actions.onCarLayoutChange(CarLayout.entries[it]) },
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.heightIn(min = 10.dp))
-                SettingsHint(stringResource(R.string.settings_car_layout_hint))
-            }
-        }
-    }
-    // Beside the car: the microphone of "В авто" is where it is asked for most
     VoiceSearchGroup()
     SettingsGroup(stringResource(R.string.settings_g_look)) {
         SwitchRow(
@@ -798,7 +741,6 @@ private fun SafeZoneRow(state: SettingsUiState, actions: SettingsActions) {
     val top = state.safeInsetTopDp
     val bottom = state.safeInsetBottomDp
     val isAuto = left == 0 && right == 0 && top == 0 && bottom == 0
-    val isLiAuto = left == 974 && right == 0 && top == 0 && bottom == 0
 
     Column(Modifier.fillMaxWidth().padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -818,11 +760,6 @@ private fun SafeZoneRow(state: SettingsUiState, actions: SettingsActions) {
                 text = stringResource(R.string.settings_safe_zone_auto),
                 selected = isAuto,
                 onClick = { actions.onSafeInsetsChange(0, 0, 0, 0) }
-            )
-            HiFiFilterPill(
-                text = stringResource(R.string.settings_safe_zone_liauto),
-                selected = isLiAuto,
-                onClick = { actions.onSafeInsetsChange(974, 0, 0, 0) }
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -1074,7 +1011,7 @@ private fun ColumnScope.AboutPage(state: SettingsUiState, actions: SettingsActio
         )
     }
     SettingsGroup(stringResource(R.string.settings_g_project)) {
-        SettingsRow(icon = Icons.Rounded.Code, title = stringResource(R.string.settings_source_code), subtitle = "github.com/KorenskoyR/YandexMusicLite", onClick = { runCatching { uri.openUri(SOURCE_URL) } })
+        SettingsRow(icon = Icons.Rounded.Code, title = stringResource(R.string.settings_source_code), subtitle = "github.com/${GitHubReleaseSource.REPOSITORY}", onClick = { runCatching { uri.openUri(GitHubReleaseSource.PROJECT_URL) } })
         SettingsRow(icon = Icons.Rounded.Description, title = stringResource(R.string.settings_license), value = "GPL-3.0", onClick = { runCatching { uri.openUri(LICENSE_URL) } })
     }
     SupportDisclaimer(Modifier.padding(top = 18.dp))
@@ -1206,7 +1143,6 @@ private fun StoragePlaceRow(storage: StorageStatus, actions: SettingsActions) {
             )
             StorageHintKind.CARD_MISSING -> stringResource(R.string.settings_storage_card_missing)
             StorageHintKind.CARD_DRIVE_APP -> stringResource(R.string.settings_storage_drive_note_app, cardName, formatSize(storage.cardFreeBytes))
-            StorageHintKind.CARD_DRIVE_DIRECT -> stringResource(R.string.settings_storage_drive_note, cardName, formatSize(storage.cardFreeBytes))
             StorageHintKind.CARD_DEFAULT -> stringResource(R.string.settings_storage_card_note, formatSize(storage.cardFreeBytes))
             StorageHintKind.INTERNAL_FREE -> stringResource(R.string.settings_storage_internal_note, formatSize(storage.internalFreeBytes))
             StorageHintKind.INTERNAL_READY -> stringResource(R.string.settings_storage_internal_ready, cardName, formatSize(storage.cardFreeBytes))
@@ -1230,7 +1166,6 @@ internal enum class StorageHintKind {
     USB_READY,
     CARD_MISSING,
     CARD_DRIVE_APP,
-    CARD_DRIVE_DIRECT,
     CARD_DEFAULT,
     INTERNAL_FREE,
     INTERNAL_READY,
@@ -1240,7 +1175,7 @@ internal enum class StorageHintKind {
 }
 
 internal fun shouldShowNoDriveBanner(storage: StorageStatus): Boolean =
-    !storage.pickerAvailable && storage.drives.isEmpty() && !storage.onCard && storage.candidatePaths.isEmpty()
+    !storage.pickerAvailable && storage.drives.isEmpty() && !storage.onCard
 
 internal fun shouldShowReserveOnDrive(storage: StorageStatus, reserveMb: Int, reserveOnDrive: Boolean): Boolean =
     reserveMb > 0 && (storage.cardAvailable || reserveOnDrive)
@@ -1253,13 +1188,11 @@ internal fun resolveStorageHintKind(storage: StorageStatus, noPicker: Boolean): 
         storage.place == Place.USB && !storage.usbAvailable -> StorageHintKind.USB_MISSING
         storage.place == Place.USB -> StorageHintKind.USB_READY
         storage.place == Place.CARD && !storage.cardAvailable -> StorageHintKind.CARD_MISSING
-        storage.place == Place.CARD && (storage.cardIsUsb || storage.cardPath?.let(RemovableDrives::isAppFolder) == false) ->
-            if (storage.cardPath?.let(RemovableDrives::isAppFolder) == true) StorageHintKind.CARD_DRIVE_APP
-            else StorageHintKind.CARD_DRIVE_DIRECT
+        storage.place == Place.CARD && storage.cardIsUsb -> StorageHintKind.CARD_DRIVE_APP
         storage.place == Place.CARD -> StorageHintKind.CARD_DEFAULT
         storage.internalFreeBytes > 0L -> StorageHintKind.INTERNAL_FREE
         withCard -> StorageHintKind.INTERNAL_READY
-        !storage.pickerAvailable && storage.drives.isEmpty() && storage.candidatePaths.isEmpty() -> StorageHintKind.NONE
+        !storage.pickerAvailable && storage.drives.isEmpty() -> StorageHintKind.NONE
         !storage.pickerAvailable -> StorageHintKind.NO_PICKER_HINT
         else -> StorageHintKind.USB_HINT
     }

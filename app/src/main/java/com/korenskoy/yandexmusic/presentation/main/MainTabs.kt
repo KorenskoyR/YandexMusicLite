@@ -37,8 +37,6 @@ import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
-import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
-import com.korenskoy.yandexmusic.presentation.car.CarRadio
 import com.korenskoy.yandexmusic.presentation.local.LocalMusicUi
 import com.korenskoy.yandexmusic.data.player.VoicePhrase
 import com.korenskoy.yandexmusic.presentation.voice.rememberVoiceInput
@@ -48,7 +46,6 @@ import com.korenskoy.yandexmusic.presentation.main.components.SettingsUiState
 import com.korenskoy.yandexmusic.presentation.main.components.WaveTuneSheet
 import com.korenskoy.yandexmusic.data.download.OfflineState
 import com.korenskoy.yandexmusic.data.download.OfflineCollection
-import com.korenskoy.yandexmusic.presentation.car.CAR_QUEUE_LIMIT
 import com.korenskoy.yandexmusic.data.player.PlaybackQueue
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsActions
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -66,7 +63,6 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.presentation.account.AccountViewModel
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
 import com.korenskoy.yandexmusic.presentation.catalog.CatalogViewModel
 import com.korenskoy.yandexmusic.presentation.crash.CrashLogViewModel
 import com.korenskoy.yandexmusic.presentation.radio.RadioScreen
@@ -83,7 +79,8 @@ data class NowPlaying(
     val isPlaying: Boolean,
     val isBuffering: Boolean,
     val source: PlaylistSource,
-    val likedTrackIds: Set<String>
+    val likedTrackIds: Set<String>,
+    val hasMiniPlayer: Boolean = track != null
 ) {
     val trackId: String? get() = track?.idString
     val hasTrack: Boolean get() = track != null
@@ -198,7 +195,7 @@ internal fun SearchTab(
         onToggleLike = { track -> viewModel.toggleLike(track) },
         onLoadMoreHits = { searchVm.loadMoreHits() },
         onLoadMoreTrends = { searchVm.loadMoreTrends() },
-        hasActiveTrack = now.hasTrack,
+        hasActiveTrack = now.hasMiniPlayer,
         artists = found.artists,
         albums = found.albums,
         history = history,
@@ -299,7 +296,7 @@ internal fun LibraryTab(
         settingsActions = settingsActions,
         onToggleLike = { track -> viewModel.toggleLike(track) },
         onRefresh = { viewModel.loadLikedTracks() },
-        hasActiveTrack = now.hasTrack,
+        hasActiveTrack = now.hasMiniPlayer,
         playlists = userPlaylists,
         openedPlaylist = openedPlaylist,
         onOpenPlaylist = { playlistsVm.open(it) },
@@ -352,435 +349,10 @@ internal fun RadioTab(viewModel: MainViewModel, radioVm: RadioViewModel, now: No
         onStationClick = { radioVm.play(it) },
         onToggleFavorite = { radioVm.toggleFavorite(it) },
         onPlayPause = { viewModel.radioKnob() },
-        hasActiveTrack = now.hasTrack
+        hasActiveTrack = now.hasMiniPlayer
     )
 }
 
-@Composable
-internal fun CarTab(
-    viewModel: MainViewModel,
-    radioVm: RadioViewModel,
-    searchVm: SearchViewModel,
-    catalogVm: CatalogViewModel,
-    now: NowPlaying,
-    progress: () -> Long,
-    isLandscape: Boolean,
-    onExit: () -> Unit,
-    accountVm: AccountViewModel,
-    updateVm: UpdateViewModel,
-    crashVm: CrashLogViewModel,
-    onOpenAccounts: () -> Unit,
-    onOpenCrashLog: () -> Unit,
-    onAddAccount: () -> Unit,
-    playlistsVm: PlaylistsViewModel,
-    onShare: ((TrackDetailsDto) -> Unit)? = null,
-    onQualityClick: (() -> Unit)? = null,
-    settingsVm: SettingsViewModel = hiltViewModel()
-) {
-    // The same settings as on "Моя музыка"; closing them returns here, the music goes on
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showSearch by rememberSaveable { mutableStateOf(false) }
-    var showLibrary by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showSearch) { showSearch = false }
-    BackHandler(enabled = showLibrary) { showLibrary = false }
-    val (settings, settingsActions) = settingsHost(viewModel, accountVm, updateVm, crashVm, onOpenAccounts, onOpenCrashLog, onAddAccount, settingsVm)
-    if (showSettings) {
-        SettingsSheet(
-            state = settings,
-            actions = settingsActions,
-            onDismiss = { showSettings = false }
-        )
-    }
-    val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
-    val steeringWheelOnLeft by viewModel.steeringWheelOnLeft.collectAsStateWithLifecycle()
-    val showClock by viewModel.carClock.collectAsStateWithLifecycle()
-    val underCover by viewModel.carUnderCover.collectAsStateWithLifecycle()
-    val carLayout by viewModel.carLayout.collectAsStateWithLifecycle()
-    val waveTuning by viewModel.waveTuning.collectAsStateWithLifecycle()
-    val waveSeed by viewModel.waveSeed.collectAsStateWithLifecycle()
-    val skipExplicit by viewModel.skipExplicit.collectAsStateWithLifecycle()
-    val skipAi by viewModel.skipAi.collectAsStateWithLifecycle()
-    val aiMarks by viewModel.aiMarks.collectAsStateWithLifecycle()
-    val deviceMusic by viewModel.carDeviceMusic.collectAsStateWithLifecycle()
-    val shuffled by viewModel.shuffled.collectAsStateWithLifecycle()
-    val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
-    val stations by radioVm.stations.collectAsStateWithLifecycle()
-    val favouriteStations by radioVm.favoriteStationIds.collectAsStateWithLifecycle()
-    val onAir = now.track?.takeIf { it.isRadio }?.idString?.removePrefix("radio_")
-    val radio = remember(stations, favouriteStations, onAir) {
-        CarRadio(stations, favouriteStations, onAir, onPlay = radioVm::play, onToggleFavourite = radioVm::toggleFavorite)
-    }
-    // «В плейлист»: the user's own playlists, a tap adds the track on screen
-    val ownPlaylists by playlistsVm.playlists.collectAsStateWithLifecycle()
-    val quickAdd by playlistsVm.quickAdd.collectAsStateWithLifecycle()
-    val carPlaylists = remember(ownPlaylists, quickAdd) {
-        CarPlaylists(ownPlaylists, quickAdd, onOpen = playlistsVm::quickAddOpened, onAdd = playlistsVm::quickAdd, onCreate = playlistsVm::quickCreate)
-    }
-    // Said in the car, played at once: no list to pick from while driving
-    val voice = rememberVoiceInput { phrase -> viewModel.playByVoice(phrase) }
-    val sessionRestored by viewModel.isSessionRestored.collectAsStateWithLifecycle()
-    val track = now.track
-    // What will really play next, by the player's own rule (explicit passed over, a playlist goes on from its start)
-    val upcoming = remember(queue, now.trackId, now.source, skipExplicit, skipAi, aiMarks, track?.isRadio) {
-        if (track == null || track.isRadio) emptyList()
-        else PlaybackQueue.upcoming(queue, queue.indexOfFirst { it.idString == now.trackId }, now.source, CAR_QUEUE_LIMIT) {
-            (skipExplicit && it.isExplicit) || (skipAi && it.idString in aiMarks)
-        }
-    }
-    Box(Modifier.fillMaxSize()) {
-        CarScreen(
-            currentTrack = track,
-            isPlaying = now.isPlaying,
-            likedTrackIds = now.likedTrackIds,
-            onPlayPauseClick = { viewModel.togglePlayPause() },
-            onNextClick = { viewModel.playNext() },
-            onPrevClick = { viewModel.playPrev() },
-            onToggleLike = { viewModel.toggleLike(it) },
-            onDislikeClick = { viewModel.dislikeTrack(it) },
-            onPlayMyVibe = { viewModel.playMyVibe() },
-            onPlayFavorites = { viewModel.playAllLikedTracks() },
-            onPlayHits = { viewModel.playHits(shuffle = true) },
-            onPlayDownloaded = { viewModel.playDownloaded() },
-            onPlayRadio = { radioVm.playFirst() },
-            onExit = onExit,
-            isLandscape = isLandscape,
-            steeringWheelOnLeft = steeringWheelOnLeft,
-            progress = progress,
-            durationMs = track?.durationMs ?: 0L,
-            onSeek = { viewModel.seekTo(it) },
-            upcoming = upcoming,
-            // The wave with nothing fetched yet ahead: placeholders keep the row's place
-            upcomingLoading = now.source == PlaylistSource.VIBE && track != null && !track.isRadio && upcoming.isEmpty(),
-            onUpcomingClick = { viewModel.playTrack(it.idString, queue, source = null, byUser = false) },
-            source = now.source,
-            isBuffering = now.isBuffering,
-            showClock = showClock,
-            underCover = underCover,
-            layout = carLayout,
-            playlists = carPlaylists,
-            waveTuning = waveTuning,
-            trackWaveSeed = waveSeed,
-            onWaveTuningChange = viewModel::setWaveTuning,
-            onTrackWave = viewModel::startTrackWave,
-            onBackToMyWave = viewModel::returnToMyWave,
-            shuffled = shuffled,
-            onToggleShuffle = viewModel::toggleShuffle,
-            repeatMode = repeatMode,
-            onCycleRepeat = viewModel::cycleRepeatMode,
-            radio = radio,
-            // A station's heart is its place among the favourites, not a like
-            isLiked = if (onAir != null) onAir in favouriteStations else now.trackId?.let { it in now.likedTrackIds } == true,
-            onOpenSettings = { showSettings = true },
-            deviceMusic = deviceMusic,
-            onPlayDevice = { key -> viewModel.playDevice(key) },
-            onVoiceSearch = voice,
-            onOpenSearch = {
-                showLibrary = false
-                showSearch = true
-            },
-            onOpenLibrary = {
-                showSearch = false
-                showLibrary = true
-            },
-            onQualityClick = onQualityClick,
-            onShareClick = onShare,
-            sessionRestored = sessionRestored
-        )
-        if (showSearch) {
-            CarSearchOverlay(
-                viewModel = viewModel,
-                searchVm = searchVm,
-                catalogVm = catalogVm,
-                now = now,
-                onClose = { showSearch = false }
-            )
-        }
-        if (showLibrary) {
-            CarLibraryOverlay(
-                viewModel = viewModel,
-                playlistsVm = playlistsVm,
-                catalogVm = catalogVm,
-                now = now,
-                settings = settings,
-                settingsActions = settingsActions,
-                onClose = { showLibrary = false }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CarModalOverlay(
-    onClose: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    val palette = HiFi.palette
-    val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
-    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose)
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val modalWidth = if (isLandscape) minOf(maxWidth * 0.90f, 900.dp) else maxWidth * 0.94f
-            val modalHeight = if (isLandscape) minOf(maxHeight * 0.88f, 640.dp) else maxHeight * 0.86f
-            val shape = RoundedCornerShape(28.dp)
-            AnimatedVisibility(
-                visibleState = visible,
-                enter = HiFiMotion.windowEnter()
-            ) {
-                Column(
-                    Modifier
-                        .width(modalWidth)
-                        .height(modalHeight)
-                        .clip(shape)
-                        .background(palette.ground)
-                        .border(1.dp, palette.glassBorder, shape)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        GlassCircleButton(onClick = onClose, contentDescription = stringResource(R.string.cd_zakryt), size = 38.dp) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .consumeWindowInsets(WindowInsets.safeDrawing)
-                    ) {
-                        content()
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CarSearchOverlay(
-    viewModel: MainViewModel,
-    searchVm: SearchViewModel,
-    catalogVm: CatalogViewModel,
-    now: NowPlaying,
-    onClose: () -> Unit
-) {
-    val query by searchVm.query.collectAsStateWithLifecycle()
-    val results by searchVm.results.collectAsStateWithLifecycle()
-    val isSearching by searchVm.isSearching.collectAsStateWithLifecycle()
-    val found by searchVm.found.collectAsStateWithLifecycle()
-    val suggestions by searchVm.suggestions.collectAsStateWithLifecycle()
-    val correctedQuery by searchVm.correctedQuery.collectAsStateWithLifecycle()
-    val history by searchVm.history.collectAsStateWithLifecycle()
-    val weeklyHits by searchVm.weeklyHits.collectAsStateWithLifecycle()
-    val topChart by searchVm.topChart.collectAsStateWithLifecycle()
-    val trendTracks by searchVm.trendTracks.collectAsStateWithLifecycle()
-    val searchVoice = rememberVoiceInput { phrase ->
-        searchVm.onQueryChange(VoicePhrase.query(phrase))
-        searchVm.rememberQuery()
-    }
-    CarModalOverlay(onClose = onClose) {
-        SearchScreen(
-            query = query,
-            onQueryChange = { searchVm.onQueryChange(it) },
-            results = results,
-            weeklyHits = weeklyHits,
-            topChart = topChart,
-            trendTracks = trendTracks,
-            isSearching = isSearching,
-            currentTrackId = now.trackId,
-            isPlaying = now.isPlaying,
-            likedTrackIds = now.likedTrackIds,
-            onTrackClick = { id, playlist ->
-                searchVm.rememberQuery()
-                viewModel.playTrack(id, playlist, PlaylistSource.SEARCH, byUser = false)
-                onClose()
-            },
-            onToggleLike = { track -> viewModel.toggleLike(track) },
-            onLoadMoreHits = { searchVm.loadMoreHits() },
-            onLoadMoreTrends = { searchVm.loadMoreTrends() },
-            hasActiveTrack = now.hasTrack,
-            artists = found.artists,
-            albums = found.albums,
-            history = history,
-            onArtistClick = { artist ->
-                val id = artist.idString ?: return@SearchScreen
-                searchVm.rememberQuery()
-                catalogVm.openArtist(id, artist.name.orEmpty())
-                onClose()
-            },
-            onAlbumClick = { album ->
-                val id = album.idString ?: return@SearchScreen
-                searchVm.rememberQuery()
-                catalogVm.openAlbum(id, album.title.orEmpty())
-                onClose()
-            },
-            onRemoveFromHistory = { searchVm.removeFromHistory(it) },
-            onClearHistory = { searchVm.clearHistory() },
-            onSubmit = { searchVm.rememberQuery() },
-            onVoice = searchVoice,
-            onBack = null,
-            bottomPaddingOverride = 24.dp,
-            showTitle = false,
-            best = found.best,
-            suggestions = suggestions,
-            correctedQuery = correctedQuery,
-            onSuggestionClick = { suggestion ->
-                searchVm.onQueryChange(suggestion)
-                searchVm.rememberQuery()
-            }
-        )
-    }
-}
-
-@Composable
-private fun CarLibraryOverlay(
-    viewModel: MainViewModel,
-    playlistsVm: PlaylistsViewModel,
-    catalogVm: CatalogViewModel,
-    now: NowPlaying,
-    settings: SettingsUiState,
-    settingsActions: SettingsActions,
-    onClose: () -> Unit
-) {
-    val tracks by viewModel.tracks.collectAsStateWithLifecycle()
-    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
-    val offlineCollections by viewModel.offlineCollections.collectAsStateWithLifecycle()
-    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-    val loadFailed by viewModel.libraryLoadFailed.collectAsStateWithLifecycle()
-    val downloadState by viewModel.downloadAllState.collectAsStateWithLifecycle()
-    val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
-    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
-    val userPlaylists by playlistsVm.playlists.collectAsStateWithLifecycle()
-    val savedPlaylists by playlistsVm.saved.collectAsStateWithLifecycle()
-    val likedAlbums by viewModel.likedAlbums.collectAsStateWithLifecycle()
-    val localLibrary by viewModel.localLibrary.collectAsStateWithLifecycle()
-    val localSeen by viewModel.localSeen.collectAsStateWithLifecycle()
-    val localMusic = remember(localLibrary, localSeen) {
-        LocalMusicUi(
-            library = localLibrary,
-            seen = localSeen,
-            toTrack = viewModel::localTrack,
-            onPlay = { key, index ->
-                viewModel.playLocal(key, index)
-                onClose()
-            },
-            onPlayAll = { tracks, shuffle ->
-                viewModel.playLocalAll(tracks, shuffle)
-                onClose()
-            },
-            onAccessChanged = viewModel::onLocalAccessChanged,
-            onAddFolder = viewModel::addLocalFolder,
-            onRemoveFolder = viewModel::removeLocalFolder,
-            pickerStart = viewModel::localPickerStart,
-            onOpened = viewModel::markLocalSeen
-        )
-    }
-    val openedPlaylist by playlistsVm.opened.collectAsStateWithLifecycle()
-    val openedKey = openedPlaylist?.playlist?.let(OfflineCollection::keyOf)
-    val openedOffline by remember(openedKey) {
-        openedPlaylist?.playlist?.let(playlistsVm::offlineState) ?: kotlinx.coroutines.flow.flowOf(OfflineState.None)
-    }.collectAsStateWithLifecycle(OfflineState.None)
-
-    LaunchedEffect(Unit) {
-        if (viewModel.tracks.value.isEmpty()) viewModel.loadLikedTracks() else viewModel.onLibraryShown()
-    }
-
-    CarModalOverlay(onClose = onClose) {
-        LibraryScreen(
-            tracks = tracks,
-            isLoading = isLoading,
-            loadFailed = loadFailed,
-            downloadState = downloadState,
-            currentTrackId = now.trackId,
-            isPlaying = now.isPlaying,
-            likedTrackIds = now.likedTrackIds,
-            downloadedTrackIds = downloadedTrackIds,
-            downloadProgress = downloadProgress,
-            onTrackClick = { id ->
-                viewModel.playTrack(id, tracks, PlaylistSource.LIBRARY, byUser = false)
-                onClose()
-            },
-            onPlayAllClick = {
-                viewModel.playAllLikedTracks()
-                onClose()
-            },
-            onShuffleClick = {
-                viewModel.shuffleLikedTracks()
-                onClose()
-            },
-            onDownloadAllClick = { viewModel.downloadAllLikedTracks() },
-            onCancelDownload = { viewModel.cancelDownloadAll() },
-            settings = settings,
-            settingsActions = settingsActions,
-            onToggleLike = { track -> viewModel.toggleLike(track) },
-            onRefresh = { viewModel.loadLikedTracks() },
-            hasActiveTrack = now.hasTrack,
-            playlists = userPlaylists,
-            openedPlaylist = openedPlaylist,
-            onOpenPlaylist = { playlistsVm.open(it) },
-            onClosePlaylist = { playlistsVm.close() },
-            onPlayPlaylist = {
-                playlistsVm.play(it)
-                onClose()
-            },
-            onPlaylistTrackClick = {
-                playlistsVm.playTrack(it)
-                onClose()
-            },
-            onCreatePlaylist = { playlistsVm.create(it) },
-            onRenamePlaylist = { playlist, title -> playlistsVm.rename(playlist, title) },
-            onDeletePlaylist = { playlistsVm.delete(it) },
-            onReorderPlaylist = { playlist, shown, new -> playlistsVm.reorder(playlist, shown, new) },
-            onSetPlaylistPublic = { playlist, public -> playlistsVm.setPublic(playlist, public) },
-            openedOffline = openedOffline,
-            onDownloadPlaylist = { playlistsVm.downloadOpened() },
-            onRemovePlaylistDownload = { playlistsVm.removeOpenedFromDevice() },
-            downloadedTracks = downloadedTracks,
-            offlineCollections = offlineCollections,
-            onDownloadedTrackClick = { id ->
-                viewModel.playTrack(id, downloadedTracks, PlaylistSource.LIBRARY, byUser = false)
-                onClose()
-            },
-            onOpenCollection = { kept ->
-                if (kept.isAlbum) {
-                    catalogVm.openAlbum(kept.itemId, kept.title)
-                    onClose()
-                } else {
-                    (userPlaylists + savedPlaylists).firstOrNull { OfflineCollection.keyOf(it) == kept.key }?.let { playlistsVm.open(it) }
-                }
-            },
-            savedPlaylists = savedPlaylists,
-            albums = likedAlbums,
-            onOpenAlbum = { album ->
-                album.idString?.let {
-                    catalogVm.openAlbum(it, album.title.orEmpty())
-                    onClose()
-                }
-            },
-            onSectionShown = { viewModel.onLibraryShown() },
-            localMusic = localMusic,
-            carModalMode = true,
-            bottomPaddingOverride = 24.dp
-        )
-    }
-}
-
-/**
- * What the settings show and do, the same wherever they open: on "Моя музыка" behind the gear in the header,
- * and in the car behind the gear next to "back".
- */
 @Composable
 internal fun settingsHost(
     viewModel: MainViewModel,
@@ -826,7 +398,6 @@ internal fun settingsHost(
             onClearJournal = settingsVm::clearJournal,
             onStartMusicChange = settingsVm::setStartMusic,
             onBluetoothAutoplayChange = settingsVm::setBluetoothAutoplay,
-            onAutoStartChange = settingsVm::setAutoStart,
             onSkipExplicitChange = settingsVm::setSkipExplicit,
             onSkipAiChange = settingsVm::setSkipAi,
             onReserveChange = settingsVm::setReserveMb,
@@ -840,15 +411,10 @@ internal fun settingsHost(
             onStartPageChange = settingsVm::setStartPage,
             onExpandPlayerChange = settingsVm::setExpandPlayer,
             onSwipeToCloseChange = settingsVm::setSwipeToClose,
-            onSteeringWheelChange = settingsVm::setSteeringWheelOnLeft,
-            onCarClockChange = settingsVm::setCarClock,
-            onCarUnderCoverChange = settingsVm::setCarUnderCover,
             onMiniOnWaveChange = settingsVm::setMiniOnWave,
-            onCarLayoutChange = settingsVm::setCarLayout,
             onStoragePlaceChange = settingsVm::setStoragePlace,
             onUsbFolderChosen = settingsVm::useUsbFolder,
             onDriveChosen = settingsVm::useDrive,
-            onCheckPath = settingsVm::checkStoragePath,
             onUiScaleAutoChange = settingsVm::setUiScaleAuto,
             onUiScaleManualChange = settingsVm::setUiScaleManual,
             onAnimationModeChange = settingsVm::setAnimationMode,
@@ -858,7 +424,6 @@ internal fun settingsHost(
             onThemeLightMinutesChange = settingsVm::setThemeLightMinutes,
             onThemeDarkMinutesChange = settingsVm::setThemeDarkMinutes,
             onFullscreenModeChange = settingsVm::setFullscreenMode,
-            onPauseOnHeadUnitSleepChange = settingsVm::setPauseOnHeadUnitSleep,
             onCensorBypassChange = settingsVm::setCensorBypassEnabled,
             onRefreshCensorBypass = settingsVm::refreshCensorBypass,
             onSafeInsetsChange = settingsVm::setSafeInsets,

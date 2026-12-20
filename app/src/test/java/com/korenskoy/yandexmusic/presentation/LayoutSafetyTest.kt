@@ -167,8 +167,8 @@ class LayoutSafetyTest {
     @Test
     fun testApplicationBrandingAndName() {
         val stringsXml = File("src/main/res/values/strings.xml").readText()
-        assertTrue("strings.xml must declare app_name as Yandex Music Lite",
-            stringsXml.contains("<string name=\"app_name\">Yandex Music Lite</string>"))
+        assertTrue("strings.xml must declare the approved ЯpodMusic launcher name",
+            stringsXml.contains("<string name=\"app_name\">ЯpodMusic</string>"))
 
         val splashScreen = File(sourceDir, "presentation/splash/SplashScreen.kt").readText()
         assertTrue("SplashScreen must display YANDEX MUSIC LITE",
@@ -205,8 +205,8 @@ class LayoutSafetyTest {
     @Test
     fun testApplicationIdMatchesUserRequirement() {
         val buildGradle = File("build.gradle.kts").readText()
-        assertTrue("build.gradle.kts must set applicationId = YandexMusicLite.KorenskoyR",
-            buildGradle.contains("applicationId = \"YandexMusicLite.KorenskoyR\""))
+        assertTrue("build.gradle.kts must set applicationId = dev.local.yandexmusiclite.amoled",
+            buildGradle.contains("applicationId = \"dev.local.yandexmusiclite.amoled\""))
     }
 
     @Test

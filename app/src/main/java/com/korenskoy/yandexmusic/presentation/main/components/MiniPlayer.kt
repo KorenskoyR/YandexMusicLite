@@ -62,6 +62,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiKnob
 import com.korenskoy.yandexmusic.presentation.hifi.PlayPauseGlyph
 import com.korenskoy.yandexmusic.utils.browserUserAgent
+import com.korenskoy.yandexmusic.presentation.podcast.PodcastCover
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -113,15 +114,102 @@ fun MiniPlayer(
     swipeToDismiss: Boolean = true,
     coverModifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    MiniPlayerFrame(
+        mediaId = track.idString,
+        title = track.title ?: stringResource(R.string.bez_nazvaniya),
+        subtitle = track.artists.joinToString { it.name.orEmpty() }.ifEmpty { stringResource(R.string.player_unknown_artist) },
+        isRadio = track.isRadio,
+        explicit = track.showsExplicit,
+        durationMs = if (track.isRadio) 0L else (track.durationMs ?: 0L).coerceAtLeast(0L),
+        isPlaying = isPlaying,
+        progress = progress,
+        onPlayPauseClick = onPlayPauseClick,
+        onNextClick = onNextClick,
+        onClick = onClick,
+        onDismiss = onDismiss,
+        modifier = modifier,
+        onPrevClick = onPrevClick,
+        swipeToDismiss = swipeToDismiss,
+        coverModifier = coverModifier
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .cover(track.coverUri, CoverSize.Small)
+                .crossfade(true)
+                .apply { if (track.isRadio) browserUserAgent() }
+                .build(),
+            contentDescription = stringResource(R.string.cd_oblozhka),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+internal fun PodcastMiniPlayer(
+    episodeKey: String,
+    title: String,
+    feedTitle: String,
+    artworkUrl: String?,
+    isPlaying: Boolean,
+    durationMs: Long,
+    progress: () -> Long,
+    onToggle: () -> Unit,
+    onOpen: () -> Unit,
+    fallbackArtworkUrl: String? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null
+) {
+    MiniPlayerFrame(
+        mediaId = episodeKey,
+        title = title,
+        subtitle = feedTitle.ifBlank { "Подкасты" },
+        durationMs = durationMs,
+        isPlaying = isPlaying,
+        progress = progress,
+        onPlayPauseClick = onToggle,
+        onClick = onOpen,
+        onPrevClick = onPrevious,
+        onNextClick = onNext,
+        isPodcast = true,
+        openLabel = "Развернуть плеер подкаста"
+    ) {
+        PodcastCover(artworkUrl, feedTitle.ifBlank { title }, Modifier.fillMaxSize(), fallbackArtworkUrl = fallbackArtworkUrl)
+    }
+}
+
+/** One floating capsule and gesture implementation for music, radio and podcasts. */
+@Composable
+private fun MiniPlayerFrame(
+    mediaId: String,
+    title: String,
+    subtitle: String,
+    durationMs: Long,
+    isPlaying: Boolean,
+    progress: () -> Long,
+    onPlayPauseClick: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isRadio: Boolean = false,
+    explicit: Boolean = false,
+    isPodcast: Boolean = false,
+    onPrevClick: (() -> Unit)? = null,
+    onNextClick: (() -> Unit)? = null,
+    onDismiss: () -> Unit = {},
+    swipeToDismiss: Boolean = false,
+    openLabel: String = stringResource(R.string.cd_razvernut_pleer),
+    coverModifier: Modifier = Modifier,
+    cover: @Composable () -> Unit
+) {
     val scope = rememberCoroutineScope()
     val offsetX = remember { Animatable(0f) }
     val offsetY = remember { Animatable(0f) }
     val density = LocalDensity.current
-    LaunchedEffect(track.idString) { offsetX.snapTo(0f) }
+    LaunchedEffect(mediaId) { offsetX.snapTo(0f) }
     val open by androidx.compose.runtime.rememberUpdatedState(onClick)
     val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
     val swipeToDismissNow by androidx.compose.runtime.rememberUpdatedState(swipeToDismiss)
-    val durationMs = (track.durationMs ?: 0L).coerceAtLeast(0L)
 
     val palette = HiFi.palette
     val miniBorder = if (palette.isDark) Color.White.copy(alpha = 0.12f) else palette.glassBorder
@@ -147,7 +235,7 @@ fun MiniPlayer(
             .clip(MiniShape)
             .background(palette.barFill)
             .border(1.dp, miniBorder, MiniShape)
-            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.cd_razvernut_pleer), onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onClick)
             .pointerInput(Unit) {
                 // The first clear movement decides: sideways dismisses, upwards opens the player
                 var axis = MiniGesture.Axis.NONE
@@ -204,7 +292,7 @@ fun MiniPlayer(
             }
             .drawBehind {
                 // Progress hairline along the bottom edge
-                if (durationMs > 0 && !track.isRadio) {
+                if (durationMs > 0) {
                     val fraction = (progress().toFloat() / durationMs).coerceIn(0f, 1f)
                     val inset = 24.dp.toPx()
                     val y = size.height - 1.dp.toPx()
@@ -220,35 +308,25 @@ fun MiniPlayer(
                 .padding(start = 9.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val context = LocalContext.current
             Box(
                 modifier = coverModifier
                     .size(44.dp)
                     .hifiSoftShadow(RoundedCornerShape(12.dp), 8.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (track.isRadio) Color.White else palette.placeholder),
+                    .background(if (isRadio) Color.White else palette.placeholder),
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .cover(track.coverUri, CoverSize.Small)
-                        .crossfade(true)
-                        .apply { if (track.isRadio) browserUserAgent() }
-                        .build(),
-                    contentDescription = stringResource(R.string.cd_oblozhka),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                cover()
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 TrackTitleLine(
-                    title = track.title ?: stringResource(R.string.bez_nazvaniya),
-                    explicit = track.showsExplicit,
+                    title = title,
+                    explicit = explicit,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
-                if (track.isRadio) {
+                if (isRadio) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(palette.live))
                         Spacer(Modifier.width(6.dp))
@@ -256,7 +334,7 @@ fun MiniPlayer(
                     }
                 } else {
                     Text(
-                        text = track.artists.joinToString { it.name ?: "" }.ifEmpty { stringResource(R.string.player_unknown_artist) },
+                        text = subtitle,
                         color = palette.textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -275,7 +353,7 @@ fun MiniPlayer(
                 ) {
                     Icon(
                         Icons.Rounded.SkipPrevious,
-                        contentDescription = stringResource(if (track.isRadio) R.string.cd_prev_station else R.string.cd_predyduschiy_trek),
+                        contentDescription = if (isPodcast) "Предыдущий выпуск" else stringResource(if (isRadio) R.string.cd_prev_station else R.string.cd_predyduschiy_trek),
                         tint = palette.textPrimary,
                         modifier = Modifier.size(26.dp)
                     )
@@ -288,7 +366,7 @@ fun MiniPlayer(
             ) {
                 PlayPauseGlyph(isPlaying = isPlaying, size = 22.dp)
             }
-            Box(
+            if (onNextClick != null) Box(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
@@ -297,7 +375,7 @@ fun MiniPlayer(
             ) {
                 Icon(
                     Icons.Rounded.SkipNext,
-                    contentDescription = stringResource(if (track.isRadio) R.string.cd_next_station else R.string.cd_sleduyuschiy_trek),
+                    contentDescription = if (isPodcast) "Следующий выпуск" else stringResource(if (isRadio) R.string.cd_next_station else R.string.cd_sleduyuschiy_trek),
                     tint = palette.textPrimary,
                     modifier = Modifier.size(26.dp)
                 )

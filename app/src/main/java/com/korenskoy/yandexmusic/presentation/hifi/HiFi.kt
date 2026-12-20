@@ -85,7 +85,7 @@ data class HiFiPalette(
             barFill = HiFi.BarFill,
             scrim = HiFi.Scrim,
             sheetFill = HiFi.SheetFill,
-            cardFill = Color.White.copy(alpha = 0.07f),
+            cardFill = Color.Black,
             cardBorder = Color.White.copy(alpha = 0.10f),
             danger = HiFi.Danger,
             live = HiFi.Live,
@@ -109,7 +109,7 @@ data class HiFiPalette(
             wellMid = Color(0xFF14171F),
             wellOuter = Color(0xFF1C1F2A),
             pillFill = Color.White.copy(alpha = 0.06f),
-            dialogContainer = Color(0xFF141721),
+            dialogContainer = Color(0xFF101010),
             dialogButtonFill = listOf(Color(0xFF2C303B), Color(0xFF16181F)),
             spectrumActive = Color.White.copy(alpha = 0.95f),
             spectrumInactive = Color.White.copy(alpha = 0.24f),
@@ -178,7 +178,7 @@ object HiFi {
         @Composable
         @ReadOnlyComposable
         get() = LocalHiFiPalette.current
-    val Ground = Color(0xFF05060A)
+    val Ground = Color.Black
     val Accent = Color(0xFFE6EAF2)
     val TextPrimary = Color.White
     val TextSecondary = Color.White.copy(alpha = 0.66f)
@@ -186,9 +186,9 @@ object HiFi {
     val Hairline = Color.White.copy(alpha = 0.10f)
     val GlassFill = Color.White.copy(alpha = 0.08f)
     val GlassBorder = Color.White.copy(alpha = 0.16f)
-    val BarFill = Color(0xB81C1E26)
-    val Scrim = Color(0xE605060A)
-    val SheetFill = Color(0xFF10121A)
+    val BarFill = Color.Black
+    val Scrim = Color.Black.copy(alpha = 0.90f)
+    val SheetFill = Color.Black
     val Danger = Color(0xFFFF6B6B)
     val Live = Color(0xFFFF4D4D)
     /** Behind a cover while it loads, and for a missing cover. */

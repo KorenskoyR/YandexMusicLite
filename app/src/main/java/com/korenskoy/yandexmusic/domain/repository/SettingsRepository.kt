@@ -1,8 +1,6 @@
 package com.korenskoy.yandexmusic.domain.repository
 
-import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
-import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.StartPage
 import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
@@ -17,11 +15,6 @@ interface SettingsRepository {
     val autoDownloadLikedTracks: Flow<Boolean>
     /** Crossfade between tracks in seconds; 0 turns it off. */
     val crossfadeSeconds: Flow<Int>
-    /**
-     * Steering wheel side, for the car-mode landscape layout. True (left-hand drive) puts the
-     * controls on the left (near the driver) and the cover on the right; false mirrors it.
-     */
-    val steeringWheelOnLeft: Flow<Boolean>
     /** Auto UI scale: the app picks the scale from the screen metrics instead of [uiScaleManual]. */
     val uiScaleAuto: Flow<Boolean>
     /** Manual UI-scale multiplier used when [uiScaleAuto] is off ([MIN_UI_SCALE]…[MAX_UI_SCALE]). */
@@ -36,7 +29,6 @@ interface SettingsRepository {
     suspend fun setDarkTheme(enabled: Boolean)
     suspend fun setAutoDownloadLikedTracks(enabled: Boolean)
     suspend fun setCrossfadeSeconds(seconds: Int)
-    suspend fun setSteeringWheelOnLeft(onLeft: Boolean)
     suspend fun setUiScaleAuto(enabled: Boolean)
     suspend fun setUiScaleManual(scale: Float)
     suspend fun setSkippedUpdateVersion(version: String?)
@@ -65,18 +57,6 @@ interface SettingsRepository {
     val swipeToCloseMiniPlayer: Flow<Boolean>
     suspend fun setSwipeToCloseMiniPlayer(enabled: Boolean)
 
-    /** The clock and date in the car mode. */
-    val carClock: Flow<Boolean>
-    suspend fun setCarClock(enabled: Boolean)
-
-    /** «В авто»: under the cover the "Очередь" button (the biggest cover) or the "Далее" row. */
-    val carUnderCover: Flow<CarUnderCover>
-    suspend fun setCarUnderCover(value: CarUnderCover)
-
-    /** «В авто» lying on a wide head unit: three columns, two, or by the room. */
-    val carLayout: Flow<CarLayout>
-    suspend fun setCarLayout(value: CarLayout)
-
     val animationMode: Flow<AnimationMode>
     suspend fun setAnimationMode(value: AnimationMode)
 
@@ -95,10 +75,6 @@ interface SettingsRepository {
     /** The road reserve on the downloads' SD card or flash drive (encrypted) instead of the phone's memory. */
     val roadReserveOnDrive: Flow<Boolean>
     suspend fun setRoadReserveOnDrive(onDrive: Boolean)
-
-    /** Open the app when the device (the head unit) starts. Off unless switched on. */
-    val autoStartWithDevice: Flow<Boolean>
-    suspend fun setAutoStartWithDevice(enabled: Boolean)
 
     /** Skip tracks the service marks as explicit in the wave and when moving on by itself. */
     val skipExplicit: Flow<Boolean>
@@ -146,10 +122,6 @@ interface SettingsRepository {
     val fullscreenMode: Flow<Boolean>
     suspend fun setFullscreenMode(enabled: Boolean)
 
-    /** Pause playback when head unit screen turns off or sends ACCOFF (battery-less devices only). */
-    val pauseOnHeadUnitSleep: Flow<Boolean> get() = flowOf(true)
-    suspend fun setPauseOnHeadUnitSleep(enabled: Boolean) {}
-
     /** Pinned shuffle mode preserved across albums, playlists and search queues. */
     val shufflePinned: Flow<Boolean> get() = flowOf(false)
     suspend fun setShufflePinned(enabled: Boolean) {}
@@ -180,7 +152,6 @@ interface SettingsRepository {
         const val DEFAULT_CROSSFADE_SECONDS = 3
         const val MAX_CROSSFADE_SECONDS = 12
         /** Left-hand drive is the global majority, so it is the default. */
-        const val DEFAULT_STEERING_WHEEL_ON_LEFT = true
         /** UI scale defaults to automatic so misreported head-unit screens are corrected out of the box. */
         const val DEFAULT_UI_SCALE_AUTO = true
         const val DEFAULT_UI_SCALE = 1.0f

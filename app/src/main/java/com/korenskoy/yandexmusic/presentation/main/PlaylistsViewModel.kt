@@ -217,8 +217,8 @@ class PlaylistsViewModel @Inject constructor(
                 when (outcome) {
                     QuickMark.ADDED -> R.string.playlist_msg_added
                     QuickMark.ALREADY -> R.string.playlist_msg_already
-                    QuickMark.WAITING -> R.string.car_playlist_note_waiting
-                    else -> R.string.car_playlist_note_failed
+                    QuickMark.WAITING -> R.string.mobile_playlist_note_waiting
+                    else -> R.string.mobile_playlist_note_failed
                 },
                 title
             )
@@ -239,10 +239,10 @@ class PlaylistsViewModel @Inject constructor(
                 throw e
             } catch (e: IOException) {
                 Log.w(TAG, "No connection for a new playlist", e)
-                note(R.string.car_playlist_note_create_offline, title.trim())
+                note(R.string.mobile_playlist_note_create_offline, title.trim())
             } catch (e: Exception) {
                 Log.e(TAG, "Quick create failed", e)
-                note(R.string.car_playlist_note_failed, title.trim())
+                note(R.string.mobile_playlist_note_failed, title.trim())
             }
         }
     }

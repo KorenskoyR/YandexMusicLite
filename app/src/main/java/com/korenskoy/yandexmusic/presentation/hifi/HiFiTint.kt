@@ -105,6 +105,7 @@ private suspend fun extractTint(context: Context, coverUrl: String): ArtworkTint
  */
 @Composable
 fun rememberArtworkTint(coverUrl: String?, override: ArtworkTint? = null): ArtworkTint {
+    if (HiFi.palette.isDark) return ArtworkTint.Neutral
     val context = LocalContext.current
     var target by remember {
         mutableStateOf(override ?: coverUrl?.let { TintCache.get(it) } ?: ArtworkTint.Neutral)

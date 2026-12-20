@@ -110,7 +110,7 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
 
 /** When the app looks for the update again while it is open. Pure where it can be; unit-tested. */
 object UpdateSchedule {
-    const val PREFS = "update_check"
+    const val PREFS = "update_check_${GitHubReleaseSource.CHANNEL_ID}"
     private const val LAST_AT = "last_at"
     private const val LAST_OK = "last_ok"
 

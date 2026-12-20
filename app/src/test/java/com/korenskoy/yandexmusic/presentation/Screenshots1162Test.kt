@@ -29,10 +29,6 @@ import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
-import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
-import com.korenskoy.yandexmusic.presentation.car.CarRadio
-import com.korenskoy.yandexmusic.presentation.car.CarScreen
-import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -106,7 +102,6 @@ class Screenshots1162Test {
                 CompositionLocalProvider(
                     LocalArtworkTint provides tint,
                     LocalLyrics provides LyricsUi(known = { LyricsAnswer.Text("Текст песни") }, load = { LyricsAnswer.Text("Текст песни") }),
-                    LocalCarClock provides { 1_792_567_800_000L },
                     LocalLinkState provides LinkState.GOOD
                 ) {
                     Box(Modifier.fillMaxSize()) {
@@ -169,21 +164,6 @@ class Screenshots1162Test {
         }
     }
 
-    private fun renderCar(darkTheme: Boolean, repeatMode: RepeatMode, shuffled: Boolean) {
-        val stations = RadioRepository(ApplicationProvider.getApplicationContext()).getBuiltinStations()
-        val radio = CarRadio(stations, emptySet(), onAir = null, onPlay = {}, onToggleFavourite = {})
-        val playlists = CarPlaylists(emptyList(), QuickAdd("1", emptyMap(), null), {}, { _, _ -> }, { _, _ -> })
-        show(darkTheme = darkTheme) {
-            CarScreen(
-                currentTrack = tracks[0], isPlaying = true, likedTrackIds = setOf("1"),
-                onPlayPauseClick = {}, onNextClick = {}, onPrevClick = {}, onToggleLike = {}, onDislikeClick = {},
-                onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {}, onPlayDownloaded = {}, onPlayRadio = {}, onExit = {},
-                isLandscape = true, source = PlaylistSource.LIBRARY, shuffled = shuffled, repeatMode = repeatMode,
-                radio = radio, playlists = playlists
-            )
-        }
-    }
-
     @Test fun radioNight() { renderRadio(darkTheme = true); snap("radio_night") }
     @Test fun radioDay() { renderRadio(darkTheme = false); snap("radio_day") }
 
@@ -199,11 +179,4 @@ class Screenshots1162Test {
     @Test fun tamperNight() { show(darkTheme = true) { TamperBannerOverlay() }; snap("tamper_night") }
     @Test fun tamperDay() { show(darkTheme = false) { TamperBannerOverlay() }; snap("tamper_day") }
 
-    @Test
-    @Config(sdk = [35], qualifiers = "w1280dp-h720dp-land-mdpi", application = Application::class)
-    fun carRepeatNight() { renderCar(darkTheme = true, repeatMode = RepeatMode.ALL, shuffled = true); snap("car_repeat_night") }
-
-    @Test
-    @Config(sdk = [35], qualifiers = "w1280dp-h720dp-land-mdpi", application = Application::class)
-    fun carRepeatDay() { renderCar(darkTheme = false, repeatMode = RepeatMode.ONE, shuffled = false); snap("car_repeat_day") }
 }

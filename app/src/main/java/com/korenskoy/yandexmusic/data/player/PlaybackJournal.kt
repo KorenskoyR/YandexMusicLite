@@ -92,7 +92,6 @@ class PlaybackJournal(
         /** The trial stayed silent: back to the device; [Event.valueMs] until the next try. */
         RETURN_FAILED,
         /** «Запуск с устройством»: [Event.detail] the signal and what came of it. */
-        AUTOSTART,
         /** AudioFocus transition or call/assistant snapshot: [Event.detail]. */
         FOCUS,
         /** MusicService foreground promise / lifecycle event: [Event.detail]. */
