@@ -1,29 +1,44 @@
 package com.korenskoy.yandexmusic
 
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.korenskoy.yandexmusic.data.player.OkHttpStreamDataSource
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.di.PlayerModule
 import com.korenskoy.yandexmusic.domain.model.RadioStation
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.TimeUnit
 
 /**
  * Every station of the list plays on this Android, silently: its stream opens through the app's own network rules
- * (plain http only where allowed, the bundled Let's Encrypt roots), decodes and runs on for a few seconds. A station
- * on HLS plays its best variant, not the thin 32 kbit/s one. 1.14.6 found two stations answering 404 and two more
- * refused for an expired certificate: this is the check that would have shown it.
+ * (plain http only where allowed, the bundled Let's Encrypt roots, and cross-protocol HTTPS->HTTP redirects via
+ * OkHttpStreamDataSource matching @StreamClient), decodes and runs on for a few seconds. A station on HLS plays its
+ * best variant, not the thin 32 kbit/s one. 1.14.6 found two stations answering 404 and two more refused for an
+ * expired certificate: this is the check that would have shown it.
  */
+@OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class RadioStreamsInstrumentedTest {
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
+    private val streamClient = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
 
     private fun <T> onMain(block: () -> T): T {
         var result: Any? = null
@@ -35,8 +50,12 @@ class RadioStreamsInstrumentedTest {
     /** Null when [station] played; otherwise what went wrong. */
     private fun problemOf(station: RadioStation): String? {
         val player = onMain {
+            val mediaSourceFactory = DefaultMediaSourceFactory(
+                DefaultDataSource.Factory(context, OkHttpStreamDataSource.Factory(streamClient))
+            )
             ExoPlayer.Builder(context)
-                // The app's own choice of variant
+                // Match the app's @StreamClient (follows 302 HTTPS->HTTP such as Радиус FM) and variant selector
+                .setMediaSourceFactory(mediaSourceFactory)
                 .setTrackSelector(PlayerModule.bestVariantSelector(context))
                 .build()
                 .apply {
