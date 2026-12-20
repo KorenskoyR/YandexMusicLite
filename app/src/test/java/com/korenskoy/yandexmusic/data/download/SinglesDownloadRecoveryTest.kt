@@ -10,6 +10,7 @@ import androidx.work.WorkManager
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.network.LosslessSigner
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
@@ -262,14 +263,18 @@ class SinglesDownloadRecoveryTest {
 
     @Test
     fun collectionDownloadWorkerUsesResolveForDownloadForHqAndFallsBackFromDeadBypass() = runBlocking {
+        val hasHqSigningKeys = LosslessSigner.HQ_STRATEGIES.any { it.key.isNotBlank() }
         val http = mockHttpClient { url ->
             when {
-                // get-file-info HQ returns valid 320 kbps stream for track 401
+                // get-file-info HQ returns valid 320 kbps stream for track 401 when signing keys are configured
                 url.contains("/get-file-info") && url.contains("quality=hq") && url.contains("trackId=401") -> 200 to
                     """{"result":{"downloadInfo":{"trackId":"401","quality":"hq","codec":"mp3","bitrate":320,"urls":["https://cdn.example/hq401.mp3"],"preview":false}}}"""
-                // getTrackDownloadInfo returns ONLY preview for track 401 -> old resolveOrdinaryStream returned null!
+                // getTrackDownloadInfo returns ONLY preview for track 401 -> old resolveOrdinaryStream returned null,
+                // while resolveForDownload resolves HQ (with signing keys) or the download-info variant (in CI without keys)
                 url.contains("/tracks/401/download-info") -> 200 to
                     """{"result":[{"codec":"mp3","bitrateInKbps":192,"downloadInfoUrl":"https://storage.example/prev","preview":true}]}"""
+                url == "https://storage.example/prev" -> 200 to
+                    "<download-info><host>cdn.example</host><path>/fallback401.mp3</path><ts>1</ts><s>s</s></download-info>"
                 // Dead bypass mirror for track 402
                 url.contains("huggingface.co/datasets/naloz/YMliberty") -> 404 to "not found"
                 // Official download-info works for track 402
@@ -308,8 +313,9 @@ class SinglesDownloadRecoveryTest {
             unavailableError = { n -> "unavailable:$n" }
         )
         assertEquals(ListenableWorker.Result.success(), result)
-        assertTrue("Track 401 must download via resolveForDownload HQ", downloads.isTrackDownloaded("401"))
-        assertEquals(320, downloads.downloadedQuality("401")?.bitrateKbps)
+        assertTrue("Track 401 must download via resolveForDownload", downloads.isTrackDownloaded("401"))
+        val expectedBitrate = if (hasHqSigningKeys) 320 else 192
+        assertEquals(expectedBitrate, downloads.downloadedQuality("401")?.bitrateKbps)
         assertTrue("Track 402 must fall back from dead bypass to official stream", downloads.isTrackDownloaded("402"))
     }
 
