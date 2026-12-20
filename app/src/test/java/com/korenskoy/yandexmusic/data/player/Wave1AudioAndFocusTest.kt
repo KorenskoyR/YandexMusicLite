@@ -123,13 +123,11 @@ class Wave1AudioAndFocusTest {
     @Test
     fun focusPolicyDoesNotCallAbandonOnPermanentLossAndClearsDuckAndResumeOnAbandon() {
         var playing = true
-        var callOrAssistant = false
         val events = mutableListOf<String>()
         val policy = FocusPolicy(object : FocusPolicy.Actions {
             override fun request(): Int = AUDIOFOCUS_REQUEST_GRANTED
             override fun abandon() { events += "abandon" }
             override fun wantsToPlay(): Boolean = playing
-            override fun isCallOrAssistantActive(): Boolean = callOrAssistant
             override fun pause(cause: StopCause) { playing = false; events += "pause:$cause" }
             override fun resume() { playing = true; events += "resume" }
             override fun duck(on: Boolean) { events += "duck:$on" }
@@ -139,6 +137,7 @@ class Wave1AudioAndFocusTest {
         policy.onWantsToPlay(false)
         assertFalse("AUDIOFOCUS_LOSS must never call abandonAudioFocusRequest", "abandon" in events)
         assertFalse(policy.hasFocus)
+        assertFalse(policy.resumeOnGain)
 
         // Pause while ducked then abandon -> duck(false) must fire and resumeOnGain must clear
         events.clear()
@@ -150,15 +149,15 @@ class Wave1AudioAndFocusTest {
         assertTrue("abandon() must clear ducking", "duck:false" in events)
         assertFalse(policy.resumeOnGain)
 
-        // GAIN while call still active must hold resumeOnGain instead of calling resume() and dropping it
+        // Stock Media3 contract: AUDIOFOCUS_GAIN after LOSS_TRANSIENT resumes immediately (no heuristic hold)
         events.clear()
         playing = true
         policy.onWantsToPlay(true)
         policy.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)
-        callOrAssistant = true
+        assertTrue(policy.resumeOnGain)
         policy.onFocusChange(AUDIOFOCUS_GAIN)
-        assertFalse("Must not resume while call is still active", "resume" in events)
-        assertTrue("resumeOnGain must stay armed until call finishes", policy.resumeOnGain)
+        assertTrue("AUDIOFOCUS_GAIN must resume when resumeOnGain is armed", "resume" in events)
+        assertFalse("resumeOnGain must clear once resumed", policy.resumeOnGain)
     }
 
     @Test
