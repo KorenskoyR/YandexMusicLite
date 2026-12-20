@@ -173,7 +173,7 @@ cd YandexMusicLite
 </div>
 
 ```
-TMAnQX1jC4rz9Mmu8yYonukwcJ72oFxYTE
+TSRm6hdTAE7xPrMsgh7ockVygVA5ah21GB
 ```
 
 > ⚠️ USDT — только сеть **TRON (TRC20)**. Перевод в другой сети не дойдёт.
