@@ -53,10 +53,36 @@ class Radio1173StationsTest {
             "network_security_config.xml must permit datacenter.by cleartext for Радиус FM 302 redirect",
             netConfig.contains("datacenter.by") && netConfig.contains("cleartextTrafficPermitted=\"true\"")
         )
+        val allowedDomains = Regex("""<domain includeSubdomains="(true|false)">([^<]+)</domain>""")
+            .findAll(netConfig)
+            .map { it.groupValues[2] to (it.groupValues[1] == "true") }
+            .toList()
+        val redirectHost = "media2.datacenter.by"
+        assertTrue(
+            "network_security_config.xml must permit cleartext redirect target $redirectHost",
+            allowedDomains.any { (domain, sub) -> redirectHost == domain || (sub && redirectHost.endsWith(".$domain")) }
+        )
         val networkModule = appFile("src/main/java/com/korenskoy/yandexmusic/di/NetworkModule.kt").readText()
         assertTrue(
             "Stream OkHttpClient must enable followSslRedirects(true)",
             networkModule.contains(".followSslRedirects(true)")
+        )
+    }
+
+    @Test
+    fun radioStreamsInstrumentedTestFollowsCrossProtocolRedirectsLikeStreamClient() {
+        val instrumented = appFile("src/androidTest/java/com/korenskoy/yandexmusic/RadioStreamsInstrumentedTest.kt").readText()
+        assertTrue(
+            "RadioStreamsInstrumentedTest must configure setMediaSourceFactory on ExoPlayer.Builder",
+            instrumented.contains(".setMediaSourceFactory(")
+        )
+        val usesOkHttpWithSslRedirects = instrumented.contains("OkHttpStreamDataSource.Factory") &&
+            instrumented.contains(".followRedirects(true)") &&
+            instrumented.contains(".followSslRedirects(true)")
+        val usesCrossProtocolDefaultHttp = instrumented.contains(".setAllowCrossProtocolRedirects(true)")
+        assertTrue(
+            "RadioStreamsInstrumentedTest must allow cross-protocol redirects (302 HTTPS->HTTP for Радиус FM)",
+            usesOkHttpWithSslRedirects || usesCrossProtocolDefaultHttp
         )
     }
 }
