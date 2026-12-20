@@ -94,9 +94,14 @@ object OfflineRules {
     }
 
     /** One track's place on the device, for the player's download button and a track's menu. */
-    fun trackState(trackId: String, onDevice: Set<String>, singles: OfflineCollection?): TrackOfflineState = when {
+    fun trackState(
+        trackId: String,
+        onDevice: Set<String>,
+        singles: OfflineCollection?,
+        singlesRunning: Boolean = true
+    ): TrackOfflineState = when {
         trackId in onDevice -> TrackOfflineState.DONE
-        singles != null && trackId in singles.trackIds -> TrackOfflineState.DOWNLOADING
+        singlesRunning && singles != null && trackId in singles.trackIds -> TrackOfflineState.DOWNLOADING
         else -> TrackOfflineState.NONE
     }
 

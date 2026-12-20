@@ -267,15 +267,18 @@ fun TrackContextMenu(
                                 picking = true
                             }
                         }
-                        // One track on the device, out of a long liked list: a download, or taking it off again
+                        // One track on the device, out of a long liked list: a download, stopping it, or taking it off again
                         if (offline != null && !track.isRadio && !track.isLocal) {
-                            if (offline == TrackOfflineState.NONE) {
-                                ContextMenuItem(Icons.Rounded.Download, stringResource(R.string.track_download)) {
+                            when (offline) {
+                                TrackOfflineState.NONE -> ContextMenuItem(Icons.Rounded.Download, stringResource(R.string.track_download)) {
                                     onDownload()
                                     onDismiss()
                                 }
-                            } else {
-                                ContextMenuItem(Icons.Rounded.DownloadDone, stringResource(R.string.track_remove_from_device)) {
+                                TrackOfflineState.DOWNLOADING -> ContextMenuItem(Icons.Rounded.Close, stringResource(R.string.track_download_stop)) {
+                                    onRemoveDownload()
+                                    onDismiss()
+                                }
+                                TrackOfflineState.DONE -> ContextMenuItem(Icons.Rounded.DownloadDone, stringResource(R.string.track_remove_from_device)) {
                                     onRemoveDownload()
                                     onDismiss()
                                 }
