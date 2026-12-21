@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.widget
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -119,16 +120,17 @@ class WidgetRenderAuditTest {
         now: WidgetNow,
         expectTitle: Boolean,
         capture: Boolean,
-        failures: MutableList<String>
+        failures: MutableList<String>,
+        renderContext: Context = context
     ) {
         val tag = "${profile.kind}_${profile.w}x${profile.h}_$stateName"
         val dpSize = DpSize(profile.w.dp, profile.h.dp)
-        val density = context.resources.displayMetrics.density
+        val density = renderContext.resources.displayMetrics.density
         val wPx = (profile.w * density).roundToInt()
         val hPx = (profile.h * density).roundToInt()
 
         val result = runBlocking {
-            GlanceRemoteViews().compose(context, dpSize) {
+            GlanceRemoteViews().compose(renderContext, dpSize) {
                 CompositionLocalProvider(LocalSize provides dpSize) {
                     when (profile.kind) {
                         "line" -> LineWidget(now)
@@ -139,11 +141,12 @@ class WidgetRenderAuditTest {
             }
         }
 
-        val uiContext = snapshotActivity ?: context
+        val activity = if (renderContext === context) snapshotActivity else null
+        val uiContext = activity ?: renderContext
         val host = FrameLayout(uiContext)
         val applied = result.remoteViews.apply(uiContext, host)
         host.addView(applied)
-        snapshotActivity?.setContentView(host, ViewGroup.LayoutParams(wPx, hPx))
+        activity?.setContentView(host, ViewGroup.LayoutParams(wPx, hPx))
         host.measure(
             MeasureSpec.makeMeasureSpec(wPx, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(hPx, MeasureSpec.EXACTLY)
@@ -170,6 +173,11 @@ class WidgetRenderAuditTest {
             "Нравится", "Не нравится", "Слушать Мою волну"
         )
         val buttons = leaves.filter { it.view.contentDescription?.toString() in buttonLabels }
+        if (profile.kind == "line" && now.hasTrack &&
+            buttons.none { it.view.contentDescription?.toString() == "Воспроизведение или пауза" }
+        ) {
+            failures.add("$tag: play/pause button missing")
+        }
         for (i in buttons.indices) {
             for (j in i + 1 until buttons.size) {
                 if (intersects(buttons[i], buttons[j])) {
@@ -357,31 +365,44 @@ class WidgetRenderAuditTest {
 
     private fun loadWidgetProfiles(): List<Profile> {
         val jsonFile = DeviceMatrixFiles.findDevicesJson()
-        val result = linkedSetOf<Profile>()
-        if (jsonFile != null) {
+        // A missing file is normal in CI. A partial or malformed local file must fail.
+        val expected = fallbackGrids()
+        val actual = if (jsonFile == null) expected else {
             val root = JSONObject(jsonFile.readText(Charsets.UTF_8))
-            val grids = requireNotNull(root.optJSONArray("widget_grids")) {
-                "Missing 'widget_grids' array in ${jsonFile.path}"
-            }
-            for (i in 0 until grids.length()) {
-                val grid = grids.getJSONObject(i)
-                for (kind in listOf("line", "player", "cover")) {
-                    val arr = grid.optJSONArray(kind) ?: continue
-                    if (arr.length() >= 2) {
-                        result.add(Profile(kind, arr.getInt(0), arr.getInt(1)))
+            val grids = root.getJSONArray("widget_grids")
+            check(grids.length() == root.getJSONObject("summary_stats").getInt("widget_grids"))
+            val ids = mutableSetOf<String>()
+            List(grids.length()) { index ->
+                val grid = grids.getJSONObject(index)
+                val id = grid.getString("id")
+                check(id.isNotBlank() && ids.add(id)) { "Empty or duplicate grid ID $id at index $index" }
+                listOf("line", "player", "cover").flatMap { kind ->
+                    val pair = grid.getJSONArray(kind)
+                    check(pair.length() == 2) { "$id: invalid $kind size" }
+                    List(2) { axis ->
+                        val dp = pair.get(axis)
+                        check(dp is Int && dp > 0) { "$id: invalid $kind dimension $dp" }
+                        dp
                     }
                 }
             }
-            check(result.isNotEmpty()) { "Loaded zero widget profiles from ${jsonFile.path}" }
-            // Ensure compact 4x2 Issue #44 resize profiles are always verified alongside the matrix grids
-            result.add(Profile("player", 320, 88))
-            result.add(Profile("player", 320, 110))
-            return result.toList()
         }
-        return fallbackWidgetProfiles()
+        check(actual == expected && actual.size >= 84 && actual.distinct().size == actual.size) {
+            "Widget grid sizes or order differ from CI, or a duplicate grid was found in $jsonFile"
+        }
+        return buildSet {
+            for (g in actual) {
+                add(Profile("line", g[0], g[1]))
+                add(Profile("player", g[2], g[3]))
+                add(Profile("cover", g[4], g[5]))
+            }
+            // Compact 4x2 Issue #44 regression profiles.
+            add(Profile("player", 320, 88))
+            add(Profile("player", 320, 110))
+        }.toList()
     }
 
-    private fun fallbackWidgetProfiles(): List<Profile> {
+    private fun fallbackGrids(): List<List<Int>> {
         val grids = listOf(
             intArrayOf(472, 157, 472, 353, 216, 353),
             intArrayOf(540, 120, 540, 250, 260, 250),
@@ -407,22 +428,90 @@ class WidgetRenderAuditTest {
             intArrayOf(580, 124, 580, 268, 268, 268),
             intArrayOf(500, 112, 500, 232, 232, 232),
             intArrayOf(420, 96, 420, 208, 200, 208),
-            // Compact 4x1 Issue #67 grids (keep synced with devices_and_dpi.json for CI without .gemini/)
             intArrayOf(250, 40, 250, 110, 110, 110),
             intArrayOf(280, 44, 280, 144, 136, 144),
             intArrayOf(320, 48, 320, 150, 150, 150),
             intArrayOf(320, 56, 320, 160, 160, 160),
-            intArrayOf(360, 48, 360, 150, 150, 150)
+            intArrayOf(360, 48, 360, 150, 150, 150),
+            intArrayOf(180, 47, 250, 144, 150, 150),
+            intArrayOf(180, 53, 250, 145, 151, 151),
+            intArrayOf(180, 57, 250, 146, 152, 152),
+            intArrayOf(180, 58, 250, 169, 153, 153),
+            intArrayOf(180, 59, 250, 170, 154, 154),
+            intArrayOf(220, 47, 250, 144, 155, 155),
+            intArrayOf(220, 53, 250, 145, 156, 156),
+            intArrayOf(220, 57, 250, 146, 157, 157),
+            intArrayOf(220, 58, 250, 169, 158, 158),
+            intArrayOf(220, 59, 250, 170, 159, 159),
+            intArrayOf(249, 47, 250, 144, 160, 160),
+            intArrayOf(249, 53, 250, 145, 161, 161),
+            intArrayOf(249, 57, 250, 146, 162, 162),
+            intArrayOf(249, 58, 250, 169, 163, 163),
+            intArrayOf(249, 59, 250, 170, 164, 164),
+            intArrayOf(250, 47, 250, 144, 165, 165),
+            intArrayOf(250, 53, 250, 145, 166, 166),
+            intArrayOf(250, 57, 250, 146, 167, 167),
+            intArrayOf(250, 58, 250, 169, 168, 168),
+            intArrayOf(250, 59, 250, 170, 169, 169),
+            intArrayOf(259, 47, 259, 144, 170, 170),
+            intArrayOf(259, 53, 259, 145, 171, 171),
+            intArrayOf(259, 57, 259, 146, 172, 172),
+            intArrayOf(259, 58, 259, 169, 173, 173),
+            intArrayOf(259, 59, 259, 170, 174, 174),
+            intArrayOf(260, 47, 260, 144, 175, 175),
+            intArrayOf(260, 53, 260, 145, 176, 176),
+            intArrayOf(260, 57, 260, 146, 177, 177),
+            intArrayOf(260, 58, 260, 169, 178, 178),
+            intArrayOf(260, 59, 260, 170, 179, 179),
+            intArrayOf(280, 47, 280, 144, 180, 180),
+            intArrayOf(280, 53, 280, 145, 181, 181),
+            intArrayOf(280, 57, 280, 146, 182, 182),
+            intArrayOf(280, 58, 280, 169, 183, 183),
+            intArrayOf(280, 59, 280, 170, 184, 184),
+            intArrayOf(300, 47, 300, 144, 185, 185),
+            intArrayOf(300, 53, 300, 145, 186, 186),
+            intArrayOf(300, 57, 300, 146, 187, 187),
+            intArrayOf(300, 58, 300, 169, 188, 188),
+            intArrayOf(300, 59, 300, 170, 189, 189),
+            intArrayOf(320, 47, 320, 144, 190, 190),
+            intArrayOf(320, 53, 320, 145, 191, 191),
+            intArrayOf(320, 57, 320, 146, 192, 192),
+            intArrayOf(320, 58, 320, 169, 193, 193),
+            intArrayOf(320, 59, 320, 170, 194, 194),
+            intArrayOf(340, 47, 340, 144, 195, 195),
+            intArrayOf(340, 53, 340, 145, 196, 196),
+            intArrayOf(340, 57, 340, 146, 197, 197),
+            intArrayOf(340, 58, 340, 169, 198, 198),
+            intArrayOf(340, 59, 340, 170, 199, 199),
+            intArrayOf(420, 47, 420, 144, 200, 200),
+            intArrayOf(420, 53, 420, 145, 201, 201),
+            intArrayOf(420, 57, 420, 146, 202, 202),
+            intArrayOf(420, 58, 420, 169, 203, 203),
+            intArrayOf(420, 59, 420, 170, 204, 204)
         )
-        val out = linkedSetOf<Profile>()
-        for (g in grids) {
-            out.add(Profile("line", g[0], g[1]))
-            out.add(Profile("player", g[2], g[3]))
-            out.add(Profile("cover", g[4], g[5]))
+        return grids.map { it.toList() }
+    }
+
+    @Test
+    fun compactLineTransitionSurvivesFontAndDensityChanges() {
+        val failures = mutableListOf<String>()
+        val now = playingNow()
+        for (dpi in listOf(160, 420)) for (font in listOf(1f, 1.3f, 2f)) {
+            val config = Configuration(context.resources.configuration).apply {
+                densityDpi = dpi
+                fontScale = font
+            }
+            val hostContext = context.createConfigurationContext(config)
+            check(hostContext.resources.displayMetrics.densityDpi == dpi)
+            check(hostContext.resources.configuration.fontScale == font)
+            for (width in listOf(180, 250, 320)) for (height in 57..59) {
+                renderAndAudit(
+                    Profile("line", width, height), "dpi${dpi}_font$font", now,
+                    expectTitle = true, capture = false, failures = failures, renderContext = hostContext
+                )
+            }
         }
-        out.add(Profile("player", 320, 88))
-        out.add(Profile("player", 320, 110))
-        return out.toList()
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     @Test

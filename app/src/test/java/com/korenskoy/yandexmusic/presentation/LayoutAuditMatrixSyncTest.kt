@@ -21,7 +21,7 @@ class LayoutAuditMatrixSyncTest {
     @Test
     fun fallbackSizesAreValidUniqueAndComplete() {
         val fallback = LayoutAuditMatrix.FALLBACK_SIZES
-        assertTrue("FALLBACK_SIZES must cover at least 138 clusters, got ${fallback.size}", fallback.size >= 138)
+        assertTrue("FALLBACK_SIZES must cover at least 312 clusters, got ${fallback.size}", fallback.size >= 312)
         val seen = linkedSetOf<Pair<String, Float>>()
         val duplicates = mutableListOf<String>()
         for ((q, scale) in fallback) {
@@ -60,6 +60,7 @@ class LayoutAuditMatrixSyncTest {
         assertEquals("LayoutAuditMatrix must load every profile from JSON", expected, loaded.jsonProfiles)
         assertTrue("ALL_SIZES must contain every JSON profile", loaded.allSizes.toSet().containsAll(expected))
 
+        assertEquals("Shard order must match CI", LayoutAuditMatrix.FALLBACK_SIZES, expected)
         val fallbackSet = LayoutAuditMatrix.FALLBACK_SIZES.toSet()
         val missingFromFallback = expected.filterNot { it in fallbackSet }
         assertTrue(
@@ -77,6 +78,9 @@ class LayoutAuditMatrixSyncTest {
             "missing_qualifiers.json" to """{"devices":[{"scale":1.0}]}""",
             "bad_qualifier.json" to """{"devices":[{"qualifiers":"not-a-qualifier","scale":1.0}]}""",
             "bad_scale.json" to """{"devices":[{"qualifiers":"w360dp-h800dp-port-xhdpi","scale":"wide"}]}""",
+            "scale_zero.json" to """{"devices":[{"qualifiers":"w320dp-h480dp-port-mdpi","scale":0}]}""",
+            "scale_above_limit.json" to """{"devices":[{"qualifiers":"w320dp-h480dp-port-mdpi","scale":2.1}]}""",
+            "scale_string.json" to """{"devices":[{"qualifiers":"w320dp-h480dp-port-mdpi","scale":"1.0"}]}""",
             "duplicate_pair.json" to """{"devices":[{"qualifiers":"w360dp-h800dp-port-xhdpi","scale":1.0},{"qualifiers":"w360dp-h800dp-port-xhdpi","scale":1}]}"""
         )
         for ((name, payload) in cases) {
