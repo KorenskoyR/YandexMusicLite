@@ -1,0 +1,235 @@
+package com.korenskoy.yandexmusic
+
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Log
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.player.PlaybackController
+import com.korenskoy.yandexmusic.data.player.PlaybackJournal
+import com.korenskoy.yandexmusic.data.player.PlaylistSource
+import com.korenskoy.yandexmusic.data.player.StopCause
+import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
+import com.korenskoy.yandexmusic.presentation.main.MainViewModel
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+/** Opt-in disposable AVD only. Run one case per instrumentation process via the lab runner. */
+@RunWith(AndroidJUnit4::class)
+class PlaybackLabInstrumentedTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)!!
+    private lateinit var vm: MainViewModel
+    private lateinit var controller: PlaybackController
+    private lateinit var repo: PlayerRepository
+    private lateinit var journal: PlaybackJournal
+    private val probe = "io.yml.qa.audioprobe/.ProbeActivity"
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText().trim() }
+
+    private fun waitFor(label: String, timeout: Long = 15_000, condition: () -> Boolean) {
+        val until = SystemClock.elapsedRealtime() + timeout
+        while (!condition()) {
+            check(SystemClock.elapsedRealtime() < until) { "Timed out: $label" }
+            Thread.sleep(80)
+        }
+    }
+
+    private fun progress() {
+        val start = vm.progress.value
+        waitFor("position advances", 8_000) {
+            repo.isPlaying.value && !vm.isBuffering.value && vm.progress.value > start + 350
+        }
+    }
+
+    private fun volume(): Float {
+        var current = 0f
+        instrumentation.runOnMainSync { current = repo.getPlayer().volume }
+        return current
+    }
+
+    private fun tone(file: File, seconds: Int) {
+        val rate = 8_000
+        val size = seconds * rate * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
+            putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+            put("data".toByteArray()).putInt(size)
+        }
+        val samples = ByteBuffer.allocate(rate * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            repeat(rate) { putShort((sin(2 * PI * 330 * it / rate) * 950).toInt().toShort()) }
+        }
+        file.outputStream().use { stream ->
+            stream.write(header.array())
+            repeat(seconds) { stream.write(samples.array()) }
+        }
+    }
+
+    private fun focus(mode: String, manual: Boolean = false) {
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val baseline = volume()
+        check(baseline > 0f)
+        val duck = mode in setOf("nav", "notification", "hud")
+        val pausedBefore = journal.state.value.events.count { it.kind == PlaybackJournal.Kind.PAUSED }
+        val launch = shell("am start -W -n $probe --es mode $mode --es token $token --ei holdMs 4500")
+        check(!launch.contains("Error")) { launch }
+        fun saw(stage: String): Boolean {
+            val lines = shell("logcat -d -s YmlProbe:I").lines().filter { it.contains(token) }
+            check(lines.none { it.contains(" ERROR ") }) { "$lines" }
+            return lines.any { it.contains("$token $stage $mode") }
+        }
+        waitFor("probe acquired focus", 4_000) { saw("GRANTED") }
+        if (duck) {
+            progress()
+            check(journal.state.value.events.count { it.kind == PlaybackJournal.Kind.PAUSED } == pausedBefore)
+            Log.i("YmlLab", "duck mode=$mode playerVolume=${volume()} baseline=$baseline")
+        } else {
+            val reason = if (mode == "media") StopCause.FOCUS_LOST else StopCause.FOCUS_TRANSIENT
+            waitFor("service paused for $reason", 3_000) { !repo.isPlaying.value && controller.lastStopCause() == reason }
+            if (manual) instrumentation.runOnMainSync { controller.pause() }
+        }
+        check(!saw("RELEASED")) { "Probe ended before the interruption was verified" }
+        waitFor("probe abandoned focus", 7_000) { saw("RELEASED") }
+        if (manual || mode == "media") {
+            val until = SystemClock.elapsedRealtime() + 2_500
+            while (SystemClock.elapsedRealtime() < until) {
+                check(!repo.isPlaying.value) { "Unexpected auto-resume after $mode" }
+                Thread.sleep(50)
+            }
+            instrumentation.runOnMainSync { controller.play() }
+        }
+        progress()
+        waitFor("player volume restored", 4_000) { abs(volume() - baseline) < 0.02f }
+    }
+
+    private fun hasTransport(type: Int): Boolean =
+        connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(type) == true
+
+    private fun withNetworkChanges(block: () -> Unit) {
+        val wifi = shell("settings get global wifi_on")
+        val data = shell("settings get global mobile_data")
+        check(wifi in listOf("0", "1") && data in listOf("0", "1")) { "Unknown initial network state" }
+        check(connectivity.activeNetwork != null) { "No initial network" }
+        try {
+            block()
+        } finally {
+            shell("svc data " + if (data == "1") "enable" else "disable")
+            shell("svc wifi " + if (wifi == "1") "enable" else "disable")
+            waitFor("network restored", 35_000) { connectivity.activeNetwork != null }
+        }
+    }
+
+    private fun outage(seconds: Int, during: (() -> Unit)? = null) {
+        shell("svc wifi disable")
+        shell("svc data disable")
+        waitFor("no default network", 20_000) { connectivity.activeNetwork == null }
+        val start = SystemClock.elapsedRealtime()
+        val before = vm.progress.value
+        during?.invoke()
+        while (SystemClock.elapsedRealtime() - start < seconds * 1_000L) {
+            check(connectivity.activeNetwork == null) { "Network returned early" }
+            check(repo.isPlaying.value) { "Local file paused while offline" }
+            Thread.sleep(100)
+        }
+        val elapsed = SystemClock.elapsedRealtime() - start
+        if (during == null) check(abs(vm.progress.value - before - elapsed) < 2_500) { "Position jumped or stalled" }
+        Log.i("YmlLab", "offlineMs=$elapsed positionDelta=${vm.progress.value - before}")
+        shell("svc data enable")
+        waitFor("default network recovered", 35_000) { connectivity.activeNetwork != null }
+        progress()
+    }
+
+    @Test
+    fun runScenario() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("requires a dedicated lab emulator", args.getString("ymlLab") == "disposable")
+        check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
+        val id = requireNotNull(args.getString("ymlCase"))
+        val runId = requireNotNull(args.getString("ymlRun"))
+        val seconds = if (id == "offline1800") 1_920 else 360
+        val file = File.createTempFile("lab", ".wav", context.cacheDir)
+        val queue = (1..3).map {
+            TrackDetailsDto(
+                id = JsonPrimitive("local_lab_$it"), title = "Lab $it",
+                durationMs = seconds * 1_000L, localUri = Uri.fromFile(file).toString()
+            )
+        }
+        tone(file, seconds)
+        TestAuthSeed.seedVerifiedPlusAccount(context)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                activity.onActivity {
+                    vm = ViewModelProvider(it)[MainViewModel::class.java]
+                    controller = field(vm, "playbackController")
+                    repo = field(controller, "playerRepository")
+                    journal = field(controller, "journal")
+                    journal.clear()
+                    vm.playTrack(queue.first().idString, queue, PlaylistSource.DEVICE)
+                }
+                try {
+                    progress()
+                    when (id) {
+                        "nav", "hud", "assistant", "notification", "transient", "alarm", "media" -> focus(id)
+                        "manual" -> focus("transient", manual = true)
+                        "offlineNav" -> withNetworkChanges { outage(12) { focus("nav") } }
+                        "offlineCall" -> withNetworkChanges { outage(15) { focus("transient") } }
+                        "offlineManual" -> withNetworkChanges { outage(15) { focus("transient", manual = true) } }
+                        "unstable" -> withNetworkChanges { listOf(1, 3, 5).forEach { outage(it) } }
+                        "handoff" -> withNetworkChanges {
+                            shell("svc data enable")
+                            shell("svc wifi enable")
+                            waitFor("Wi-Fi is default", 35_000) { hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+                            shell("svc wifi disable")
+                            waitFor("cellular is default", 35_000) { hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
+                            progress()
+                            shell("svc wifi enable")
+                            waitFor("Wi-Fi restored", 35_000) { hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+                            progress()
+                        }
+                        else -> {
+                            val duration = id.removePrefix("offline").toInt()
+                            check(duration in listOf(1, 3, 5, 15, 30, 60, 90, 120, 180, 1800))
+                            withNetworkChanges { outage(duration) }
+                        }
+                    }
+                    check(vm.currentTrack.value?.idString == queue.first().idString)
+                    check(vm.currentPlaylist.value.map { it.idString } == queue.map { it.idString })
+                    check(journal.state.value.events.none {
+                        it.kind == PlaybackJournal.Kind.POSITION_BACK || it.kind == PlaybackJournal.Kind.OUTPUT_STALL
+                    })
+                    instrumentation.runOnMainSync { vm.playNext() }
+                    waitFor("next track") { vm.currentTrack.value?.idString == queue[1].idString }
+                    waitFor("second track progresses") { vm.progress.value in 400L..14_000L && repo.isPlaying.value }
+                } finally {
+                    instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+                }
+            }
+        } finally {
+            TestAuthSeed.clearAccounts(context)
+            file.delete()
+        }
+        Log.i("YmlLab", "COMPLETE $runId $id")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> field(instance: Any, name: String): T =
+        instance.javaClass.getDeclaredField(name).run { isAccessible = true; get(instance) as T }
+}
