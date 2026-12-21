@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -35,9 +36,10 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-m2-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: robolectric-m2-
+      - run: python3 qa/test_release.py
       - run: chmod +x gradlew
       # verifyRoborazziDebug runs all unit tests and compares the screens with app/src/test/screenshots
-      - run: ./gradlew verifyRoborazziDebug lintDebug --no-daemon
+      - run: ./gradlew verifyRoborazziDebug lintDebug :app:assembleDebugAndroidTest --no-daemon
       - name: Screenshot differences
         if: failure()
         uses: actions/upload-artifact@v7
