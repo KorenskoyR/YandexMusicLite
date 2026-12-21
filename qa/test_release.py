@@ -1,0 +1,78 @@
+"""Offline regression tests for publication controls."""
+import hashlib
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+from release import check_run, check_upgrade, parse_tag, check_archive, require, validate_approval
+
+SHA = "b" * 40
+HASH = "c" * 64
+TAG = f"YML-QA-v1 42 {HASH} {HASH}"
+
+
+class GateTests(unittest.TestCase):
+    def test_receipt_requires_complete_matching_checks(self):
+        counts = dict(host=117050, playback=23, endurance=10, upgrades=3, manual=19)
+        def annotation():
+            receipt = json.dumps(dict(commit=SHA, apk=HASH, run="42", report=HASH, level="standard", checks=counts))
+            return f"YML-QA-v1 42 {HASH} {hashlib.sha256(receipt.encode()).hexdigest()}\n\n{receipt}"
+        good = annotation()
+        self.assertEqual(validate_approval(good, SHA), ("42", HASH, HASH))
+        for body, commit in ((good, "f"*40), (good + "1", SHA), (TAG, SHA)):
+            with self.assertRaises(ValueError):
+                validate_approval(body, commit)
+        for key in counts:
+            previous = counts[key]
+            counts[key] = 0
+            with self.assertRaises(ValueError):
+                validate_approval(annotation(), SHA)
+            counts[key] = previous
+
+    def test_strict_annotation(self):
+        self.assertEqual(parse_tag(TAG + "\n"), ("42", HASH, HASH))
+        for value in ("", TAG + "\n" + TAG, TAG.replace("42", "-2"), TAG + "$(id)", TAG[:-1]):
+            with self.assertRaises(ValueError):
+                parse_tag(value)
+
+    def test_candidate_provenance(self):
+        run = dict(repository=dict(full_name="a/b"), path=".github/workflows/release.yml",
+                   head_branch="main", head_sha=SHA, conclusion="success",
+                   event="workflow_dispatch", status="completed")
+        check_run(run, "a/b", SHA)
+        for key in run:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_run({**run, key: {} if key == "repository" else "unexpected"}, "a/b", SHA)
+
+    def test_forbidden_entries(self):
+        with TemporaryDirectory() as d:
+            apk = Path(d) / "app.apk"
+            for name in ["assets/private.jks", ".env.prod", "local.properties", "assets/KEY.PEM", "lib/x/y.so"]:
+                with ZipFile(apk, "w", compression=8) as z:
+                    z.writestr("AndroidManifest.xml", "m")
+                    z.writestr("classes.dex", "code")
+                    z.writestr(name, "data")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    check_archive(apk)
+
+    def test_no_downgrades_or_re_signing(self):
+        old = dict(code=72, version="1.17.5", certificate=HASH)
+        new = dict(code=73, version="1.17.6", certificate=HASH)
+        check_upgrade(old, new)
+        for k, v in (("code", 72), ("version", "1.16.8"), ("certificate", "d" * 64)):
+            with self.assertRaises(ValueError):
+                check_upgrade(old, {**new, k:v})
+
+    def test_release_never_rebuilds(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        require("  publish:\n" in workflow and "uses: ./.github/workflows/ci.yml" in workflow, "missing CI")
+        pub = workflow.split("  publish:\n")[1]
+        self.assertNotIn("assembleRelease", pub)
+        self.assertIn("gh run download", pub)
+        self.assertIn("--verify-tag", pub)
+        self.assertNotIn("--clobber", pub)
+
+
+if __name__ == "__main__":
+    unittest.main()

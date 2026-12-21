@@ -1,31 +1,43 @@
 name: Build & Publish Release APK
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build Release APK
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  quality:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
 
+  candidate:
+    needs: quality
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
+          persist-credentials: false
+      - uses: actions/setup-java@v6
         with:
-          java-version: '21' # Robolectric screenshot tests for SDK 35 need Java 21
-          distribution: 'temurin'
-          cache: gradle
-
+          java-version: '21'
+          distribution: temurin
+      - name: Get previous stable APK for version and signing checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download --pattern '*.apk' -D "$RUNNER_TEMP/previous"
+          files=("$RUNNER_TEMP"/previous/*.apk)
+          test "${#files[@]}" = 1 && test -f "${files[0]}" || exit 1
+          cp "${files[0]}" "$RUNNER_TEMP/previous.apk"
       - name: Setup Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -41,53 +53,106 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Scan for leaked secrets
-        uses: gitleaks/gitleaks-action@v3
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --no-daemon
-
       - name: Build Release APK
         env:
           KEYSTORE_FILE: release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          YANDEX_SALT: "XGRlBW9FXlekgbPrRHuSiA"
           YANDEX_DEVICE_SECRET: ${{ secrets.YANDEX_DEVICE_SECRET }}
           YANDEX_ANDROID_SIGN_KEY: ${{ secrets.YANDEX_ANDROID_SIGN_KEY }}
           YANDEX_DESKTOP_SIGN_KEY: ${{ secrets.YANDEX_DESKTOP_SIGN_KEY }}
           YANDEX_WEB_SIGN_KEY: ${{ secrets.YANDEX_WEB_SIGN_KEY }}
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Check APK contents
-        # The published APK must never carry signing material or local configuration
-        run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk)
-          if unzip -l "$APK" | grep -iE '\.(jks|keystore|pem|p12|pfx)$|local\.properties|keystore\.properties|\.env$'; then
-            echo "::error::Forbidden file found inside the APK"
-            exit 1
-          fi
-
-      - name: Prepare APK artifact
-        run: |
-          mkdir -p release_artifacts
-          cp app/build/outputs/apk/release/*.apk release_artifacts/YandexMusicLite.apk
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: release_artifacts/YandexMusicLite.apk
-          generate_release_notes: false
-          name: Yandex Music Lite ${{ github.ref_name }}
-          body: |
-            Фикс багов
+      - name: Validate signed candidate
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir release_artifacts
+          cp app/build/outputs/apk/release/*.apk release_artifacts/YandexMusicLite.apk
+          python3 qa/release.py build "$RUNNER_TEMP/previous.apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/zipalign" -c -P 16 4 release_artifacts/YandexMusicLite.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-candidate
+          if-no-files-found: error
+          retention-days: 7
+          path: release_artifacts/
       - name: Remove decoded keystore
         if: always()
         run: rm -f release.keystore
 
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Verify annotated tag and successful candidate run
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 qa/release.py publish
+      - name: Check for an existing release before promotion
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [[ "$latest" == "$GITHUB_REF_NAME" ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Get previous stable APK for version and signing checks
+        if: steps.existing.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download --pattern '*.apk' -D "$RUNNER_TEMP/previous"
+          files=("$RUNNER_TEMP"/previous/*.apk)
+          test "${#files[@]}" = 1 && test -f "${files[0]}" || exit 1
+          cp "${files[0]}" "$RUNNER_TEMP/previous.apk"
+      - name: Promote exactly the approved APK
+        if: steps.existing.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.approval.outputs.run }}
+          EXPECTED: ${{ steps.approval.outputs.apk_sha }}
+          RELEASE_NOTES: |
+            Фикс багов
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" -n signed-candidate -D release_artifacts
+          python3 qa/release.py verify "$RUNNER_TEMP/previous.apk" "$RUN_ID" "$EXPECTED"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$(git rev-parse HEAD)"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Yandex Music Lite $GITHUB_REF_NAME" --notes "$RELEASE_NOTES" release_artifacts/YandexMusicLite.apk
+      - name: Verify published file and latest download, including reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ steps.approval.outputs.apk_sha }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --pattern YandexMusicLite.apk -D "$RUNNER_TEMP/published"
+          echo "$EXPECTED  $RUNNER_TEMP/published/YandexMusicLite.apk" | sha256sum -c -
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --max-time 120 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/YandexMusicLite.apk" -o "$RUNNER_TEMP/latest.apk" &&
+               echo "$EXPECTED  $RUNNER_TEMP/latest.apk" | sha256sum -c -; then
+              exit 0
+            fi
+            sleep "$((attempt * 5))"
+          done
+          echo "::error::Release exists but the latest APK could not be verified. Do not replace it."
+          exit 1
