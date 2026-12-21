@@ -105,10 +105,10 @@ import kotlin.math.min
 
 /**
  * The layout of every main screen on the screens the app meets: phones, standing and flat head units, the
- * interface scale at 80% and 120%. On each, every button is wholly on the screen (or reachable by scrolling),
+ * interface scale from 50% to 200%. On each, every button is wholly on the screen (or reachable by scrolling),
  * not covered by another, at least 40 dp to hit, and no text is cut.
  *
- * Sharded into 8 test classes ([LayoutAuditPart1Test]..[LayoutAuditPart8Test]) over the 138 geometry clusters
+ * Sharded into 8 test classes ([LayoutAuditPart1Test]..[LayoutAuditPart8Test]) over the complete geometry matrix
  * loaded dynamically from `devices_and_dpi.json` (with CI fallback), so `-PtestForks=8` runs all clusters cleanly.
  */
 abstract class LayoutAuditBase(private val screen: String, private val qualifiers: String, private val scale: Float) {
@@ -698,7 +698,7 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
     private fun keepPictures() {
         val dir = java.io.File("build/audit")
         if (!java.io.File(dir, ".on").exists()) return
-        val name = "${screen}_${qualifiers.substringBefore("-port").substringBefore("-land")}_x$scale"
+        val name = "${screen}_${qualifiers}_x${scale}_sdk${android.os.Build.VERSION.SDK_INT}"
         com.github.takahirom.roborazzi.captureScreenRoboImage(
             "build/audit/$name.png",
             com.github.takahirom.roborazzi.RoborazziOptions(taskType = com.github.takahirom.roborazzi.RoborazziTaskType.Record)
@@ -737,8 +737,8 @@ internal object LayoutAuditMatrix {
         "share_track", "share_track_light", "update_light", "account_management_light", "equalizer_light"
     )
 
+    // Generated from the same ordered device matrix used locally. Keep CI sharding identical.
     internal val FALLBACK_SIZES = listOf(
-            // Phones (StatCounter: 360×800, 393×873, 412×915, 384×854, 360×780 the most common Android viewports)
             "w360dp-h800dp-port-xhdpi" to 1f,
             "w393dp-h873dp-port-xxhdpi" to 1f,
             "w412dp-h915dp-port-xxhdpi" to 1f,
@@ -747,21 +747,16 @@ internal object LayoutAuditMatrix {
             "w360dp-h640dp-port-xhdpi" to 1f,
             "w320dp-h568dp-port-hdpi" to 1f,
             "w412dp-h915dp-port-xxhdpi" to 1.2f,
-            // Phones on their side, in the car holder
             "w800dp-h360dp-land-xhdpi" to 1f,
             "w873dp-h393dp-land-xxhdpi" to 1f,
             "w915dp-h412dp-land-xxhdpi" to 1f,
-            // Foldables
             "w673dp-h841dp-port-xxhdpi" to 1f,
-            // Tablets: 7–8″ (1200×1920 at 320), 10″ (1200×1920 at 240, 1600×2560 at 320), 12″, half in split screen
             "w600dp-h960dp-port-xhdpi" to 1f,
             "w600dp-h1024dp-port-hdpi" to 1f,
             "w800dp-h1280dp-port-xhdpi" to 1f,
             "w1280dp-h800dp-land-xhdpi" to 1f,
             "w1366dp-h1024dp-land-xhdpi" to 1f,
             "w636dp-h752dp-port-xhdpi" to 1f,
-            // Aftermarket head units lying: 1024×600 and 1280×720 at 160 (the most sold 9–10″), 1280×720 at 240,
-            // 1280×800, 2000×1200 at 240 and 320 (Teyes CC3 2K), 1920×720 at 160 and 240, 1600×720, old 800×480
             "w1024dp-h600dp-land-mdpi" to 1f,
             "w1024dp-h600dp-land-mdpi" to 0.8f,
             "w1280dp-h720dp-land-mdpi" to 1f,
@@ -776,17 +771,12 @@ internal object LayoutAuditMatrix {
             "w1600dp-h720dp-land-mdpi" to 1f,
             "w800dp-h480dp-land-mdpi" to 1f,
             "w1920dp-h1080dp-land-mdpi" to 1f,
-            // The cars' own screens: the Monjaro (1760×720 at ~198), 2.5K 2560×1440 at 320, vertical Geely
-            // (1440×1920 at 320) and the vertical units (1080×1920 at 240, 768×1024 at 160 — also Android
-            // Automotive's portrait screens), the Geely Galaxy's 960×1280
             "w1422dp-h582dp-land-hdpi" to 1f,
             "w1280dp-h720dp-land-xhdpi" to 1f,
             "w720dp-h960dp-port-xhdpi" to 1f,
             "w720dp-h1280dp-port-hdpi" to 1f,
             "w768dp-h1024dp-port-mdpi" to 1f,
             "w960dp-h1280dp-port-mdpi" to 1f,
-            // A head unit's split screen beside a navigator: a third, a half and two thirds of 1280×720, a half and a
-            // third of 1920×720, a half of 1024×600, a launcher's lower 40 %, short windows
             "w426dp-h720dp-port-mdpi" to 1f,
             "w640dp-h720dp-port-mdpi" to 1f,
             "w853dp-h720dp-land-mdpi" to 1f,
@@ -796,10 +786,6 @@ internal object LayoutAuditMatrix {
             "w1550dp-h349dp-land-mdpi" to 1f,
             "w420dp-h500dp-port-mdpi" to 1f,
             "w480dp-h420dp-land-mdpi" to 1f,
-            // Windows of any shape (1.15): a phone's split screen standing (a half, a third) and lying (a half, a
-            // third), Android 16's smallest free window on a tablet (386×352), free squares, a standing tablet split
-            // in two and in thirds, Carlinkit's 40/60 beside CarPlay on 1280×720 and 1920×720, a launcher's lower
-            // strip on 1280×720 and 1024×600, a desktop window
             "w412dp-h450dp-port-xxhdpi" to 1f,
             "w412dp-h300dp-land-xxhdpi" to 1f,
             "w457dp-h412dp-land-xxhdpi" to 1f,
@@ -814,7 +800,6 @@ internal object LayoutAuditMatrix {
             "w1280dp-h288dp-land-mdpi" to 1f,
             "w1024dp-h240dp-land-mdpi" to 1f,
             "w1100dp-h700dp-land-xhdpi" to 1f,
-            // 1.16.1 matrix expansion (devices_and_dpi.json + Issue #31/#36 reproductions):
             "w444dp-h800dp-port-hdpi" to 1f,
             "w667dp-h400dp-land-hdpi" to 1f,
             "w672dp-h720dp-port-mdpi" to 1f,
@@ -831,34 +816,22 @@ internal object LayoutAuditMatrix {
             "w340dp-h520dp-port-xxhdpi" to 1f,
             "w768dp-h640dp-land-mdpi" to 1f,
             "w900dp-h460dp-land-mdpi" to 1.35f,
-            "w1906dp-h1620dp-land-mdpi" to 1f,
-            "w480dp-h720dp-port-mdpi" to 1f,
-            "w320dp-h480dp-port-hdpi" to 1f,
-            // 1.17.5 full v3.0 matrix sync (58 clusters previously skipped in FALLBACK_SIZES):
-            // head_unit (8)
             "w2000dp-h1200dp-land-mdpi" to 1f,
             "w1143dp-h686dp-land-xhdpi" to 1f,
-            "w1024dp-h576dp-land-hdpi" to 1f,
-            "w1280dp-h480dp-land-hdpi" to 1f,
-            "w1024dp-h600dp-land-mdpi" to 1.2f,
-            "w1024dp-h384dp-land-hdpi" to 1f,
-            "w1600dp-h600dp-land-mdpi" to 1f,
-            "w800dp-h1333dp-port-hdpi" to 1f,
-            // split (12)
             "w667dp-h800dp-port-hdpi" to 1f,
             "w467dp-h800dp-port-hdpi" to 1f,
             "w867dp-h800dp-land-hdpi" to 1f,
+            "w1024dp-h576dp-land-hdpi" to 1f,
+            "w1280dp-h480dp-land-hdpi" to 1f,
+            "w1024dp-h600dp-land-mdpi" to 1.2f,
             "w640dp-h480dp-land-mdpi" to 1f,
+            "w1024dp-h384dp-land-hdpi" to 1f,
+            "w1600dp-h600dp-land-mdpi" to 1f,
+            "w800dp-h1333dp-port-hdpi" to 1f,
             "w720dp-h640dp-land-hdpi" to 1f,
             "w768dp-h512dp-land-mdpi" to 1f,
-            "w960dp-h540dp-land-mdpi" to 1f,
-            "w1280dp-h1080dp-land-mdpi" to 1f,
-            "w640dp-h1080dp-port-mdpi" to 1f,
-            "w427dp-h720dp-port-hdpi" to 1f,
-            "w576dp-h720dp-port-mdpi" to 1f,
-            "w1344dp-h720dp-land-mdpi" to 1f,
-            // oem_car (17)
             "w1440dp-h540dp-land-mdpi" to 1f,
+            "w960dp-h540dp-land-mdpi" to 1f,
             "w1706dp-h480dp-land-hdpi" to 1f,
             "w1560dp-h700dp-land-mdpi" to 1f,
             "w1040dp-h467dp-land-hdpi" to 1f,
@@ -875,22 +848,25 @@ internal object LayoutAuditMatrix {
             "w800dp-h1280dp-port-hdpi" to 1f,
             "w880dp-h360dp-land-xhdpi" to 1f,
             "w640dp-h853dp-port-hdpi" to 1f,
-            // phone (6)
+            "w1280dp-h1080dp-land-mdpi" to 1f,
+            "w640dp-h1080dp-port-mdpi" to 1f,
+            "w427dp-h720dp-port-hdpi" to 1f,
+            "w576dp-h720dp-port-mdpi" to 1f,
+            "w480dp-h720dp-port-mdpi" to 1f,
+            "w320dp-h480dp-port-hdpi" to 1f,
+            "w1344dp-h720dp-land-mdpi" to 1f,
             "w280dp-h500dp-port-hdpi" to 1f,
             "w320dp-h711dp-port-xxxhdpi" to 1f,
             "w360dp-h800dp-port-xhdpi" to 1.2f,
             "w444dp-h986dp-port-xxhdpi" to 1f,
             "w480dp-h1040dp-port-xxxhdpi" to 1f,
             "w412dp-h1005dp-port-xxhdpi" to 1f,
-            // phone_land (1)
             "w1005dp-h412dp-land-xxhdpi" to 1f,
-            // foldable (5)
             "w345dp-h848dp-port-xxhdpi" to 1f,
             "w841dp-h701dp-land-xxhdpi" to 1f,
             "w355dp-h352dp-port-xxxhdpi" to 1f,
             "w191dp-h360dp-port-xhdpi" to 1f,
             "w1061dp-h744dp-land-xxxhdpi" to 1f,
-            // tablet (7)
             "w601dp-h1007dp-port-tvdpi" to 1f,
             "w711dp-h1138dp-port-xxhdpi" to 1f,
             "w1138dp-h711dp-land-xxhdpi" to 1f,
@@ -898,9 +874,183 @@ internal object LayoutAuditMatrix {
             "w1400dp-h1000dp-land-xhdpi" to 1f,
             "w1480dp-h924dp-land-xhdpi" to 1f,
             "w924dp-h1480dp-port-xhdpi" to 1f,
-            // desktop_freeform (2)
             "w1720dp-h720dp-land-xhdpi" to 1f,
-            "w1920dp-h1080dp-land-xhdpi" to 1f
+            "w1920dp-h1080dp-land-xhdpi" to 1f,
+            "w1906dp-h1620dp-land-mdpi" to 1f,
+            "w2400dp-h900dp-land-hdpi" to 1f,
+            "w853dp-h683dp-land-mdpi" to 1f,
+            "w1463dp-h914dp-land-200dpi" to 1f,
+            "w2880dp-h810dp-land-xhdpi" to 1f,
+            "w1728dp-h1080dp-land-xhdpi" to 1f,
+            "w1200dp-h600dp-land-hdpi" to 1f,
+            "w1152dp-h1258dp-port-hdpi" to 1f,
+            "w800dp-h1067dp-port-mdpi" to 1f,
+            "w1600dp-h900dp-land-hdpi" to 1f,
+            "w1550dp-h582dp-land-198dpi" to 1f,
+            "w1706dp-h658dp-land-hdpi" to 1f,
+            "w1280dp-h494dp-land-hdpi" to 1f,
+            "w1706dp-h960dp-land-hdpi" to 1f,
+            "w360dp-h812dp-port-xhdpi" to 1f,
+            "w360dp-h806dp-port-xhdpi" to 1f,
+            "w360dp-h825dp-port-xhdpi" to 1f,
+            "w393dp-h895dp-port-xhdpi" to 1f,
+            "w384dp-h832dp-port-xhdpi" to 1f,
+            "w360dp-h803dp-port-xxhdpi" to 1f,
+            "w412dp-h892dp-port-450dpi" to 1f,
+            "w407dp-h904dp-port-440dpi" to 1f,
+            "w421dp-h927dp-port-xxhdpi" to 1f,
+            "w360dp-h804dp-port-xxhdpi" to 1f,
+            "w420dp-h933dp-port-xxhdpi" to 1f,
+            "w413dp-h924dp-port-xxhdpi" to 1f,
+            "w408dp-h900dp-port-xxhdpi" to 1f,
+            "w420dp-h948dp-port-xxhdpi" to 1f,
+            "w448dp-h997dp-port-420dpi" to 1f,
+            "w400dp-h890dp-port-440dpi" to 1f,
+            "w412dp-h905dp-port-xxhdpi" to 1f,
+            "w405dp-h896dp-port-440dpi" to 1f,
+            "w412dp-h798dp-port-420dpi" to 1f,
+            "w372dp-h828dp-port-xxhdpi" to 1f,
+            "w370dp-h830dp-port-440dpi" to 1f,
+            "w720dp-h780dp-port-440dpi" to 1f,
+            "w336dp-h744dp-port-440dpi" to 1f,
+            "w683dp-h744dp-port-440dpi" to 1f,
+            "w800dp-h1340dp-port-mdpi" to 1f,
+            "w533dp-h893dp-port-tvdpi" to 1f,
+            "w533dp-h853dp-port-xhdpi" to 1f,
+            "w600dp-h1000dp-port-hdpi" to 1f,
+            "w1200dp-h800dp-land-xhdpi" to 1f,
+            "w1400dp-h920dp-land-xhdpi" to 1f,
+            "w1100dp-h720dp-land-xhdpi" to 1f,
+            "w960dp-h600dp-land-xhdpi" to 1f,
+            "w1500dp-h960dp-land-xhdpi" to 1f,
+            "w1000dp-h714dp-land-xhdpi" to 1f,
+            "w1472dp-h920dp-land-280dpi" to 1f,
+            "w800dp-h500dp-land-hdpi" to 1f,
+            "w1400dp-h876dp-land-xhdpi" to 1f,
+            "w1500dp-h938dp-land-xhdpi" to 1f,
+            "w600dp-h800dp-port-300dpi" to 1f,
+            "w360dp-h720dp-port-300dpi" to 1f,
+            "w360dp-h820dp-port-xhdpi" to 1f,
+            "w426dp-h933dp-port-xxhdpi" to 1f,
+            "w418dp-h920dp-port-xxhdpi" to 1f,
+            "w340dp-h755dp-port-510dpi" to 1f,
+            "w412dp-h960dp-port-420dpi" to 1f,
+            "w748dp-h832dp-port-420dpi" to 1f,
+            "w396dp-h360dp-land-440dpi" to 1f,
+            "w1219dp-h813dp-land-400dpi" to 1f,
+            "w1280dp-h854dp-land-400dpi" to 1f,
+            "w1120dp-h736dp-land-xhdpi" to 1f,
+            "w412dp-h924dp-port-420dpi" to 1f,
+            "w412dp-h920dp-port-420dpi" to 1f,
+            "w361dp-h804dp-port-xxhdpi" to 1f,
+            "w344dp-h882dp-port-420dpi" to 1f,
+            "w690dp-h829dp-port-420dpi" to 1f,
+            "w360dp-h840dp-port-xhdpi" to 1f,
+            "w393dp-h910dp-port-440dpi" to 1f,
+            "w808dp-h907dp-port-440dpi" to 1f,
+            "w378dp-h896dp-port-420dpi" to 1f,
+            "w686dp-h1143dp-port-hdpi" to 1f,
+            "w1204dp-h860dp-land-xhdpi" to 1f,
+            "w412dp-h824dp-port-xhdpi" to 1f,
+            "w2293dp-h960dp-land-mdpi" to 1f,
+            "w412dp-h732dp-port-mdpi" to 1f,
+            "w1128dp-h752dp-land-mdpi" to 1f,
+            "w393dp-h927dp-port-440dpi" to 1f,
+            "w727dp-h835dp-port-440dpi" to 1f,
+            "w393dp-h873dp-port-440dpi" to 1f,
+            "w412dp-h915dp-port-420dpi" to 1f,
+            "w412dp-h915dp-port-420dpi" to 1.2f,
+            "w873dp-h393dp-land-440dpi" to 1f,
+            "w915dp-h412dp-land-420dpi" to 1f,
+            "w673dp-h841dp-port-440dpi" to 1f,
+            "w1280dp-h480dp-land-hdpi" to 1.2f,
+            "w1422dp-h582dp-land-198dpi" to 1f,
+            "w412dp-h450dp-port-420dpi" to 1f,
+            "w412dp-h300dp-land-420dpi" to 1f,
+            "w457dp-h412dp-land-420dpi" to 1f,
+            "w300dp-h412dp-port-420dpi" to 1f,
+            "w756dp-h813dp-port-xxhdpi" to 1f,
+            "w1143dp-h686dp-land-280dpi" to 1f,
+            "w1024dp-h576dp-land-200dpi" to 1f,
+            "w1024dp-h384dp-land-200dpi" to 1f,
+            "w880dp-h360dp-land-321dpi" to 1f,
+            "w320dp-h711dp-port-540dpi" to 1f,
+            "w444dp-h986dp-port-440dpi" to 1f,
+            "w480dp-h1040dp-port-xxhdpi" to 1f,
+            "w412dp-h1005dp-port-420dpi" to 1f,
+            "w1005dp-h412dp-land-420dpi" to 1f,
+            "w345dp-h848dp-port-440dpi" to 1f,
+            "w841dp-h701dp-land-420dpi" to 1f,
+            "w355dp-h352dp-land-xxhdpi" to 1f,
+            "w1061dp-h744dp-land-xxhdpi" to 1f,
+            "w711dp-h1138dp-port-360dpi" to 1f,
+            "w1138dp-h711dp-land-360dpi" to 1f,
+            "w689dp-h600dp-land-200dpi" to 1f,
+            "w690dp-h600dp-land-200dpi" to 1f,
+            "w691dp-h600dp-land-200dpi" to 1f,
+            "w647dp-h600dp-land-200dpi" to 1f,
+            "w648dp-h600dp-land-200dpi" to 1f,
+            "w649dp-h600dp-land-200dpi" to 1f,
+            "w1079dp-h360dp-land-200dpi" to 1f,
+            "w1080dp-h360dp-land-200dpi" to 1f,
+            "w1081dp-h360dp-land-200dpi" to 1f,
+            "w1025dp-h360dp-land-200dpi" to 1f,
+            "w1026dp-h360dp-land-200dpi" to 1f,
+            "w1027dp-h360dp-land-200dpi" to 1f,
+            "w992dp-h479dp-land-200dpi" to 1f,
+            "w992dp-h480dp-land-200dpi" to 1f,
+            "w992dp-h481dp-land-200dpi" to 1f,
+            "w359dp-h792dp-port-200dpi" to 1f,
+            "w360dp-h792dp-port-200dpi" to 1f,
+            "w361dp-h792dp-port-200dpi" to 1f,
+            "w744dp-h359dp-land-200dpi" to 1f,
+            "w744dp-h360dp-land-200dpi" to 1f,
+            "w744dp-h361dp-land-200dpi" to 1f,
+            "w319dp-h684dp-port-200dpi" to 1f,
+            "w320dp-h684dp-port-200dpi" to 1f,
+            "w321dp-h684dp-port-200dpi" to 1f,
+            "w385dp-h368dp-land-200dpi" to 1f,
+            "w386dp-h368dp-land-200dpi" to 1f,
+            "w387dp-h368dp-land-200dpi" to 1f,
+            "w398dp-h351dp-land-200dpi" to 1f,
+            "w398dp-h352dp-land-200dpi" to 1f,
+            "w398dp-h353dp-land-200dpi" to 1f,
+            "w599dp-h953dp-port-200dpi" to 1f,
+            "w600dp-h953dp-port-200dpi" to 1f,
+            "w601dp-h953dp-port-200dpi" to 1f,
+            "w537dp-h814dp-port-200dpi" to 1f,
+            "w538dp-h814dp-port-200dpi" to 1f,
+            "w539dp-h814dp-port-200dpi" to 1f,
+            "w721dp-h930dp-port-200dpi" to 1f,
+            "w722dp-h930dp-port-200dpi" to 1f,
+            "w723dp-h930dp-port-200dpi" to 1f,
+            "w905dp-h705dp-land-200dpi" to 1f,
+            "w906dp-h705dp-land-200dpi" to 1f,
+            "w907dp-h705dp-land-200dpi" to 1f,
+            "w615dp-h616dp-port-200dpi" to 1f,
+            "w616dp-h616dp-port-200dpi" to 1f,
+            "w617dp-h616dp-land-200dpi" to 1f,
+            "w355dp-h352dp-land-xxxhdpi" to 1f,
+            "w1280dp-h720dp-land-mdpi" to 0.5f,
+            "w1280dp-h720dp-land-mdpi" to 0.75f,
+            "w1280dp-h720dp-land-mdpi" to 1.25f,
+            "w1280dp-h720dp-land-mdpi" to 1.5f,
+            "w1280dp-h720dp-land-mdpi" to 2f,
+            "w1024dp-h600dp-land-mdpi" to 0.5f,
+            "w1024dp-h600dp-land-mdpi" to 0.95f,
+            "w1024dp-h600dp-land-mdpi" to 1.05f,
+            "w1024dp-h600dp-land-mdpi" to 1.5f,
+            "w1024dp-h600dp-land-mdpi" to 2f,
+            "w800dp-h1280dp-port-hdpi" to 0.75f,
+            "w800dp-h1280dp-port-hdpi" to 1.1f,
+            "w800dp-h1280dp-port-hdpi" to 1.5f,
+            "w800dp-h1280dp-port-hdpi" to 1.75f,
+            "w800dp-h1280dp-port-hdpi" to 2f,
+            "w412dp-h915dp-port-420dpi" to 0.75f,
+            "w412dp-h915dp-port-420dpi" to 0.9f,
+            "w412dp-h915dp-port-420dpi" to 1.1f,
+            "w412dp-h915dp-port-420dpi" to 1.25f,
+            "w412dp-h915dp-port-420dpi" to 1.4f
         )
 
     internal data class LoadedMatrix(
@@ -929,6 +1079,9 @@ internal object LayoutAuditMatrix {
                 scaleElement.jsonPrimitive.floatOrNull
                     ?: error("Invalid numeric 'scale' at devices[$index] ($qualifiers) in ${file.path}")
             }
+            require(scale in 0.5f..2f && scaleElement?.jsonPrimitive?.isString != true) {
+                "Invalid UI scale $scale at devices[$index] ($qualifiers) in ${file.path}"
+            }
             val pair = qualifiers to scale
             if (!loaded.add(pair)) {
                 duplicates.add("$qualifiers x$scale (index $index)")
@@ -944,14 +1097,14 @@ internal object LayoutAuditMatrix {
         val jsonFile = DeviceMatrixFiles.findDevicesJson()
         if (jsonFile == null) {
             // Only CI without the gitignored .gemini/ directory falls back to the synced list.
-            return@lazy LoadedMatrix(sourceFile = null, jsonProfiles = emptyList(), allSizes = FALLBACK_SIZES.distinct())
+            return@lazy LoadedMatrix(sourceFile = null, jsonProfiles = emptyList(), allSizes = FALLBACK_SIZES)
         }
         // Fail loudly on any parse/schema/count error when devices_and_dpi.json exists on disk.
         val fromJson = loadDevicesJson(jsonFile)
-        val merged = linkedSetOf<Pair<String, Float>>()
-        merged.addAll(fromJson)
-        merged.addAll(FALLBACK_SIZES)
-        LoadedMatrix(sourceFile = jsonFile, jsonProfiles = fromJson, allSizes = merged.toList())
+        check(fromJson == FALLBACK_SIZES) {
+            "Local geometry matrix differs from the CI list. Check count, order, qualifiers and scales in $jsonFile"
+        }
+        LoadedMatrix(sourceFile = jsonFile, jsonProfiles = fromJson, allSizes = fromJson)
     }
 
     internal val ALL_SIZES: List<Pair<String, Float>>
