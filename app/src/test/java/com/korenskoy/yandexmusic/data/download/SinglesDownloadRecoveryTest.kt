@@ -50,6 +50,7 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.File
 import java.lang.reflect.Proxy
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -280,6 +281,27 @@ class SinglesDownloadRecoveryTest {
     }
 
     @Test
+    fun previewOnlyTrackIsNotResolvedForReserveOrDownload() = runBlocking {
+        val requestedPreview = AtomicBoolean()
+        val http = mockHttpClient { url ->
+            when {
+                url.contains("/tracks/403/download-info") -> 200 to
+                    """{"result":[{"codec":"mp3","bitrateInKbps":192,"downloadInfoUrl":"https://storage.example/preview403","preview":true}]}"""
+                url == "https://storage.example/preview403" -> {
+                    requestedPreview.set(true)
+                    200 to "<download-info><host>cdn.example</host><path>/preview403.mp3</path><ts>1</ts><s>s</s></download-info>"
+                }
+                else -> 404 to """{"error":{"name":"not-found"}}"""
+            }
+        }
+        val downloads = TrackDownloadManager(context, http, lazyInit = false)
+        val preload = createPreloadManager(http, downloads, compatible = false)
+        assertNull(preload.resolveOrdinaryStream("403", track("403")))
+        assertNull(preload.resolveForDownload("403", track("403")))
+        assertFalse("Preview URL requested", requestedPreview.get())
+    }
+
+    @Test
     fun collectionDownloadWorkerUsesResolveForDownloadForHqAndFallsBackFromDeadBypass() = runBlocking {
         val hasHqSigningKeys = LosslessSigner.HQ_STRATEGIES.any { it.key.isNotBlank() }
         val http = mockHttpClient { url ->
@@ -287,11 +309,9 @@ class SinglesDownloadRecoveryTest {
                 // get-file-info HQ returns valid 320 kbps stream for track 401 when signing keys are configured
                 url.contains("/get-file-info") && url.contains("quality=hq") && url.contains("trackId=401") -> 200 to
                     """{"result":{"downloadInfo":{"trackId":"401","quality":"hq","codec":"mp3","bitrate":320,"urls":["https://cdn.example/hq401.mp3"],"preview":false}}}"""
-                // getTrackDownloadInfo returns ONLY preview for track 401 -> old resolveOrdinaryStream returned null,
-                // while resolveForDownload resolves HQ (with signing keys) or the download-info variant (in CI without keys)
                 url.contains("/tracks/401/download-info") -> 200 to
-                    """{"result":[{"codec":"mp3","bitrateInKbps":192,"downloadInfoUrl":"https://storage.example/prev","preview":true}]}"""
-                url == "https://storage.example/prev" -> 200 to
+                    """{"result":[{"codec":"mp3","bitrateInKbps":192,"downloadInfoUrl":"https://storage.example/info401","preview":false}]}"""
+                url == "https://storage.example/info401" -> 200 to
                     "<download-info><host>cdn.example</host><path>/fallback401.mp3</path><ts>1</ts><s>s</s></download-info>"
                 // Dead bypass mirror for track 402
                 url.contains("huggingface.co/datasets/naloz/YMliberty") -> 404 to "not found"
@@ -312,8 +332,7 @@ class SinglesDownloadRecoveryTest {
         }
         val downloads = TrackDownloadManager(context, http, lazyInit = false)
         val preload = createPreloadManager(http, downloads, compatible = false, bypass = bypass)
-        // Sanity check: old resolveOrdinaryStream fails on track 401 (preview-only download-info)
-        assertNull(preload.resolveOrdinaryStream("401", track("401")))
+        assertEquals(192, preload.resolveOrdinaryStream("401", track("401"))?.quality?.bitrateKbps)
 
         val collections = OfflineCollections(File(context.filesDir, "singles_hq_${System.nanoTime()}.json"))
         collections.save(
