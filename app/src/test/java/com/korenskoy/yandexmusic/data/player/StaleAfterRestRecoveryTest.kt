@@ -35,6 +35,9 @@ import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -45,12 +48,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -86,6 +94,7 @@ class StaleAfterRestRecoveryTest {
     )
     private val controllers = mutableListOf<PlaybackController>()
     private val monitors = mutableListOf<NetworkMonitor>()
+    private var replayScheduler: TestCoroutineScheduler? = null
 
     private data class PlayCall(val trackId: String, val url: String, val positionMs: Long)
 
@@ -99,8 +108,17 @@ class StaleAfterRestRecoveryTest {
         setNetworkOnline(true)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @After
     fun tearDown() {
+        try {
+            releaseControllers()
+        } finally {
+            if (replayScheduler != null) Dispatchers.resetMain()
+        }
+    }
+
+    private fun releaseControllers() {
         controllers.forEach { runCatching { it.field<CoroutineScope>("scope").cancel() } }
         controllers.clear()
         monitors.forEach { m ->
@@ -194,10 +212,12 @@ class StaleAfterRestRecoveryTest {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             shadowOf(Looper.getMainLooper()).idle()
+            replayScheduler?.runCurrent()
             if (condition()) return true
             delay(15)
         }
         shadowOf(Looper.getMainLooper()).idle()
+        replayScheduler?.runCurrent()
         return condition()
     }
 
@@ -401,7 +421,11 @@ class StaleAfterRestRecoveryTest {
         assertTrue(h.player.playCalls.isEmpty())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun finishedStreamWithCopy(): Harness {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        replayScheduler = dispatcher.scheduler
         val h = createHarness(reserveMb = 100)
         h.reserve.awaitInitialScan()
         assertTrue(awaitUntil { h.controller.isSessionRestored.value })
@@ -419,12 +443,20 @@ class StaleAfterRestRecoveryTest {
         return h
     }
 
+    private suspend fun Harness.duringReplay(action: () -> Unit) {
+        controller.play()
+        val seek = checkNotNull(controller.field<Job?>("replaySeek"))
+        assertTrue("Replay must still be pending", seek.isActive)
+        action()
+        assertTrue("Replay did not finish", awaitUntil { seek.isCompleted })
+        assertFalse(seek.isCancelled)
+        assertNull(controller.field<Job?>("replaySeek"))
+    }
+
     @Test
     fun pauseDuringReplayCancelsOnlyTheResume() = runBlocking {
         val h = finishedStreamWithCopy()
-        h.controller.play()
-        h.controller.pause()
-        assertTrue(awaitUntil { h.controller.field<kotlinx.coroutines.Job?>("replaySeek") == null })
+        h.duringReplay { h.controller.pause() }
         assertEquals(0, h.player.resumes)
         assertEquals(0L, h.player.progress.value)
     }
@@ -432,9 +464,9 @@ class StaleAfterRestRecoveryTest {
     @Test
     fun addingNextTrackDuringReplayDoesNotLosePlayOrPersistTheEnd() = runBlocking {
         val h = finishedStreamWithCopy()
-        h.controller.play()
-        h.controller.enqueueNext(TrackDetailsDto(id = JsonPrimitive("52"), title = "Added"))
-        assertTrue(awaitUntil { h.controller.field<kotlinx.coroutines.Job?>("replaySeek") == null })
+        h.duringReplay {
+            h.controller.enqueueNext(TrackDetailsDto(id = JsonPrimitive("52"), title = "Added"))
+        }
         assertEquals(0L, h.player.progress.value)
         assertEquals(1, h.player.resumes)
         assertEquals("42", h.controller.currentTrack.value?.idString)
