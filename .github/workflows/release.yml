@@ -86,6 +86,8 @@ jobs:
         run: rm -f release.keystore
 
   publish:
+    env:
+      RELEASE_APK: YandexMusicLite.${{ github.ref_name }}.apk
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -138,17 +140,18 @@ jobs:
           gh run download "$RUN_ID" -n signed-candidate -D release_artifacts
           python3 qa/release.py verify "$RUNNER_TEMP/previous.apk" "$RUN_ID" "$EXPECTED"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$(git rev-parse HEAD)"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Yandex Music Lite $GITHUB_REF_NAME" --notes "$RELEASE_NOTES" release_artifacts/YandexMusicLite.apk
+          mv release_artifacts/YandexMusicLite.apk "release_artifacts/$RELEASE_APK"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Yandex Music Lite $GITHUB_REF_NAME" --notes "$RELEASE_NOTES" "release_artifacts/$RELEASE_APK"
       - name: Verify published file and latest download, including reruns
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED: ${{ steps.approval.outputs.apk_sha }}
         run: |
           set -euo pipefail
-          gh release download "$GITHUB_REF_NAME" --pattern YandexMusicLite.apk -D "$RUNNER_TEMP/published"
-          echo "$EXPECTED  $RUNNER_TEMP/published/YandexMusicLite.apk" | sha256sum -c -
+          gh release download "$GITHUB_REF_NAME" --pattern "$RELEASE_APK" -D "$RUNNER_TEMP/published"
+          echo "$EXPECTED  $RUNNER_TEMP/published/$RELEASE_APK" | sha256sum -c -
           for attempt in 1 2 3 4 5; do
-            if curl -fsSL --max-time 120 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/YandexMusicLite.apk" -o "$RUNNER_TEMP/latest.apk" &&
+            if curl -fsSL --max-time 120 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$RELEASE_APK" -o "$RUNNER_TEMP/latest.apk" &&
                echo "$EXPECTED  $RUNNER_TEMP/latest.apk" | sha256sum -c -; then
               exit 0
             fi
