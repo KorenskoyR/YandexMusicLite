@@ -86,6 +86,20 @@ def check_upgrade(old, new):
             "Version must increase relative to the published APK")
 
 
+def signer_certificate(output):
+    fields = {}
+    signer = None
+    for line in output.splitlines():
+        match = re.fullmatch(r"(Signer #1|V3\.0 Signer:) certificate (DN|SHA-256 digest|SHA-1 digest|MD5 digest): (.+)", line)
+        require(match and signer in (None, match[1]) and match[2] not in fields,
+                "Unexpected or ambiguous APK signer output")
+        signer, field, value = match.groups()
+        fields[field] = value
+    certificate = fields.get("SHA-256 digest", "")
+    require(re.fullmatch(r"[0-9a-f]{64}", certificate), "Missing or malformed APK signer SHA-256")
+    return certificate
+
+
 def inspect_apk(apk):
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or
                Path.home() / "AppData/Local/Android/Sdk")
@@ -96,9 +110,7 @@ def inspect_apk(apk):
     match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", manifest)
     require(match and match[1] == PACKAGE and "application-debuggable" not in manifest, "Wrong package or debug APK")
     signer = command("java", "-jar", tools / "lib/apksigner.jar", "verify", "--print-certs", apk)
-    certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})", signer)
-    require(len(certs) == 1, "Expected exactly one APK signer")
-    return dict(code=int(match[2]), version=match[3], certificate=certs[0], sha256=digest(apk))
+    return dict(code=int(match[2]), version=match[3], certificate=signer_certificate(signer), sha256=digest(apk))
 
 
 def inspect_candidate(apk, previous):

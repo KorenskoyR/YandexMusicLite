@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
-from release import check_run, check_upgrade, parse_tag, check_archive, require, validate_approval
+from release import check_archive, check_run, check_upgrade, parse_tag, require, signer_certificate, validate_approval
 
 SHA = "b" * 40
 HASH = "c" * 64
@@ -13,6 +13,25 @@ TAG = f"YML-QA-v1 42 {HASH} {HASH}"
 
 
 class GateTests(unittest.TestCase):
+    def test_single_signer_build_tools_36_and_37(self):
+        for prefix in ("Signer #1", "V3.0 Signer:"):
+            with self.subTest(prefix=prefix):
+                output = (f"{prefix} certificate DN: CN=Test\r\n"
+                          f"{prefix} certificate SHA-256 digest: {HASH}\r\n"
+                          f"{prefix} certificate SHA-1 digest: {'b' * 40}\r\n"
+                          f"{prefix} certificate MD5 digest: {'a' * 32}")
+                self.assertEqual(signer_certificate(output), HASH)
+
+    def test_reject_ambiguous_or_malformed_signer(self):
+        old = f"Signer #1 certificate SHA-256 digest: {HASH}"
+        new = f"V3.0 Signer: certificate SHA-256 digest: {HASH}"
+        for output in ("", old[:-1], old + "0", old[:-1] + "z", old.replace("#1", "#2"),
+                       "unknown " + old, old + "\n" + old, new + "\n" + new, old + "\n" + new,
+                       old + "\n" + old.replace("#1", "#2"), old + "\nSigner #2 certificate DN: CN=Other",
+                       old + "\n" + new[:-1], new + "\n" + old[:-1], new.replace("V3.0", "V9.0")):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                signer_certificate(output)
+
     def test_receipt_requires_complete_matching_checks(self):
         counts = dict(host=117050, playback=23, endurance=10, upgrades=3, manual=19)
         def annotation():
