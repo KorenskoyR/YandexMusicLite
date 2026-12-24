@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delivery_title">Связь и воспроизведение</string>
+    <string name="delivery_level">Связь</string>
+    <string name="delivery_transport">Подключение</string>
+    <string name="delivery_speed">Скорость загрузки</string>
+    <string name="delivery_quality">Режим качества</string>
+    <string name="delivery_format">Формат</string>
+    <string name="delivery_source">Источник</string>
+    <string name="delivery_ready">Треков готово</string>
+    <string name="delivery_wifi">Wi-Fi</string>
+    <string name="delivery_mobile">Мобильная сеть</string>
+    <string name="delivery_ethernet">Ethernet</string>
+    <string name="delivery_other">Другое</string>
+    <string name="delivery_none">Нет подключения</string>
+    <string name="delivery_cache">Кэш</string>
+    <string name="delivery_stream">Поток</string>
+    <string name="delivery_no_measurement">Нет замера</string>
+    <string name="delivery_unknown">—</string>
+    <string name="delivery_kbps">%1$d кбит/с</string>
+    <string name="delivery_mbps">%1$s Мбит/с</string>
+</resources>

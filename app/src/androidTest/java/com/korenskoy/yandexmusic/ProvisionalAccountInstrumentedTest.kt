@@ -1,7 +1,6 @@
 package com.korenskoy.yandexmusic
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.repository.AuthRepositoryImpl
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -13,16 +12,16 @@ import org.junit.runner.RunWith
 
 /**
  * Right after sign-in an account has a provisional id, and the server refuses it in a playlist's address.
- * The real id replaces it, in the real encrypted storage. Note: wipes the app's auth storage.
+ * The real id replaces it, in an isolated encrypted store.
  */
 @RunWith(AndroidJUnit4::class)
 class ProvisionalAccountInstrumentedTest {
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val context = AuthTestStorage.create()
 
     @Before
     @After
     fun wipe() {
-        for (name in listOf("auth_secure", "auth_prefs", "auth_prefs_fallback")) context.deleteSharedPreferences(name)
+        context.reset()
     }
 
     @Test
@@ -49,6 +48,7 @@ class ProvisionalAccountInstrumentedTest {
     @Test
     fun anotherAccountIsLeftAlone() {
         val auth = AuthRepositoryImpl(context)
+        assertTrue("Unexpected accounts before the first sign-in", auth.getAllAccounts().isEmpty())
         auth.saveToken("y0_first")
         val first = auth.getActiveAccount()!!
         auth.saveOrUpdateAccount(first.copy(uid = "1", login = "first"))
@@ -58,6 +58,14 @@ class ProvisionalAccountInstrumentedTest {
         auth.saveOrUpdateAccount(second.copy(uid = "2", login = "second"))
 
         assertEquals(setOf("1", "2"), auth.getAllAccounts().map { it.uid }.toSet())
+        assertEquals(2, auth.getAllAccounts().size)
         assertEquals("2", auth.getActiveAccount()?.uid)
+
+        val reopened = AuthRepositoryImpl(context)
+        assertEquals("2", reopened.getActiveAccount()?.uid)
+        assertTrue(reopened.switchAccount("1"))
+        assertTrue(reopened.getToken() == "y0_first")
+        assertTrue(reopened.switchAccount("2"))
+        assertTrue(reopened.getToken() == "y0_second")
     }
 }

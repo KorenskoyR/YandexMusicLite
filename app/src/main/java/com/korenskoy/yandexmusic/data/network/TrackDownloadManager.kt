@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.StatFs
 import android.util.Log
 import com.korenskoy.yandexmusic.data.download.UsbStorage
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -111,8 +113,15 @@ class TrackDownloadManager(
     @Volatile
     private var fileSizesById: Map<String, Long> = emptyMap()
 
-    init {
-        if (lazyInit) initScope.launch { initializeStorage() } else initializeStorage()
+    private val initialScan: Job? = if (lazyInit) {
+        initScope.launch { initializeStorage() }
+    } else {
+        initializeStorage()
+        null
+    }
+
+    internal suspend fun awaitInitialScan() {
+        initialScan?.join()
     }
 
     private fun initializeStorage() {
@@ -214,22 +223,89 @@ class TrackDownloadManager(
         trackId: String,
         url: String,
         quality: TrackPreloadManager.StreamQuality? = null,
-        replace: Boolean = false
+        replace: Boolean = false,
+        onTemporaryFailure: () -> Unit = {}
     ): Boolean {
         // One download per track: several jobs may want it at once (all liked, the like just given, a playlist,
         // the quality upgrade), and they would write the same temporary file together. The others wait and
         // find the finished file.
         // The locks stay in the map: dropping one while a job is about to take it would let two in again
-        return trackLocks.getOrPut(trackId) { Mutex() }.withLock { downloadNow(trackId, url, quality, replace) }
+        return trackLocks.getOrPut(trackId) { Mutex() }.withLock { downloadNow(trackId, url, quality, replace, onTemporaryFailure) }
     }
 
     private val trackLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** A reserve writer should give a permanent download or removal of this id priority. */
+    fun isDownloading(trackId: String): Boolean = trackLocks[trackId]?.isLocked == true
+
+    /** A selected removable destination remains selected even while the drive is disconnected. */
+    private fun externalStorageSelected(): Boolean = card?.wanted?.value == true || usb?.wanted?.value == true
+
+    /**
+     * Copying is deliberately limited to internal storage. External destinations still go through their
+     * normal protected writer. Never move or unlink the reserve file: the player may be reading it.
+     */
+    internal suspend fun copyFromReserve(
+        track: TrackDetailsDto,
+        quality: TrackPreloadManager.StreamQuality,
+        reserve: RoadReserve,
+        stillRequested: () -> Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val id = track.idString
+        if (id.isBlank() || !id.all { it in '0'..'9' }) return@withContext false
+        if (track.isLocal || track.isRadio || track.available == false) return@withContext false
+        if (externalStorageSelected()) return@withContext false
+        awaitInitialScan()
+        reserve.awaitInitialScan()
+        trackLocks.getOrPut(id) { Mutex() }.withLock {
+            if (isTrackDownloaded(id)) {
+                if (!isKnownDownloaded(id)) updateCacheStats()
+                return@withLock true
+            }
+            val generation = reserve.generation
+            val entry = reserve.entries.value[id] ?: return@withLock false
+            val source = reserve.fileOf(id) ?: return@withLock false
+            if (reserve.onDrive || entry.track.realId != track.realId || entry.track.durationMs != track.durationMs) return@withLock false
+            if (entry.sizeBytes < AudioHeaderValidator.MIN_REAL_AUDIO_BYTES || source.length() != entry.sizeBytes) return@withLock false
+            if (!entry.codec.equals(quality.codec, ignoreCase = true) || entry.bitrateKbps != quality.bitrateKbps) return@withLock false
+            if (!stillRequested()) return@withLock false
+
+            val file = internalFile(id)
+            val temp = File(ensureTracksDir(), "$id.reserve.tmp")
+            try {
+                val ctx = currentCoroutineContext()
+                source.inputStream().use { input ->
+                    FileOutputStream(temp).use { output ->
+                        copyAndValidate(ctx, input, output, id, entry.sizeBytes, entry.codec)
+                        output.fd.sync()
+                    }
+                }
+                ctx.ensureActive()
+                if (generation != reserve.generation || reserve.entries.value[id] !== entry || source != reserve.fileOf(id)) return@withLock false
+                if (externalStorageSelected() || !stillRequested()) return@withLock false
+                if (file.exists() || !temp.renameTo(file)) return@withLock false
+                try {
+                    File(tracksDir, "$id.quality").writeText("${entry.codec}:${entry.bitrateKbps}")
+                } finally {
+                    updateCacheStats()
+                }
+                _lastError.value = null
+                true
+            } catch (_: IOException) {
+                // A drive change, damaged entry or failed write falls back to the ordinary download path.
+                false
+            } finally {
+                temp.delete()
+            }
+        }
+    }
 
     private suspend fun downloadNow(
         trackId: String,
         url: String,
         quality: TrackPreloadManager.StreamQuality?,
-        replace: Boolean
+        replace: Boolean,
+        onTemporaryFailure: () -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         if (!replace && isTrackDownloaded(trackId)) return@withContext true
         ensureTracksDir()
@@ -241,6 +317,14 @@ class TrackDownloadManager(
         val encrypted = dir != tracksDir || (toUsb && key != null)
         val file = if (dir != tracksDir) cardFile(dir, trackId) else internalFile(trackId)
         val tempFile = File(dir, "$trackId.tmp")
+
+        fun failed(error: Exception, temporary: Boolean): Boolean {
+            if (temporary) onTemporaryFailure()
+            Log.w("TrackDownloadManager", "Download failed: ${error.javaClass.simpleName}")
+            tempFile.delete()
+            _lastError.value = error.message
+            return false
+        }
 
         val encrawKey = if (url.contains("#encraw_key=")) {
             url.substringAfter("#encraw_key=").takeIf { it.isNotBlank() }
@@ -257,6 +341,7 @@ class TrackDownloadManager(
             if (toUsb && key != null) {
                 val written = try {
                     call.execute().use { response ->
+                        if (retryableDownloadStatus(response.code)) onTemporaryFailure()
                         if (!response.isSuccessful) return@use false
                         val body = response.body
                         val expectedLength = body.contentLength()
@@ -289,6 +374,7 @@ class TrackDownloadManager(
 
             val isSuccess = try {
                 call.execute().use { response ->
+                    if (retryableDownloadStatus(response.code)) onTemporaryFailure()
                     if (!response.isSuccessful) return@use false
                     val body = response.body
                     val expectedLength = body.contentLength()
@@ -331,11 +417,16 @@ class TrackDownloadManager(
         } catch (e: CancellationException) {
             tempFile.delete()
             throw e
+        } catch (e: java.net.SocketException) {
+            failed(e, temporary = true)
+        } catch (e: java.net.UnknownHostException) {
+            failed(e, temporary = true)
+        } catch (e: java.io.InterruptedIOException) {
+            failed(e, temporary = true)
+        } catch (e: java.io.EOFException) {
+            failed(e, temporary = true)
         } catch (e: Exception) {
-            Log.w("TrackDownloadManager", "Download failed", e)
-            tempFile.delete()
-            _lastError.value = e.message
-            return@withContext false
+            failed(e, temporary = false)
         }
     }
 
@@ -591,3 +682,4 @@ class TrackDownloadManager(
     }
 }
 
+internal fun retryableDownloadStatus(code: Int): Boolean = code == 408 || code == 429 || code in 500..599

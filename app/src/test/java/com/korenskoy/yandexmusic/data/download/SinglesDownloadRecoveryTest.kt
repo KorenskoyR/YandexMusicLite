@@ -220,6 +220,24 @@ class SinglesDownloadRecoveryTest {
     }
 
     @Test
+    fun serviceFailureOnConnectedHotspotKeepsTheRequestForRetry() = runBlocking {
+        var requests = 0
+        val http = mockHttpClient { requests++; 503 to """{"error":{"name":"offline"}}""" }
+        val downloads = TrackDownloadManager(context, http, lazyInit = false)
+        val preload = createPreloadManager(http, downloads, compatible = true)
+        val collections = OfflineCollections(File(context.filesDir, "hotspot_${System.nanoTime()}.json"))
+        val key = OfflineCollection.SINGLES_KEY
+        collections.save(OfflineCollection(key, "Отдельные треки", tracks = listOf(track("305"))))
+        val result = CollectionDownloadWorker.executeDownload(
+            key, collections, downloads, preload, 0, { false }, { true }, { "no space" }, { "unavailable" }
+        )
+        assertEquals(ListenableWorker.Result.retry(), result)
+        assertEquals(listOf("305"), collections.get(key)?.trackIds)
+        assertEquals(1, requests)
+        assertNull(downloads.lastError.value)
+    }
+
+    @Test
     fun collectionDownloadWorkerRetriesWithoutPruningSingleWhenOfflineUntilExhausted() = runBlocking {
         val http = mockHttpClient { 503 to """{"error":{"name":"offline"}}""" }
         val downloads = TrackDownloadManager(context, http, lazyInit = false)

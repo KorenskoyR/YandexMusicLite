@@ -5,29 +5,53 @@ import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
+import com.korenskoy.yandexmusic.data.player.DeliverySnapshot
+import com.korenskoy.yandexmusic.data.player.DeliverySource
+import com.korenskoy.yandexmusic.data.player.DeliveryTransport
+import com.korenskoy.yandexmusic.data.player.SoundQuality
 import com.korenskoy.yandexmusic.data.repository.PlayerRepositoryImpl
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLinkState
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLyrics
+import com.korenskoy.yandexmusic.presentation.hifi.LocalTrackLinks
 import com.korenskoy.yandexmusic.presentation.hifi.LyricsUi
+import com.korenskoy.yandexmusic.presentation.hifi.TrackLinks
+import com.korenskoy.yandexmusic.presentation.hifi.remoteFocus
 import com.korenskoy.yandexmusic.presentation.player.FullScreenPlayer
+import com.korenskoy.yandexmusic.presentation.player.DeliveryDetailsDialog
 import com.korenskoy.yandexmusic.presentation.player.computeTitleRowLayout
 import com.korenskoy.yandexmusic.presentation.player.resolveOriginalChips
 import com.korenskoy.yandexmusic.ui.theme.YandexMusicTheme
@@ -56,16 +80,33 @@ class TitleRowLayoutTest {
 
     private val context: Application get() = ApplicationProvider.getApplicationContext()
 
+    // Robolectric's window can stay in touch mode even after requestInputMode(Keyboard).
+    // Give Compose a D-pad input source. Actual focus search and key dispatch stay intact.
+    private object RemoteInput : InputModeManager {
+        override val inputMode = InputMode.Keyboard
+        override fun requestInputMode(inputMode: InputMode) = inputMode == this.inputMode
+    }
+
     private fun renderPlayer(
         withLyrics: Boolean,
         showRepeatAndShuffle: Boolean,
         streamQuality: String?,
-        isOriginalVersion: Boolean
+        isOriginalVersion: Boolean,
+        dark: Boolean = true,
+        isRadio: Boolean = false,
+        link: () -> DeliveryLevel = { DeliveryLevel.GOOD },
+        readSnapshot: (() -> DeliverySnapshot)? = null,
+        artist: String = "Gorillaz",
+        actions: MutableList<String>? = null,
+        remote: Boolean = false
     ) {
+        val showDelivery = mutableStateOf(false)
+        val links = actions?.let { events -> TrackLinks(onArtist = { events += "artist" }, onAlbum = {}) }
         val track = TrackDetailsDto(
             id = JsonPrimitive("100"),
             title = "DARE",
-            artists = listOf(ArtistDto(name = "Gorillaz")),
+            isRadio = isRadio,
+            artists = listOf(ArtistDto(id = JsonPrimitive("11"), name = artist)),
             durationMs = 210_000,
             lyricsAvailable = withLyrics
         )
@@ -74,16 +115,22 @@ class TitleRowLayoutTest {
         } else {
             LyricsUi()
         }
-        compose.mainClock.autoAdvance = false
+        compose.mainClock.autoAdvance = remote
         compose.setContent {
-            YandexMusicTheme(darkTheme = true) {
+            YandexMusicTheme(darkTheme = dark) {
                 CompositionLocalProvider(
+                    LocalInputModeManager provides if (remote) RemoteInput else LocalInputModeManager.current,
                     LocalArtworkTint provides ArtworkTint(Color(0xFF3F6FC4), Color(0xFF1B2A6B)),
                     LocalLyrics provides lyrics,
-                    LocalLinkState provides LinkState.GOOD,
+                    LocalTrackLinks provides links,
+                    LocalLinkState provides link(),
                     LocalStreamQuality provides streamQuality
                 ) {
-                    Box(Modifier.fillMaxSize()) {
+                    // MainScreen hosts the full player inside a remoteFocus window.
+                    Box(Modifier.fillMaxSize().remoteFocus()) {
+                        if (showDelivery.value && readSnapshot != null) {
+                            DeliveryDetailsDialog(readSnapshot) { showDelivery.value = false }
+                        }
                         FullScreenPlayer(
                             track = track,
                             isPlaying = true,
@@ -100,6 +147,10 @@ class TitleRowLayoutTest {
                             onCollapse = {},
                             onCloseAndClear = {},
                             onDislikeClick = {},
+                            onDeliveryClick = {
+                                actions?.add("network")
+                                showDelivery.value = true
+                            },
                             sourceLabel = if (showRepeatAndShuffle) "Мне нравится" else "Моя волна",
                             onTrackWave = {},
                             offline = TrackOfflineState.NONE,
@@ -118,6 +169,136 @@ class TitleRowLayoutTest {
             compose.mainClock.advanceTimeBy(100)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w711dp-h711dp-port-180dpi")
+    fun artistAndNetworkOwnSeparateTouchTargetsBeforeFormatIsKnown() {
+        val actions = mutableListOf<String>()
+        renderPlayer(false, true, null, false, artist = "Tester", actions = actions)
+        val artist = compose.onNodeWithText("Tester").assertHasClickAction()
+        val signal = compose.onNodeWithContentDescription("Хорошая связь")
+        val name = artist.fetchSemanticsNode().touchBoundsInRoot
+        val bars = signal.fetchSemanticsNode().touchBoundsInRoot
+        val minimum = with(compose.density) { 48.dp.roundToPx() }
+        assertTrue("artist=$name signal=$bars", name.bottom <= bars.top)
+        assertTrue(name.height >= minimum && bars.height >= minimum)
+        artist.performTouchInput { click(Offset(center.x, height - 1f)) }
+        signal.performTouchInput { click(Offset(center.x, 1f)) }
+        compose.runOnIdle { assertEquals(listOf("artist", "network"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h280dp-land-mdpi")
+    fun remoteMovesFromArtistToNetworkAndBackInLightStrip() {
+        val actions = mutableListOf<String>()
+        renderPlayer(false, false, null, false, dark = false, artist = "Tester", actions = actions, remote = true)
+        val artist = compose.onNodeWithText("Tester")
+        val signal = compose.onNodeWithContentDescription("Хорошая связь")
+        assertTrue(artist.fetchSemanticsNode().touchBoundsInRoot.bottom <= signal.fetchSemanticsNode().touchBoundsInRoot.top)
+        artist.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        signal.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        signal.performKeyInput { pressKey(Key.DirectionUp) }
+        artist.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.runOnIdle { assertEquals(listOf("network", "artist"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-port-xhdpi")
+    fun longArtistNameLeavesQualityAndNetworkReachableOnPhone() {
+        val artist = "Длинное имя исполнителя ".repeat(5)
+        renderPlayer(false, true, "MP3 · 320", false, artist = artist, actions = mutableListOf())
+        val name = compose.onNodeWithText(artist).fetchSemanticsNode().touchBoundsInRoot
+        val quality = compose.onNodeWithText("MP3 · 320").fetchSemanticsNode().touchBoundsInRoot
+        val bars = compose.onNodeWithContentDescription("Хорошая связь").fetchSemanticsNode().touchBoundsInRoot
+        assertTrue(name.bottom <= minOf(quality.top, bars.top))
+        assertTrue(quality.right <= bars.left)
+    }
+
+    @Test
+    fun playerHasOneNetworkButtonRightOfTheFormatEvenWhenConnectionIsHealthy() {
+        renderPlayer(
+            withLyrics = false,
+            showRepeatAndShuffle = true,
+            streamQuality = "FLAC · LOSSLESS",
+            isOriginalVersion = true
+        )
+        val format = compose.onNodeWithText("FLAC · LOSSLESS").getUnclippedBoundsInRoot()
+        val network = compose.onNodeWithContentDescription("Хорошая связь").assertHasClickAction().getUnclippedBoundsInRoot()
+        val repeat = compose.onNodeWithContentDescription(context.getString(R.string.cd_repeat)).getUnclippedBoundsInRoot()
+        assertTrue(network.left >= format.right && network.right <= repeat.left)
+        assertTrue(network.top <= format.top && network.bottom >= format.bottom)
+        compose.onAllNodesWithText("Оригинал", ignoreCase = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun playerKeepsNetworkButtonBeforeFormatIsKnown() {
+        renderPlayer(withLyrics = false, showRepeatAndShuffle = false, streamQuality = null, isOriginalVersion = false)
+        compose.onNodeWithContentDescription("Хорошая связь").assertHasClickAction()
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h280dp-land-mdpi")
+    fun lightStripNetworkStaysBesideRadioWithoutInventingABitrateOrCoverWarning() {
+        val signal = mutableStateOf(DeliveryLevel.CHECKING)
+        renderPlayer(
+            withLyrics = false, showRepeatAndShuffle = false, streamQuality = null,
+            isOriginalVersion = false, dark = false, isRadio = true, link = { signal.value }
+        )
+        val format = compose.onNodeWithText("РАДИО").getUnclippedBoundsInRoot()
+        val network = compose.onNodeWithContentDescription("Проверка связи").assertHasClickAction().getUnclippedBoundsInRoot()
+        // Radio's non-clickable chip exposes the text bounds, not the whole background.
+        val offset = (network.top + network.bottom - format.top - format.bottom).value / 2f
+        assertTrue("format=$format, network=$network", network.left >= format.right && abs(offset) <= 1f)
+        for ((level, label) in listOf(
+            DeliveryLevel.NONE to "Нет связи",
+            DeliveryLevel.WEAK to "Слабая связь",
+            DeliveryLevel.EXCELLENT to "Отличная связь"
+        )) {
+            compose.runOnIdle { signal.value = level }
+            compose.mainClock.advanceTimeBy(500)
+            compose.onAllNodesWithText(label).assertCountEquals(0)
+            assertEquals(network, compose.onNodeWithContentDescription(label).assertHasClickAction().getUnclippedBoundsInRoot())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
+    fun networkDialogReadsTheCurrentSourceOnlyWhileOpenAndClearsUnavailableData() {
+        var calls = 0
+        var snapshot = DeliverySnapshot(
+            DeliveryLevel.GOOD, DeliveryTransport.WIFI, 2_450, SoundQuality.OPTIMAL,
+            "AAC · 192 кбит/с", DeliverySource.STREAM, 3
+        )
+        renderPlayer(
+            withLyrics = false, showRepeatAndShuffle = true, streamQuality = "AAC · 192 кбит/с",
+            isOriginalVersion = false, dark = false, readSnapshot = { calls++; snapshot }
+        )
+        assertEquals(0, calls)
+        compose.onNodeWithContentDescription("Хорошая связь").performClick()
+        compose.mainClock.advanceTimeBy(550)
+        assertEquals(1, calls)
+        for (text in listOf("Связь и воспроизведение", "Хорошая связь", "Wi-Fi", "2,5 Мбит/с", "Оптимальное", "AAC · 192 кбит/с", "Поток", "3")) {
+            compose.onNodeWithText(text).assertIsDisplayed()
+        }
+        snapshot = snapshot.copy(level = DeliveryLevel.WEAK, transport = DeliveryTransport.CELLULAR, speedKbps = 477, source = DeliverySource.CACHE)
+        compose.mainClock.advanceTimeBy(1_500)
+        for (text in listOf("Слабая связь", "Мобильная сеть", "477 кбит/с", "Кэш")) {
+            compose.onNodeWithText(text).assertIsDisplayed()
+        }
+        snapshot = snapshot.copy(
+            level = DeliveryLevel.NONE, transport = DeliveryTransport.NONE,
+            speedKbps = null, format = null, source = DeliverySource.UNKNOWN, readyTracks = 0
+        )
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.onNodeWithText("Нет замера").assertIsDisplayed()
+        compose.onNodeWithText("Нет подключения").assertIsDisplayed()
+        compose.onAllNodesWithText("—").assertCountEquals(2)
+        compose.onAllNodesWithText("477 кбит/с").assertCountEquals(0)
+        compose.onNodeWithText("Понятно").performClick()
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onAllNodesWithText("Связь и воспроизведение").assertCountEquals(0)
+        assertEquals(3, calls)
     }
 
     @Test
@@ -259,7 +440,7 @@ class TitleRowLayoutTest {
                 androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density, baseDensity.fontScale * fontScale),
                 LocalArtworkTint provides ArtworkTint(Color(0xFF3F6FC4), Color(0xFF1B2A6B)),
                 LocalLyrics provides lyrics,
-                LocalLinkState provides LinkState.GOOD,
+                LocalLinkState provides DeliveryLevel.GOOD,
                 LocalStreamQuality provides streamQuality
             ) {
                 YandexMusicTheme(darkTheme = true) {
@@ -299,6 +480,7 @@ class TitleRowLayoutTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
         compose.onAllNodesWithText("Оригинал", ignoreCase = true).assertCountEquals(1)
+        compose.onNodeWithContentDescription("Хорошая связь").assertHasClickAction()
         val c = org.robolectric.RuntimeEnvironment.getApplication().resources.configuration
         val d = org.robolectric.RuntimeEnvironment.getApplication().resources.displayMetrics.density
         val window = androidx.compose.ui.geometry.Rect(0f, 0f, c.screenWidthDp * d, c.screenHeightDp * d)

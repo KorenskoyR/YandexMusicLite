@@ -5,11 +5,14 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
+import com.korenskoy.yandexmusic.presentation.hifi.LocalTrackLinks
+import com.korenskoy.yandexmusic.presentation.hifi.hasArtistPage
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackHeadline
 import com.korenskoy.yandexmusic.presentation.hifi.toArtist
 import com.korenskoy.yandexmusic.presentation.hifi.toAlbum
 import com.korenskoy.yandexmusic.presentation.hifi.TrackLyrics
+import com.korenskoy.yandexmusic.presentation.hifi.remoteOpener
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.ui.unit.TextUnit
 import com.korenskoy.yandexmusic.presentation.hifi.rememberAiMark
@@ -27,7 +30,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import com.korenskoy.yandexmusic.presentation.hifi.AppScale
 import androidx.compose.material.icons.rounded.Waves
-import com.korenskoy.yandexmusic.presentation.hifi.HiFiLinkBadge
 import com.korenskoy.yandexmusic.utils.cover
 import com.korenskoy.yandexmusic.utils.CoverSize
 import androidx.compose.runtime.getValue
@@ -92,6 +94,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -134,7 +137,6 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiTimeline
 import com.korenskoy.yandexmusic.presentation.hifi.LocalHiFiLite
 import com.korenskoy.yandexmusic.presentation.hifi.TimelineMath
 import com.korenskoy.yandexmusic.presentation.player.components.RadioCoverCard
-import com.korenskoy.yandexmusic.utils.LocalStreamQuality
 
 internal val CoverShape = RoundedCornerShape(24.dp)
 private val PlateFill = Color(0x6B080A14)
@@ -157,6 +159,7 @@ internal fun PlayerHeader(
     sleepTimer: SleepTimerState?,
     onCollapse: () -> Unit,
     onQueue: () -> Unit,
+    queueOpen: Boolean,
     onSleepTimer: (Int) -> Unit,
     onSleepAtEndOfTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -213,7 +216,12 @@ internal fun PlayerHeader(
         if (isRadio) {
             Spacer(Modifier.width(44.dp))
         } else {
-            GlassCircleButton(onClick = onQueue, contentDescription = stringResource(R.string.cd_ochered), size = 44.dp) {
+            GlassCircleButton(
+                onClick = onQueue,
+                contentDescription = stringResource(R.string.cd_ochered),
+                modifier = Modifier.remoteOpener(queueOpen),
+                size = 44.dp
+            ) {
                 Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(21.dp))
             }
         }
@@ -425,8 +433,6 @@ internal fun PlayerCover(
                     overlay()
                 }
             }
-            // A station's cover has "В эфире" in this corner
-            HiFiLinkBadge(Modifier.align(if (track.isRadio) Alignment.TopEnd else Alignment.TopStart).padding(14.dp), height = 30.dp)
         }
     }
 }
@@ -537,7 +543,7 @@ internal fun TitleRow(
                             lineHeight = 22.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false).toArtist(t)
+                            modifier = Modifier.weight(1f, fill = false).playerArtist(t)
                         )
                         if (aiMark != null) AiChip(Modifier.padding(start = 8.dp), fontSize = 11.sp, height = 20.dp, horizontal = 7.dp)
                     }
@@ -586,6 +592,14 @@ internal fun TitleRow(
 }
 
 @Composable
+private fun Modifier.playerArtist(track: TrackDetailsDto): Modifier {
+    if (LocalTrackLinks.current == null || !track.hasArtistPage()) return this
+    // Reserve the entire hit area in the title column. Otherwise Compose extends a
+    // single line into the quality and network buttons below, especially in a low strip.
+    return toArtist(track).minimumInteractiveComponentSize()
+}
+
+@Composable
 internal fun RepeatActionButton(repeatMode: RepeatMode, onClick: () -> Unit, size: Dp = 44.dp) {
     val palette = HiFi.palette
     val active = repeatMode != RepeatMode.OFF
@@ -631,6 +645,7 @@ internal fun LyricsButton(open: Boolean, onClick: () -> Unit, size: Dp = 44.dp) 
     GlassCircleButton(
         onClick = onClick,
         contentDescription = stringResource(if (open) R.string.lyrics_hide else R.string.lyrics_show),
+        modifier = Modifier.remoteOpener(open),
         size = size,
         fill = if (open) palette.textPrimary.copy(alpha = 0.92f) else palette.glassFill,
         border = if (open) palette.textPrimary.copy(alpha = 0.92f) else palette.glassBorder
@@ -683,16 +698,10 @@ internal fun TrackDownloadButton(state: TrackOfflineState, onClick: () -> Unit, 
 internal fun QualityChip(
     isRadio: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    overrideText: String? = if (isRadio) stringResource(R.string.full_player_fm_stereo_128_kbps) else LocalStreamQuality.current
+    text: String,
+    modifier: Modifier = Modifier
 ) {
     val palette = HiFi.palette
-    val text = overrideText
-    // The chip's height is kept while the quality is not known yet
-    if (text == null) {
-        Spacer(modifier.height(28.dp))
-        return
-    }
     Box(
         modifier = modifier
             .height(28.dp)
@@ -754,7 +763,7 @@ internal fun TimeReadout(
 
 /** What plays next, on a glass plate; information only — a tap opens the queue. */
 @Composable
-internal fun NextPlate(next: TrackDetailsDto, onClick: () -> Unit) {
+internal fun NextPlate(next: TrackDetailsDto, queueOpen: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
     val palette = HiFi.palette
     val plateFill = if (palette.isDark) PlateFill else palette.cardFill
@@ -767,6 +776,7 @@ internal fun NextPlate(next: TrackDetailsDto, onClick: () -> Unit) {
     val artist = next.artists.joinToString(", ") { it.name ?: "" }
     Row(
         modifier = Modifier
+            .remoteOpener(queueOpen)
             .fillMaxWidth()
             .height(64.dp)
             .clip(RoundedCornerShape(20.dp))

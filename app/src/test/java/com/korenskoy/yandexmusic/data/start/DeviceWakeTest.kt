@@ -36,14 +36,14 @@ class DeviceWakeTest {
 
     private val app: Application = ApplicationProvider.getApplicationContext()
 
-    private class StubSettings(initialMode: AutoStartMode) : SettingsRepository {
+    private class StubSettings(initialMode: AutoStartMode, pauseOnSleep: Boolean = false) : SettingsRepository {
         val mode = MutableStateFlow(initialMode)
         override val autoStartMode: Flow<AutoStartMode> = mode
         override val autoStartWithDevice: Flow<Boolean> = MutableStateFlow(initialMode != AutoStartMode.OFF)
         override suspend fun setAutoStartWithDevice(enabled: Boolean) {
             mode.value = if (enabled) AutoStartMode.FOREGROUND else AutoStartMode.OFF
         }
-        override val pauseOnHeadUnitSleep: Flow<Boolean> = flowOf(false)
+        override val pauseOnHeadUnitSleep: Flow<Boolean> = flowOf(pauseOnSleep)
         override val isDarkTheme: Flow<Boolean> = flowOf(true)
         override val autoDownloadLikedTracks: Flow<Boolean> = flowOf(false)
         override val crossfadeSeconds: Flow<Int> = flowOf(3)
@@ -62,6 +62,10 @@ class DeviceWakeTest {
         override suspend fun setSkippedUpdateVersion(version: String?) {}
         override suspend fun setAutoCheckUpdates(enabled: Boolean) {}
         override suspend fun setRoadReserveMb(megabytes: Int) {}
+        override val economySound = flowOf(false)
+        override suspend fun setEconomySound(enabled: Boolean) = Unit
+        override val hideCarTab = flowOf(false)
+        override suspend fun setHideCarTab(enabled: Boolean) = Unit
         override val compatibleSound: Flow<Boolean?> = flowOf(null)
         override suspend fun setCompatibleSound(enabled: Boolean) {}
         override val startMusic: Flow<StartMusic> = flowOf(StartMusic.OFF)
@@ -116,7 +120,15 @@ class DeviceWakeTest {
         override suspend fun setFullscreenMode(enabled: Boolean) {}
     }
 
-    private fun setStickyBattery(present: Boolean, voltage: Int, tech: String, level: Int, plugged: Int, telephony: Boolean) {
+    private fun setStickyBattery(
+        present: Boolean,
+        voltage: Int,
+        tech: String,
+        level: Int,
+        plugged: Int,
+        telephony: Boolean,
+        status: Int = BatteryManager.BATTERY_STATUS_FULL
+    ) {
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_TELEPHONY, telephony)
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, false)
         @Suppress("DEPRECATION")
@@ -128,7 +140,7 @@ class DeviceWakeTest {
                 .putExtra(BatteryManager.EXTRA_LEVEL, level)
                 .putExtra(BatteryManager.EXTRA_SCALE, 100)
                 .putExtra(BatteryManager.EXTRA_PLUGGED, plugged)
-                .putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_FULL)
+                .putExtra(BatteryManager.EXTRA_STATUS, status)
         )
     }
 
@@ -137,6 +149,34 @@ class DeviceWakeTest {
             it.broadcastReceiver.javaClass.name.startsWith(DeviceWake::class.java.name) &&
                 it.intentFilter.hasAction(action)
         }
+
+    @Test
+    fun screenOffWithSleepPauseEnabledDoesNotTouchPlayerOnPhoneWithMissingBatteryMetadata() {
+        setStickyBattery(
+            present = true, voltage = -1, tech = "", level = 52, plugged = 0, telephony = true,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING
+        )
+        var now = 5_000L
+        var touched = false
+        val wake = DeviceWake(
+            context = app,
+            playbackController = Provider {
+                touched = true
+                error("Locking a phone must not invoke the head-unit pause")
+            },
+            settings = StubSettings(AutoStartMode.OFF, pauseOnSleep = true),
+            audioFocusBridge = AudioFocusBridge(app),
+            clockMs = { now },
+            onWakeSignal = { _, signal -> error("Unexpected wake on phone: $signal") }
+        )
+        wake.start()
+        wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_OFF))
+        shadowOf(app.mainLooper).idle()
+        assertFalse(touched)
+        now += 90_000L
+        wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_ON))
+        wake.dispatchForTest(Intent(Intent.ACTION_USER_PRESENT))
+    }
 
     @Test
     fun smartphoneSubscribesToVendorWakesDynamicallyWhenAutoStartEnabledAndIgnoresScreenOn() {

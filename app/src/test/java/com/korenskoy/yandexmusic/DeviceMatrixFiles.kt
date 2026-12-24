@@ -2,12 +2,7 @@ package com.korenskoy.yandexmusic
 
 import java.io.File
 
-/**
- * Resolves local gitignored files stored under `.gemini/devices/` across both a standard checkout
- * and a linked `git worktree` (by following the `.git` file's `gitdir:` / `commondir` pointer).
- *
- * Returns `null` only when the local `.gemini/devices/` directory does not exist (such as CI).
- */
+/** Finds optional device profiles in a checkout or its linked worktree. */
 internal object DeviceMatrixFiles {
     const val DEVICES_JSON_PROPERTY = "yml.devicesJson"
     const val DEVICES_DIR_PROPERTY = "yml.devicesDir"

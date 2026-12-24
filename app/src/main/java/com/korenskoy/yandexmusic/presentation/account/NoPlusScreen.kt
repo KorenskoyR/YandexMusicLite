@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -50,7 +51,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.account.PlusCheckOutcome
 import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
@@ -65,9 +65,8 @@ import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 const val PLUS_URL = "https://plus.yandex.ru/"
 
 /**
- * The server has said the account has no Plus: instead of the music, how to get it. «Проверить снова» asks the
- * server at once (and so does coming back to the app, after buying it on a phone). On a wide screen — a head unit —
- * the page is a QR code away for the phone.
+ * The subscription needs an online check, or the server has confirmed the account has no Plus.
+ * Only the latter should show a purchase link (a QR code on a head unit).
  */
 @Composable
 fun NoPlusScreen(
@@ -79,11 +78,6 @@ fun NoPlusScreen(
     offlineExpired: Boolean = false,
     checkOutcome: PlusCheckOutcome? = null
 ) {
-    // Back on the screen (bought on the phone meanwhile): asked again by itself
-    LifecycleResumeEffect(Unit) {
-        onCheck()
-        onPauseOrDispose { }
-    }
     // «Подписки пока нет» only after an answer came, not before the first check
     var asked by remember { mutableStateOf(false) }
     var checkedOnce by remember { mutableStateOf(false) }
@@ -94,7 +88,7 @@ fun NoPlusScreen(
     Box(Modifier.fillMaxSize()) {
         HiFiBackdrop()
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
-            val wide = maxWidth >= WIDE && maxWidth > maxHeight
+            val wide = !offlineExpired && maxWidth >= WIDE && maxWidth > maxHeight
             if (wide) {
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 28.dp),
@@ -118,10 +112,12 @@ fun NoPlusScreen(
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 28.dp)
-                        .widthIn(max = 560.dp),
+                        .wrapContentWidth()
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = true, offlineExpired = offlineExpired, checkOutcome = checkOutcome)
+                    Body(account, checking, checkedOnce, onCheck, onOtherAccount, onSignOut, showBuy = !offlineExpired, offlineExpired = offlineExpired, checkOutcome = checkOutcome)
                 }
             }
         }
@@ -175,8 +171,8 @@ private fun ColumnScope.Body(
             HiFiActivityIndicator(size = 18.dp)
             Spacer(Modifier.width(10.dp))
             Text(stringResource(R.string.plus_checking), color = palette.textSecondary, fontSize = 14.sp)
-        } else if (checkedOnce) {
-            val msgRes = if (checkOutcome == PlusCheckOutcome.NetworkOrServerError) {
+        } else if (checkedOnce || checkOutcome == PlusCheckOutcome.NetworkOrServerError) {
+            val msgRes = if (offlineExpired || checkOutcome == PlusCheckOutcome.NetworkOrServerError) {
                 R.string.plus_check_network_error
             } else {
                 R.string.plus_still_none
@@ -184,7 +180,8 @@ private fun ColumnScope.Body(
             Text(stringResource(msgRes), color = palette.warning, fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
-    Text(stringResource(R.string.plus_hint), color = palette.textTertiary, fontSize = 13.sp, lineHeight = 19.sp)
+    val hint = if (offlineExpired) R.string.plus_verification_hint else R.string.plus_hint
+    Text(stringResource(hint), color = palette.textTertiary, fontSize = 13.sp, lineHeight = 19.sp)
     TextButton(onClick = onSignOut) {
         Text(stringResource(R.string.plus_sign_out), color = palette.textSecondary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }

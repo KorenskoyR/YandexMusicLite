@@ -224,8 +224,12 @@ class LayoutSafetyTest {
     fun testCrossfadeInterruptionSafety() {
         val playerRepo = File(sourceDir, "data/repository/PlayerRepositoryImpl.kt").readText()
         // pause/seek/stop during a crossfade must silence the outgoing track (no two tracks playing at once)
-        for (fn in listOf("override fun pause()", "override fun seekTo(position: Long)", "override fun stop()")) {
-            val body = playerRepo.substringAfter(fn).substringBefore("override fun")
+        val seekEntry = "override fun seekTo(position: Long)"
+        assertTrue("Ordinary seeks must use the shared seek path", playerRepo.contains("$seekEntry = seek(position, null)"))
+        val copyBody = playerRepo.substringAfter("override fun seekOnCopy(", "").substringBefore("\n    }")
+        assertTrue("Seeking on the copy must also use the shared path", copyBody.contains("seek(position, item.buildUpon()"))
+        for (fn in listOf("override fun pause()", "private fun seek(position: Long, replacement: MediaItem?)", "override fun stop()")) {
+            val body = playerRepo.substringAfter(fn, "").substringBefore("\n    }")
             assertTrue("$fn must finish a running crossfade", body.contains("finishCrossfadeNow(restoreActiveVolume = true"))
         }
         // stop() must forget the preloaded standby, otherwise the next play starts an empty player
@@ -383,10 +387,10 @@ class LayoutSafetyTest {
             manifestFile.contains("application/vnd.android.package-archive"))
 
         val buildGradle = File("build.gradle.kts").readText()
-        assertTrue("build.gradle.kts must be versionCode 72",
-            buildGradle.contains("versionCode = 72"))
-        assertTrue("build.gradle.kts must be versionName 1.17.5",
-            buildGradle.contains("versionName = \"1.17.5\""))
+        assertTrue("build.gradle.kts must be versionCode 73",
+            buildGradle.contains("versionCode = 73"))
+        assertTrue("build.gradle.kts must be versionName 1.17.6",
+            buildGradle.contains("versionName = \"1.17.6\""))
     }
 
     @Test
@@ -418,8 +422,10 @@ class LayoutSafetyTest {
             musicService.contains("focus.onFocusChange(focusChange)"))
         assertTrue("FocusPolicy must track transient loss",
             focusPolicy.contains("resumeOnGain = true"))
-        assertTrue("FocusPolicy must resume on AUDIOFOCUS_GAIN",
-            focusPolicy.substringAfter("AudioManager.AUDIOFOCUS_GAIN ->").contains("actions.resume()"))
+        // FocusPolicyTest and CallPlaybackTest exercise the actual resume, including GAIN before SCO disconnect.
+        val gain = focusPolicy.substringAfter("AudioManager.AUDIOFOCUS_GAIN ->", "").substringBefore("private fun ")
+        assertTrue("AUDIOFOCUS_GAIN must check whether the call route is free before resuming",
+            gain.contains("resumeIfReady()") && !gain.contains("actions.resume()"))
 
         val controller = File(sourceDir, "data/player/PlaybackController.kt").readText()
         assertTrue("PlaybackController must observe prepareNextTrackEvent",

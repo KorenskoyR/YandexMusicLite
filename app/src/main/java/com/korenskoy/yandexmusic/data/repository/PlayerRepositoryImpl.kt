@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.repository
 
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -34,6 +35,7 @@ import com.korenskoy.yandexmusic.data.local.LocalRules
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
+import com.korenskoy.yandexmusic.domain.repository.TrackEndSignal
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,8 +108,8 @@ class PlayerRepositoryImpl(
     override val progress: StateFlow<Long> = _progress.asStateFlow()
 
     // Buffered so that events are never dropped while the collector is busy.
-    private val _trackEndedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = EVENT_BUFFER)
-    override val trackEndedEvent: Flow<Unit> = _trackEndedEvent.asSharedFlow()
+    private val _trackEndedEvent = MutableSharedFlow<TrackEndSignal>(extraBufferCapacity = EVENT_BUFFER)
+    override val trackEndedEvent: Flow<TrackEndSignal> = _trackEndedEvent.asSharedFlow()
 
     private val _prepareNextTrackEvent = MutableSharedFlow<Unit>(extraBufferCapacity = EVENT_BUFFER)
     override val prepareNextTrackEvent: Flow<Unit> = _prepareNextTrackEvent.asSharedFlow()
@@ -219,7 +221,7 @@ class PlayerRepositoryImpl(
     override val waitsAfterSeek: Boolean get() = waitingAfterSeek
     private var pendingSeekPosition = -1L
     private var hasEmittedPrepareForCurrent = false
-    private var hasEmittedTrackEndedForCurrent = false
+    private val trackEnd = TrackEndGate()
 
     init {
         setupPlayerListener(playerA, 0)
@@ -272,17 +274,24 @@ class PlayerRepositoryImpl(
     private fun checkTransitionTriggers(player: ExoPlayer) {
         if (outgoingPlayer != null) return
         val (shouldPrepare, shouldEmitEnd) = evaluateTransitionTriggers(
-            player, crossfadeDurationMs, hasEmittedPrepareForCurrent, hasEmittedTrackEndedForCurrent
+            player, crossfadeDurationMs, hasEmittedPrepareForCurrent, trackEnd.handled
         )
         if (shouldPrepare) {
             hasEmittedPrepareForCurrent = true
             _prepareNextTrackEvent.tryEmit(Unit)
         }
-        if (shouldEmitEnd) {
-            hasEmittedTrackEndedForCurrent = true
-            wakeLockHelper.acquireTransitionLock(30_000L)
-            _trackEndedEvent.tryEmit(Unit)
-        }
+        if (shouldEmitEnd) offerEnd(player, (player.duration - player.currentPosition).coerceAtLeast(1L))
+    }
+
+    private fun offerEnd(player: ExoPlayer, remainingMs: Long) {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (trackEnd.handled) return
+        _trackEndedEvent.tryEmit(trackEnd.offer(id, remainingMs) {
+            val valid = player === activePlayer && player.playWhenReady &&
+                (if (remainingMs > 0) player.isPlaying else player.playbackState == Player.STATE_ENDED)
+            if (valid) wakeLockHelper.acquireTransitionLock(30_000L)
+            valid
+        })
     }
 
     @OptIn(UnstableApi::class)
@@ -318,7 +327,7 @@ class PlayerRepositoryImpl(
                 isActive = { playerIdx == activePlayerIndex },
                 isOutgoing = { player === outgoingPlayer },
                 isAwaitingIncoming = { awaitingIncoming },
-                hasEmittedTrackEnded = { hasEmittedTrackEndedForCurrent },
+                hasEmittedTrackEnded = { trackEnd.handled },
                 onMediaTransition = {
                     if (playerIdx == activePlayerIndex) {
                         outputMonitor.flushAndReset(player)
@@ -356,13 +365,7 @@ class PlayerRepositoryImpl(
                 onRefreshState = ::refreshPlaybackState,
                 onPaused = { title, outputGone -> journal.onPaused(title, outputGone = outputGone) },
                 onClearWaitingSeek = { waitingAfterSeek = false },
-                onTrackEnded = {
-                    if (!hasEmittedTrackEndedForCurrent) {
-                        hasEmittedTrackEndedForCurrent = true
-                        wakeLockHelper.acquireTransitionLock(30_000L)
-                        _trackEndedEvent.tryEmit(Unit)
-                    }
-                },
+                onTrackEnded = { offerEnd(player, 0L) },
                 onEvictUrl = { preloadManager.evictUrl(it) },
                 onOutgoingError = {
                     player.stop()
@@ -431,7 +434,7 @@ class PlayerRepositoryImpl(
         if (local != null) return local
         // A copy from the road reserve was chosen on purpose: a resolved stream must not replace it
         if (url.startsWith("file:")) return url
-        (preloadManager.getResolvedUrl(trackId) ?: url).takeIf { it.isNotBlank() }?.let { return it }
+        preloadManager.playbackUrl(trackId, url)?.let { return it }
         // No link was asked for because the track counted as downloaded, and its copy is gone (the card or the
         // flash drive was taken out): it plays from the network instead of failing
         return if (trackId.startsWith("radio_")) null else preloadManager.getOrFetchUrl(trackId)
@@ -506,7 +509,7 @@ class PlayerRepositoryImpl(
         fadeOutRunningCrossfade()
 
         hasEmittedPrepareForCurrent = false
-        hasEmittedTrackEndedForCurrent = false
+        trackEnd.reset()
         pendingSeekPosition = -1L
         lastSeekTimestamp = 0L
         waitingAfterSeek = false
@@ -520,6 +523,7 @@ class PlayerRepositoryImpl(
         val incoming = standbyPlayer
         val reusePreloaded = preloadedTrackId == trackId &&
             incoming.currentMediaItem?.mediaId == trackId &&
+            incoming.currentMediaItem?.localConfiguration?.uri == item.localConfiguration?.uri &&
             incoming.playerError == null &&
             incoming.playbackState != Player.STATE_IDLE
         preloadedTrackId = null
@@ -629,6 +633,7 @@ class PlayerRepositoryImpl(
     /** The standby player is busy with a source switch: the next track waits for it. */
     private var switchingSource = false
 
+    @OptIn(UnstableApi::class)
     private suspend fun switchTo(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
         if (_currentTrackId.value != trackId || outgoingPlayer != null) return
         val playUri = resolvePlayUri(trackId, url) ?: return
@@ -665,6 +670,10 @@ class PlayerRepositoryImpl(
             activePlayerIndex = 1 - activePlayerIndex
             playbackStartedAtMs[activePlayerIndex] = 0L
             _activePlayerState.value = incoming
+            // Observers resolve the source from the active item when the new format arrives.
+            _detectedAudioFormat.value = incoming.audioFormat?.let { format ->
+                resolveDetectedAudioFormat(trackId, format.sampleMimeType, format.bitrate, format.averageBitrate)
+            }
             handedOff = true
             // The standby slot went to the switch: the next track is prepared again
             hasEmittedPrepareForCurrent = false
@@ -851,7 +860,7 @@ class PlayerRepositoryImpl(
         playbackStartedAtMs[1] = 0L
         preloadedTrackId = null
         hasEmittedPrepareForCurrent = false
-        hasEmittedTrackEndedForCurrent = false
+        trackEnd.reset()
         wakeLockHelper.release()
         _currentTrackId.value = null
         _detectedAudioFormat.value = null
@@ -872,7 +881,18 @@ class PlayerRepositoryImpl(
         playerB.release()
     }
 
-    override fun seekTo(position: Long) {
+    override fun seekTo(position: Long) = seek(position, null)
+
+    override fun seekOnCopy(position: Long, uri: String): Boolean {
+        val item = activePlayer.currentMediaItem ?: return false
+        if (item.mediaId != _currentTrackId.value || switchingSource || outgoingPlayer != null) return false
+        // A copy may have a different bitrate or container. Discard the old extractor's
+        // byte offsets. Replacing the item in place preserves playWhenReady and metadata.
+        seek(position, item.buildUpon().setUri(uri).build())
+        return true
+    }
+
+    private fun seek(position: Long, replacement: MediaItem?) {
         fadeJob?.cancel()
         fadeJob = null
         finishCrossfadeNow(restoreActiveVolume = true, startAwaitingIncoming = true)
@@ -881,10 +901,17 @@ class PlayerRepositoryImpl(
         pendingSeekPosition = position
         waitingAfterSeek = true
         _progress.value = position
-        p.seekTo(position)
-        // Seeking back out of the crossfade window must allow the triggers to fire again.
+        trackEnd.reset()
+        if (replacement == null) {
+            p.seekTo(position)
+        } else {
+            _detectedAudioFormat.value = null
+            bufferedAhead = 0L
+            hasEmittedPrepareForCurrent = false
+            p.setMediaItem(replacement, position)
+            p.prepare()
+        }
         val duration = p.duration
-        if (duration > 0L && duration - position > crossfadeDurationMs) hasEmittedTrackEndedForCurrent = false
         if (duration > 0L && duration - position > PREPARE_STANDBY_THRESHOLD_MS) hasEmittedPrepareForCurrent = false
     }
 
@@ -1084,7 +1111,7 @@ private class OutputMonitor(
 private val STANDARD_BITRATES_KBPS = listOf(64, 96, 128, 160, 192, 224, 256, 320)
 
 /**
- * Resolves codec + bitrate from ExoPlayer's format or HTTP bytes/duration fallback.
+ * Resolves codec from the audio sample format. Bytes and duration can only estimate bitrate.
  * Snaps near-standard VBR/CBR values (e.g. 319 kbps -> 320 kbps) for crisp UI chips.
  */
 internal fun resolveDetectedAudioFormat(
@@ -1096,7 +1123,7 @@ internal fun resolveDetectedAudioFormat(
     durationMs: Long = -1L
 ): DetectedAudioFormat? {
     val codec = when {
-        mimeType.isNullOrBlank() -> "MP3"
+        mimeType.isNullOrBlank() -> return null
         mimeType.contains("mpeg", ignoreCase = true) || mimeType.contains("mp3", ignoreCase = true) -> "MP3"
         mimeType.contains("flac", ignoreCase = true) -> "FLAC"
         mimeType.contains("mp4a", ignoreCase = true) || mimeType.contains("aac", ignoreCase = true) -> "AAC"
@@ -1130,6 +1157,11 @@ private fun buildPlayerAnalyticsListener(
     onStandbyOutputOpened: () -> Unit,
     onDetectedFormat: (DetectedAudioFormat) -> Unit
 ): AnalyticsListener = object : AnalyticsListener {
+    override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+        android.os.Trace.beginSection("YML.audioAdvancing")
+        android.os.Trace.endSection()
+    }
+
     override fun onAudioUnderrun(
         eventTime: AnalyticsListener.EventTime,
         bufferSize: Int,
@@ -1168,7 +1200,7 @@ private fun buildPlayerAnalyticsListener(
         val trackId = player.currentMediaItem?.mediaId ?: currentTrackIdProvider() ?: return
         resolveDetectedAudioFormat(
             trackId = trackId,
-            mimeType = format.sampleMimeType ?: format.containerMimeType,
+            mimeType = format.sampleMimeType,
             bitrateBps = format.bitrate,
             averageBitrateBps = format.averageBitrate
         )?.let(onDetectedFormat)
@@ -1182,13 +1214,16 @@ private fun buildPlayerAnalyticsListener(
         if (!isActive()) return
         if (detectedFormatProvider()?.trackId == player.currentMediaItem?.mediaId) return
         val trackId = player.currentMediaItem?.mediaId ?: currentTrackIdProvider() ?: return
-        val fmt = mediaLoadData.trackFormat
+        val fmt = player.audioFormat ?: mediaLoadData.trackFormat ?: return
         resolveDetectedAudioFormat(
             trackId = trackId,
-            mimeType = fmt?.sampleMimeType ?: fmt?.containerMimeType ?: "audio/mpeg",
-            bitrateBps = fmt?.bitrate ?: Format.NO_VALUE,
-            averageBitrateBps = fmt?.averageBitrate ?: Format.NO_VALUE,
-            bytesLoaded = loadEventInfo.bytesLoaded,
+            mimeType = fmt.sampleMimeType,
+            bitrateBps = fmt.bitrate,
+            averageBitrateBps = fmt.averageBitrate,
+            // A seek can complete a short range. Its length is not the size of the track.
+            bytesLoaded = if (loadEventInfo.dataSpec.position == 0L && loadEventInfo.dataSpec.length == C.LENGTH_UNSET.toLong()) {
+                loadEventInfo.bytesLoaded
+            } else -1L,
             durationMs = player.duration
         )?.let(onDetectedFormat)
     }

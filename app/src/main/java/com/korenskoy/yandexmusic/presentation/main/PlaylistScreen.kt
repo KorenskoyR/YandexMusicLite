@@ -421,7 +421,7 @@ fun PlaylistScreen(
                         TrackItem(
                             track = track,
                             isPlaying = isPlaying && track.idString == currentTrackId,
-                            isLiked = likedTrackIds.contains(track.idString),
+                            isLiked = track.likeKey in likedTrackIds,
                             isDownloaded = downloadedTrackIds.contains(track.idString),
                             isDownloading = (offline as? OfflineState.Downloading)?.currentTrackId == track.idString,
                             onToggleLike = { onToggleLike(track) },

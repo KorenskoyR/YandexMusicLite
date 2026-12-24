@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.korenskoy.yandexmusic.data.player.SoundQuality
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.AutoStartMode
@@ -44,6 +45,8 @@ class SettingsRepositoryImpl(
     private val migrationMutex = Mutex()
     @Volatile
     private var legacyMigrationChecked = false
+    @Volatile
+    private var soundMigrationChecked = false
 
     private fun currentUid(): String =
         authRepository?.getActiveAccount()?.uid?.takeIf { it.isNotBlank() } ?: DEFAULT_UID
@@ -54,7 +57,41 @@ class SettingsRepositoryImpl(
 
     private fun profilePrefix(uid: String): String = "u_${uid}__"
 
+    // Snapshot the old profiles before the first settings change. Profiles added later
+    // default to AUTO, even after they save another preference or restart the app.
+    private suspend fun migrateSoundChoices() {
+        if (soundMigrationChecked) return
+        migrationMutex.withLock {
+            if (soundMigrationChecked) return
+            context.dataStore.edit { prefs ->
+                if (prefs[SOUND_MIGRATED_KEY] == true) return@edit
+                val prefixes = mutableSetOf<String>()
+                if (prefs[MIGRATED_KEY] == true) {
+                    authRepository?.getAllAccounts()?.forEach { prefixes += profilePrefix(it.uid) }
+                }
+                for (key in prefs.asMap().keys) {
+                    val name = key.name
+                    if (name.startsWith("u_") && "__" in name) {
+                        prefixes += name.substringBefore("__") + "__"
+                    } else if (name in PROFILE_KEYS) {
+                        // Pre-profile preferences will move to the first real account below.
+                        prefixes += ""
+                    }
+                }
+                for (prefix in prefixes) {
+                    val key = stringPreferencesKey(prefix + SOUND_QUALITY)
+                    if (prefs[key] != null) continue
+                    val economy = prefs[booleanPreferencesKey(prefix + "economy_sound")] == true
+                    prefs[key] = if (economy) SoundQuality.ECONOMY.name else SoundQuality.EXCELLENT.name
+                }
+                prefs[SOUND_MIGRATED_KEY] = true
+            }
+            soundMigrationChecked = true
+        }
+    }
+
     private suspend fun ensureMigrated(uid: String) {
+        migrateSoundChoices()
         if (!UserAccount.isRealUid(uid) || legacyMigrationChecked) return
         val prefs = context.dataStore.data.first()
         if (prefs[MIGRATED_KEY] == true) {
@@ -204,6 +241,24 @@ class SettingsRepositoryImpl(
                 scale.coerceIn(SettingsRepository.MIN_UI_SCALE, SettingsRepository.MAX_UI_SCALE)
         }
     }
+
+    private val qualityPref = profileChoice(SOUND_QUALITY, SoundQuality.AUTO)
+    override val soundQuality = qualityPref.first.distinctUntilChanged()
+    override suspend fun setSoundQuality(quality: SoundQuality) = qualityPref.second(quality)
+    override val economySound = soundQuality.map { it == SoundQuality.ECONOMY }.distinctUntilChanged()
+    override suspend fun setEconomySound(enabled: Boolean) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val key = stringPreferencesKey(profilePrefix(uid) + SOUND_QUALITY)
+        context.dataStore.edit { prefs ->
+            if (enabled) prefs[key] = SoundQuality.ECONOMY.name
+            else if (prefs[key] == SoundQuality.ECONOMY.name) prefs[key] = SoundQuality.EXCELLENT.name
+        }
+    }
+
+    private val hideCarTabPref = profileBool("hide_car_tab", false)
+    override val hideCarTab = hideCarTabPref.first
+    override suspend fun setHideCarTab(enabled: Boolean) = hideCarTabPref.second(enabled)
 
     override val compatibleSound: Flow<Boolean?> = profileFlow { prefs, prefix ->
         prefs[booleanPreferencesKey(prefix + "compatible_sound")]
@@ -379,6 +434,7 @@ class SettingsRepositoryImpl(
 
     override suspend fun clearProfileSettings(uid: String) {
         if (uid.isBlank()) return
+        migrateSoundChoices()
         val prefix = profilePrefix(uid)
         context.dataStore.edit { prefs ->
             val keys = prefs.asMap().keys.filter { it.name.startsWith(prefix) }
@@ -459,11 +515,13 @@ class SettingsRepositoryImpl(
 
     private companion object {
         const val DEFAULT_UID = "default"
+        const val SOUND_QUALITY = "sound_quality"
+        val SOUND_MIGRATED_KEY = booleanPreferencesKey("sound_quality_migrated_v1176")
         val MIGRATED_KEY = booleanPreferencesKey("profile_migration_done_v1173")
 
         val PROFILE_BOOL_KEYS = listOf(
             "dark_theme", "auto_download_liked", "steering_wheel_on_left", "ui_scale_auto",
-            "compatible_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
+            "compatible_sound", "hide_car_tab", "economy_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
             "normalize_volume", "bluetooth_autoplay", "auto_start_with_device", "skip_explicit",
             "skip_ai", "smooth_playback", "fullscreen_mode", "pause_on_hu_sleep",
             "shuffle_pinned", "censor_bypass_enabled"
@@ -474,9 +532,12 @@ class SettingsRepositoryImpl(
         )
         val PROFILE_FLOAT_KEYS = listOf("ui_scale_manual")
         val PROFILE_STRING_KEYS = listOf(
-            "start_music", "start_page", "last_tab", "car_under_cover", "car_layout",
+            SOUND_QUALITY, "start_music", "start_page", "last_tab", "car_under_cover", "car_layout",
             "animation_mode", "mini_on_wave", "theme_mode", "theme_schedule_type", "auto_start_mode"
         )
         val PROFILE_STRING_SET_KEYS = listOf("preferred_genres")
+        val PROFILE_KEYS = listOf(
+            PROFILE_BOOL_KEYS, PROFILE_STRING_KEYS, PROFILE_INT_KEYS, PROFILE_FLOAT_KEYS, PROFILE_STRING_SET_KEYS
+        ).flatten().toSet()
     }
 }

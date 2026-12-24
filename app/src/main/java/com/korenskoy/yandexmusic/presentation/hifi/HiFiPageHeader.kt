@@ -59,7 +59,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.R
-import com.korenskoy.yandexmusic.data.player.LinkState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import kotlin.math.min
 
 // The page header of the Hi-Fi language: it stays in place, the title shrinks as the page scrolls and the
@@ -181,41 +184,68 @@ fun HiFiWellButton(
 }
 
 /** The state of the link, provided by MainScreen for the screens that show it. */
-val LocalLinkState = compositionLocalOf { LinkState.GOOD }
+val LocalLinkState = compositionLocalOf { DeliveryLevel.CHECKING }
 
-/** "Слабая связь" or "Нет связи": a quiet label with a signal mark; nothing while the link is good. */
+internal val DeliveryLevel.labelRes: Int
+    get() = when (this) {
+        DeliveryLevel.CHECKING -> R.string.link_checking
+        DeliveryLevel.NONE -> R.string.link_none
+        DeliveryLevel.WEAK -> R.string.link_weak
+        DeliveryLevel.MEDIUM -> R.string.link_medium
+        DeliveryLevel.GOOD -> R.string.link_good
+        DeliveryLevel.EXCELLENT -> R.string.link_excellent
+    }
+
+/** The car keeps a fixed slot. Other screens only need loss and weak-delivery warnings. */
 @Composable
-fun HiFiLinkBadge(modifier: Modifier = Modifier, height: Dp = 28.dp, fontSize: TextUnit = 12.sp) {
+fun HiFiLinkBadge(
+    modifier: Modifier = Modifier,
+    height: Dp = 28.dp,
+    fontSize: TextUnit = 12.sp,
+    persistent: Boolean = false,
+    compact: Boolean = false,
+    onClick: (() -> Unit)? = null
+) {
     val state = LocalLinkState.current
+    val visible = persistent || state == DeliveryLevel.NONE || state == DeliveryLevel.WEAK
     // The text stays through the fade-out
-    val lastBad = remember { arrayOf(LinkState.WEAK) }
-    if (state != LinkState.GOOD) lastBad[0] = state
+    val lastVisible = remember { arrayOf(state) }
+    if (visible) lastVisible[0] = state
+    val level = lastVisible[0]
+    val label = stringResource(level.labelRes)
     val palette = HiFi.palette
     val chipFill = if (palette.isDark) Color.Black.copy(alpha = 0.45f) else palette.glassFill
     val chipBorder = if (palette.isDark) Color.White.copy(alpha = 0.10f) else palette.glassBorder
     AnimatedVisibility(
-        visible = state != LinkState.GOOD,
+        visible = visible,
         enter = fadeIn(HiFiMotion.standard()),
         exit = fadeOut(HiFiMotion.standard()),
         modifier = modifier
     ) {
         Row(
             Modifier
+                .then(if (persistent) Modifier.width(height * if (compact) 1.25f else 5.15f) else Modifier)
                 .height(height)
                 .clip(CircleShape)
                 .background(chipFill)
                 .border(BorderStroke(1.dp, chipBorder), CircleShape)
-                .padding(start = height * 0.34f, end = height * 0.42f)
-                .semantics { liveRegion = LiveRegionMode.Polite },
+                .then(
+                    if (onClick == null) Modifier
+                    else Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.delivery_title), onClick = onClick)
+                )
+                .padding(horizontal = height * 0.32f)
+                .semantics {
+                    if (compact) contentDescription = label
+                    if (!persistent) liveRegion = LiveRegionMode.Polite
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(height * 0.26f)
         ) {
-            SignalMark(litBars = if (lastBad[0] == LinkState.WEAK) 1 else 0, size = height * 0.5f, color = palette.textPrimary)
-            Text(
-                stringResource(if (lastBad[0] == LinkState.WEAK) R.string.link_weak else R.string.link_none),
-                color = palette.textPrimary.copy(alpha = 0.90f),
-                fontSize = fontSize,
-                fontWeight = FontWeight.SemiBold,
+            SignalMark(litBars = level.bars, size = height * if (compact) 0.6f else 0.5f, color = palette.textPrimary)
+            if (!compact) BasicText(
+                text = label,
+                style = TextStyle(color = palette.textPrimary.copy(alpha = 0.90f), fontSize = fontSize, fontWeight = FontWeight.SemiBold),
+                autoSize = TextAutoSize.StepBased(minFontSize = fontSize * 0.75f, maxFontSize = fontSize, stepSize = 0.5.sp),
                 maxLines = 1
             )
         }
@@ -223,8 +253,14 @@ fun HiFiLinkBadge(modifier: Modifier = Modifier, height: Dp = 28.dp, fontSize: T
 }
 
 @Composable
-private fun SignalMark(litBars: Int, size: Dp, color: Color = Color.White) {
+internal fun SignalMark(litBars: Int, size: Dp, color: Color = Color.White) {
     Canvas(Modifier.size(size)) {
+        if (litBars < 0) {
+            repeat(3) { index ->
+                drawCircle(color.copy(alpha = 0.6f), this.size.width / 12f, Offset(this.size.width * (index + 1) / 4f, center.y))
+            }
+            return@Canvas
+        }
         val bars = 4
         val width = this.size.width / (bars * 2 - 1)
         for (bar in 0 until bars) {

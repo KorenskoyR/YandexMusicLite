@@ -19,7 +19,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.updater.UpdateCheckResult
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
@@ -274,7 +274,7 @@ class DialogOutsideDismissTest {
                 CompositionLocalProvider(
                     LocalArtworkTint provides ArtworkTint(Color(0xFF3F6FC4), Color(0xFF1B2A6B)),
                     LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         CarScreen(
@@ -316,7 +316,7 @@ class DialogOutsideDismissTest {
                 CompositionLocalProvider(
                     LocalArtworkTint provides ArtworkTint(Color(0xFF3F6FC4), Color(0xFF1B2A6B)),
                     LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         CarScreen(

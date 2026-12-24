@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.korenskoy.yandexmusic.MainActivity
+import com.korenskoy.yandexmusic.data.account.AccountSessionManager
 import com.korenskoy.yandexmusic.data.player.AppPresence
 import com.korenskoy.yandexmusic.data.player.MusicService
 import com.korenskoy.yandexmusic.data.player.PlaybackController
@@ -25,7 +26,11 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -127,9 +132,15 @@ class StartBackgroundCoordinator internal constructor(
     private val gateway: Gateway,
     private val scope: CoroutineScope
 ) {
+    private val continuation = ContinueNotification(gateway, scope)
+
     internal interface Gateway {
         fun isAuthorized(): Boolean
+        fun accountUid(): String?
+        fun notificationOverrides(uid: String): Flow<Unit>
         fun isPlusBlocked(): Boolean
+        fun playbackRevision(): Long
+        suspend fun refreshPlus()
         suspend fun awaitRestoredSession()
         fun hasCurrentTrack(): Boolean
         fun isPlaying(): Boolean
@@ -144,6 +155,7 @@ class StartBackgroundCoordinator internal constructor(
     internal enum class Outcome {
         UNAUTHORIZED,
         NO_PLUS,
+        SUPERSEDED,
         IDLE_READY,
         ALREADY_PLAYING,
         STARTED_PLAY,
@@ -171,9 +183,10 @@ class StartBackgroundCoordinator internal constructor(
         authRepository: AuthRepository,
         settingsRepository: SettingsRepository,
         playbackController: Provider<PlaybackController>,
+        session: Provider<AccountSessionManager>,
         journal: PlaybackJournal
     ) : this(
-        gateway = RealGateway(authRepository, settingsRepository, playbackController, journal),
+        gateway = RealGateway(authRepository, settingsRepository, playbackController, session, journal),
         scope = CoroutineScope(
             Dispatchers.Main.immediate + SupervisorJob() + CoroutineExceptionHandler { _, err ->
                 Log.w(TAG, "Background start failed", err)
@@ -200,6 +213,7 @@ class StartBackgroundCoordinator internal constructor(
         allowActivityFallback: Boolean = true,
         launcher: Launcher = DEFAULT_LAUNCHER
     ): RequestResult {
+        continuation.cancel(context)
         val serviceIntent = Intent(context, MusicService::class.java)
             .putExtra(MusicService.EXTRA_BG_MODE, mode.name)
             .putExtra(MusicService.EXTRA_BG_SIGNAL, signal)
@@ -243,6 +257,9 @@ class StartBackgroundCoordinator internal constructor(
             )
             .putExtra(MusicService.EXTRA_BG_MODE, mode.name)
             .putExtra(MusicService.EXTRA_BG_SIGNAL, signal)
+        if (mode == BackgroundStartMode.PLAY_CONTINUE && signal == ACTION_PLAY_BACKGROUND) {
+            continuation.offer(context, openIntent)
+        }
         if (allowActivityFallback && launcher.canDrawOverlay(context)) {
             try {
                 gateway.recordAutostart("$signal · ${mode.name} · fallback minimized activity")
@@ -260,15 +277,30 @@ class StartBackgroundCoordinator internal constructor(
         return RequestResult.FALLBACK_NOTIFICATION
     }
 
+    /** The tap opened the UI, which now binds MusicService. Reuse normal restore and access checks. */
+    internal fun onContinueNotification(intent: Intent) {
+        continuation.consume(intent) { uid ->
+            execute(BackgroundStartMode.PLAY_CONTINUE, ACTION_PLAY_BACKGROUND, {}, {}, expectedUid = uid)
+        }
+    }
+
     internal suspend fun execute(
         mode: BackgroundStartMode,
         signal: String,
         onIdleReady: suspend () -> Unit,
-        onStopService: () -> Unit
+        onStopService: () -> Unit,
+        expectedUid: String? = null
     ): Outcome {
-        checkAccess(mode, signal, onStopService)?.let { return it }
-        gateway.awaitRestoredSession()
-        checkAccess(mode, signal, onStopService)?.let { return it }
+        val revision = gateway.playbackRevision()
+        if (gateway.isAuthorized()) {
+            gateway.awaitRestoredSession()
+            if (gateway.isAuthorized() && gateway.playbackRevision() == revision && gateway.isPlusBlocked()) {
+                gateway.recordAutostart("$signal · ${mode.name} · проверка Плюса")
+                withTimeoutOrNull(PLUS_TIMEOUT_MS) { gateway.refreshPlus() }
+            }
+        }
+        if (expectedUid != null && gateway.accountUid() != expectedUid) return Outcome.SUPERSEDED
+        checkAccess(mode, signal, revision, onStopService)?.let { return it }
         return when (mode) {
             BackgroundStartMode.IDLE -> {
                 gateway.prepareIdleSession()
@@ -298,6 +330,7 @@ class StartBackgroundCoordinator internal constructor(
                     Outcome.ALREADY_PLAYING
                 } else {
                     val startMusic = withTimeoutOrNull(SETTINGS_TIMEOUT_MS) { gateway.startMusic() } ?: StartMusic.CONTINUE
+                    checkAccess(mode, signal, revision, onStopService)?.let { return it }
                     if (startMusic == StartMusic.WAVE && !gateway.isActiveTrackWave()) {
                         gateway.playMyVibe()
                         gateway.recordAutostart("$signal · PLAY_FROM_SETTINGS · wave")
@@ -312,14 +345,20 @@ class StartBackgroundCoordinator internal constructor(
         }
     }
 
-    private fun checkAccess(mode: BackgroundStartMode, signal: String, onStopService: () -> Unit): Outcome? {
+    private fun checkAccess(mode: BackgroundStartMode, signal: String, revision: Long, onStopService: () -> Unit): Outcome? {
+        // A pause, a new track or an account switch wins even if the old request eventually got Plus.
+        // A stale request must not stop a service that is now handling the next command either.
+        if (gateway.playbackRevision() != revision) {
+            gateway.recordAutostart("$signal · ${mode.name} · отменено новой командой")
+            return Outcome.SUPERSEDED
+        }
         if (!gateway.isAuthorized()) {
             gateway.recordAutostart("$signal · ${mode.name} · unauthorized")
             onStopService()
             return Outcome.UNAUTHORIZED
         }
         if (gateway.isPlusBlocked()) {
-            gateway.recordAutostart("$signal · ${mode.name} · no Plus")
+            gateway.recordAutostart("$signal · ${mode.name} · Плюс не подтверждён")
             onStopService()
             return Outcome.NO_PLUS
         }
@@ -330,14 +369,32 @@ class StartBackgroundCoordinator internal constructor(
         private val authRepository: AuthRepository,
         private val settingsRepository: SettingsRepository,
         private val playbackController: Provider<PlaybackController>,
+        private val session: Provider<AccountSessionManager>,
         private val journal: PlaybackJournal
     ) : Gateway {
         override fun isAuthorized(): Boolean =
             !authRepository.getToken().isNullOrBlank() && authRepository.getActiveAccount() != null
 
+        override fun accountUid(): String? = authRepository.getActiveAccount()?.uid
+
+        override fun notificationOverrides(uid: String): Flow<Unit> = merge(
+            authRepository.activeAccount.filter { it?.uid != uid }.map { Unit },
+            playbackController.get().listenerPauses,
+            playbackController.get().isPlaying.filter { it }.map { Unit }
+        )
+
         override fun isPlusBlocked(): Boolean = playbackController.get().isPlusBlocked()
 
-        override suspend fun awaitRestoredSession() = playbackController.get().awaitRestoredSession()
+        override fun playbackRevision(): Long = playbackController.get().playbackRequestRevision
+
+        override suspend fun refreshPlus() = session.get().verifyForBackgroundStart()
+
+        override suspend fun awaitRestoredSession() {
+            // A service-only process never creates MainViewModel. Register the same connectivity
+            // and periodic Plus observers, without delaying a valid offline session for a request.
+            session.get()
+            playbackController.get().awaitRestoredSession()
+        }
 
         override fun hasCurrentTrack(): Boolean = playbackController.get().currentTrack.value != null
 
@@ -367,6 +424,8 @@ class StartBackgroundCoordinator internal constructor(
 
     companion object {
         private const val TAG = "StartBackgroundCoord"
+        // Leave time for resolving the track within MusicService's 30s foreground promise.
+        private const val PLUS_TIMEOUT_MS = 20_000L
         private const val SETTINGS_TIMEOUT_MS = 3_000L
         private val DEFAULT_LAUNCHER = Launcher()
     }

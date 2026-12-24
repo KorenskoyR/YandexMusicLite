@@ -19,7 +19,7 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.presentation.car.CarScreen
@@ -118,7 +118,7 @@ class Screenshots1143Test {
                     LocalArtworkTint provides tint,
                     LocalLyrics provides lyrics,
                     LocalCarClock provides { FIXED_TIME },
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         HiFiBackdrop(tint = tint)

@@ -9,9 +9,12 @@ import android.util.Log
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.launchIn
 import com.korenskoy.yandexmusic.data.download.DownloadScheduler
+import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
+import com.korenskoy.yandexmusic.data.repository.LikedAlbumsRepository
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -33,6 +39,7 @@ import javax.inject.Singleton
 @Singleton
 class TrackReactions @Inject constructor(
     private val libraryRepository: LibraryRepository,
+    private val likedAlbums: LikedAlbumsRepository,
     private val radioRepository: RadioRepository,
     private val playbackController: PlaybackController,
     private val downloadManager: TrackDownloadManager,
@@ -54,13 +61,17 @@ class TrackReactions @Inject constructor(
             .launchIn(scope)
     }
 
-    val likedTrackIds: StateFlow<Set<String>> = libraryRepository.likedIds
+    /** UI hearts only. Collection downloads and sync continue to use plain music track ids. */
+    val likedTrackIds: StateFlow<Set<String>> = combine(libraryRepository.likedIds, likedAlbums.albums, libraryRepository.likedParts, ::heartKeys)
+        .stateIn(scope, SharingStarted.Eagerly, heartKeys(libraryRepository.likedIds.value, likedAlbums.albums.value, libraryRepository.likedParts.value))
+    private val _albumLikeFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val albumLikeFailed = _albumLikeFailed.asSharedFlow()
     val favoriteStationIds: StateFlow<Set<String>> = radioRepository.favoriteStationIds
         .stateIn(scope, SharingStarted.Eagerly, emptySet())
 
     /** Whether the heart of [track] is filled: a liked track, or a favourite station. */
     fun isLiked(track: TrackDetailsDto): Boolean =
-        if (track.isRadio) stationId(track) in favoriteStationIds.value else track.idString in likedTrackIds.value
+        if (track.isRadio) stationId(track) in favoriteStationIds.value else track.likeKey in likedTrackIds.value
 
     /** The heart: like / unlike a track (a new like is downloaded when auto-download is on), favourite a station. */
     fun toggleLike(track: TrackDetailsDto) {
@@ -69,8 +80,12 @@ class TrackReactions @Inject constructor(
             scope.launch { radioRepository.toggleFavorite(stationId(track)) }
             return
         }
+        if (track.isSpoken) {
+            scope.launch { togglePart(track) }
+            return
+        }
         val trackId = track.idString
-        val like = trackId !in likedTrackIds.value
+        val like = trackId !in libraryRepository.likedIds.value
         libraryRepository.setLiked(track, like) { ok ->
             if (!ok) return@setLiked
             if (like) playbackController.onTrackLiked(track)
@@ -79,6 +94,17 @@ class TrackReactions @Inject constructor(
                 if (!like) { if (!offline.keepsFile(trackId)) downloadManager.removeTrack(trackId) }
                 else if (settingsRepository.autoDownloadLikedTracks.first()) downloadScheduler.downloadTrack(trackId)
             }
+        }
+    }
+
+    private suspend fun togglePart(track: TrackDetailsDto) {
+        try {
+            if (!libraryRepository.togglePart(track)) _albumLikeFailed.tryEmit(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Spoken part reaction failed", e)
+            _albumLikeFailed.tryEmit(Unit)
         }
     }
 
@@ -112,4 +138,9 @@ class TrackReactions @Inject constructor(
     private companion object {
         const val TAG = "TrackReactions"
     }
+}
+
+internal fun heartKeys(tracks: Set<String>, albums: List<AlbumDto>, parts: List<TrackDetailsDto> = emptyList()): Set<String> {
+    val spoken = albums.filter { it.kind != AlbumKind.MUSIC }.mapNotNull { it.likeKey } + parts.map { it.likeKey }
+    return if (spoken.isEmpty()) tracks else tracks + spoken
 }

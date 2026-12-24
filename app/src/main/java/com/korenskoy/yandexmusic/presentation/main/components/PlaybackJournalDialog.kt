@@ -237,6 +237,7 @@ internal fun eventText(r: Resources, e: PlaybackJournal.Event): String {
         PlaybackJournal.Kind.FOCUS -> r.getString(R.string.journal_event_focus, e.detail.orEmpty())
         PlaybackJournal.Kind.SERVICE -> r.getString(R.string.journal_event_service, e.detail.orEmpty())
         PlaybackJournal.Kind.SUPPRESSED -> r.getString(R.string.journal_event_suppressed, title, e.detail.orEmpty()).removePrefix(" — ").trim()
+        PlaybackJournal.Kind.DELIVERY -> e.detail.orEmpty()
         PlaybackJournal.Kind.NON_FATAL -> r.getString(R.string.journal_event_non_fatal, e.detail.orEmpty())
     }
 }

@@ -4,7 +4,11 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.korenskoy.yandexmusic.data.account.LibrarySyncPolicy
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
+import com.korenskoy.yandexmusic.data.cache.CacheDatabase
+import com.korenskoy.yandexmusic.data.cache.ValueEntity
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
@@ -44,15 +48,27 @@ class SavedCollectionsTest {
     private var serverDown = false
     private var albumIds = listOf(5, 6)
     private var likeRefused = false
+    private var partStatus = 200
+    private var conditionalStatus = 200
+    private val requestedRevisions = mutableListOf<String?>()
+    private var serverTracks = """{"result":{"revision":1,"tracks":[]}}"""
 
     private val server = Interceptor { chain ->
         val request = chain.request()
         val path = request.url.encodedPath
         val rich = request.url.queryParameter("rich")
+        if (path == "/users/$ME/likes/tracks") requestedRevisions += request.url.queryParameter("if-modified-since-revision")
         requested += path + (rich?.let { "?rich=$it" } ?: "")
         request.body?.let { body -> posted += Buffer().also(body::writeTo).readUtf8() }
         when {
             serverDown -> respond(chain, 503, """{"error":{"name":"unavailable","message":""}}""")
+            path == "/users/$ME/likes/tracks" && request.url.queryParameter("if-modified-since-revision") != null &&
+                conditionalStatus != 200 -> respond(chain, conditionalStatus, "")
+            path == "/users/me/likes/tracks" -> respond(chain, 403, "")
+            path == "/users/$ME/likes/tracks" -> respond(chain, 200, serverTracks)
+            path.startsWith("/users/$ME/likes/tracks/") ->
+                if (partStatus == 200) respond(chain, 200, """{"result":"ok"}""")
+                else respond(chain, partStatus, """{"error":{"name":"refused"}}""")
             path == "/users/$ME/playlists/list" -> respond(chain, 200, """{"result":[{"uid":$ME,"kind":1003,"title":"Мой","revision":4}]}""")
             path == "/users/$ME/likes/playlists" -> respond(chain, 200, """{"result":[{"timestamp":"2026-11-01","playlist":{"uid":$OTHER,"kind":1003,"title":"Чужой","revision":2,"trackCount":1}}]}""")
             path == "/users/$ME/playlists/1003" -> respond(chain, 200, playlist(ME, 4, "111"))
@@ -90,6 +106,74 @@ class SavedCollectionsTest {
     private val library = LibraryRepository(api, auth, cache)
 
     @Test
+    fun noUpdatesMarkerIsValidOnlyForAnUnchangedConditionalList() = runBlocking {
+        serverTracks = """{"result":"no-updates"}"""
+        assertFalse(library.syncLikes())
+        assertTrue(library.likesSyncFailed.value)
+
+        serverTracks = """{"result":{"revision":2,"tracks":[{"track":{"id":100,"title":"Music"}}]}}"""
+        assertTrue(library.syncLikes())
+        serverTracks = """{"result":"unexpected"}"""
+        assertFalse(library.syncLikes())
+        assertTrue(library.likesSyncFailed.value)
+
+        requested.clear()
+        serverTracks = """{"result":"no-updates"}"""
+        assertFalse(library.syncLikes())
+        assertFalse(library.likesSyncFailed.value)
+        assertEquals(listOf("/users/$ME/likes/tracks"), requested)
+        assertEquals(setOf("100"), library.likedIds.value)
+
+        serverTracks = """{"result":{"revision":3,"tracks":[{"track":{"id":200,"title":"New"}}]}}"""
+        assertTrue(library.syncLikes())
+        assertEquals(setOf("200"), library.likedIds.value)
+        assertEquals(listOf(null, null, "2", "2", "2"), requestedRevisions)
+    }
+
+    @Test
+    fun unchangedConditionalListDoesNotFallThroughToForbiddenSecondRequest() = runBlocking {
+        serverTracks = """{"result":{"revision":2,"tracks":[{"track":{"id":100,"title":"Music"}}]}}"""
+        assertTrue(library.syncLikes())
+        requested.clear()
+        conditionalStatus = 304
+        assertFalse(library.syncLikes())
+        assertFalse(library.likesSyncFailed.value)
+        assertEquals(listOf("/users/$ME/likes/tracks"), requested)
+        assertEquals(setOf("100"), library.likedIds.value)
+        conditionalStatus = 403
+        requested.clear()
+        assertFalse(library.syncLikes())
+        assertTrue(library.likesSyncFailed.value)
+        assertEquals(listOf("/users/$ME/likes/tracks"), requested)
+        assertEquals(setOf("100"), library.likedIds.value)
+    }
+
+    @Test
+    fun omittedWholeBookSurvivesRefreshUntilListedAndLaterRemovedRemotely() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        albums.refresh()
+        val book = AlbumDto(JsonPrimitive(7), "Книга", type = "audiobook")
+        albums.toggle(book)
+        val restored = LikedAlbumsRepository(api, auth, library, cache)
+        restored.loadCached()
+        restored.refresh()
+        assertEquals(book, restored.albums.value.first())
+        cache.clearUserCache(requireNotNull(auth.getActiveAccount()).folderName, preservePartHearts = true)
+        val local = LikedAlbumsRepository(api, auth, library, cache)
+        local.loadCached()
+        assertEquals(listOf(book), local.albums.value)
+        assertTrue(library.likedParts.value.isEmpty())
+        albumIds = listOf(7, 5, 6)
+        restored.refresh()
+        assertEquals(AlbumKind.BOOK, restored.albums.value.first().kind)
+        albumIds = listOf(5, 6)
+        val after = LikedAlbumsRepository(api, auth, library, cache)
+        after.loadCached()
+        after.refresh()
+        assertEquals(listOf("5", "6"), after.albums.value.map { it.idString })
+    }
+
+    @Test
     fun savedPlaylistsArriveAndKeepTheirTracksApartFromTheUsersOwn() = runBlocking {
         val playlists = UserPlaylistsRepository(api, auth, library, cache)
         playlists.refresh()
@@ -117,6 +201,140 @@ class SavedCollectionsTest {
         restarted.loadCached()
 
         assertEquals(listOf("Чужой"), restarted.saved.value.map { it.title })
+    }
+
+    @Test
+    fun oldWholeBookHeartKeepsTheKindAndDoesNotCreateLikedChaptersAcrossRestart() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        albums.refresh()
+        val chapter = json.decodeFromString<TrackDetailsDto>(
+            """{"id":"101","type":"audiobook","albums":[{"id":7,"title":"Book","metaType":"podcast","type":"audiobook"}]}"""
+        )
+        val book = requireNotNull(chapter.spokenAlbum())
+        albums.toggle(book)
+        assertEquals(listOf("album-ids=7"), posted)
+
+        val restarted = LikedAlbumsRepository(api, auth, library, cache)
+        restarted.loadCached()
+        assertEquals(AlbumKind.BOOK, restarted.albums.value.first().kind)
+        library.loadCached()
+        assertTrue(library.likedParts.value.isEmpty())
+        assertEquals(listOf("7", "5", "6"), restarted.albums.value.map { it.idString })
+        val unopened = LikedAlbumsRepository(api, auth, library, cache)
+        unopened.toggle(book)
+        assertEquals(listOf("5", "6"), unopened.albums.value.map { it.idString })
+        assertTrue(requested.last().endsWith("likes/albums/remove"))
+    }
+
+    @Test
+    fun partsSurviveMusicOnlyResponsesAndRestartWithoutLikingParentsOrPollutingMusic() = runBlocking {
+        val book = AlbumDto(JsonPrimitive(70), "Книга", type = "audiobook")
+        val first = TrackDetailsDto(JsonPrimitive(101), "Один").withSpokenParent(book)
+        val second = TrackDetailsDto(JsonPrimitive(102), "Два").withSpokenParent(book)
+        val episode = TrackDetailsDto(JsonPrimitive(103), "Выпуск").withSpokenParent(
+            AlbumDto(JsonPrimitive(71), "Подкаст", type = "podcast")
+        )
+        assertTrue(library.togglePart(first))
+        assertTrue(library.togglePart(second))
+        assertTrue(library.togglePart(first))
+        assertTrue(library.togglePart(episode))
+        assertEquals(listOf("track-ids=101", "track-ids=102", "track-ids=101", "track-ids=103"), posted)
+        assertTrue(requested[2].endsWith("/likes/tracks/remove"))
+        assertTrue(requested.none { "albums" in it })
+        serverTracks = """{"result":{"revision":2,"tracks":[{"track":{"id":100,"title":"Музыка"}}]}}"""
+        assertTrue(library.syncLikes())
+        val restart = LibraryRepository(api, auth, cache)
+        restart.loadCached()
+        assertEquals(listOf(episode, second), restart.likedParts.value)
+        assertEquals(setOf("100"), restart.likedIds.value)
+        assertEquals(listOf("100"), restart.likedTracks.value.map { it.idString })
+    }
+
+    @Test
+    fun offlineChapterIsFlushedOnceOnlyByItsOwnerEvenIfTheFeedReturnsOnlyIds() = runBlocking {
+        val firstUser = requireNotNull(auth.getActiveAccount())
+        val chapter = TrackDetailsDto(JsonPrimitive(101)).withSpokenParent(AlbumDto(JsonPrimitive(7), type = "audiobook"))
+        serverDown = true
+        assertTrue(library.togglePart(chapter))
+        assertEquals(listOf(chapter), library.likedParts.value)
+        serverDown = false
+        posted.clear()
+        library.resetForAccountChange()
+        auth.saveOrUpdateAccount(firstUser.copy(uid = OTHER, login = "other_${System.nanoTime()}"))
+        library.loadCached()
+        library.flushPendingReactions()
+        assertTrue(library.likedParts.value.isEmpty())
+        assertTrue(posted.isEmpty())
+        auth.saveOrUpdateAccount(firstUser)
+        val restart = LibraryRepository(api, auth, cache)
+        restart.loadCached()
+        assertEquals(listOf(chapter), restart.likedParts.value)
+        serverTracks = """{"result":{"revision":2,"tracks":[{"id":101}]}}"""
+        restart.syncLikes()
+        restart.flushPendingReactions()
+        assertEquals(listOf("track-ids=101"), posted)
+        assertTrue(restart.likedTracks.value.isEmpty())
+        assertEquals(listOf(chapter), restart.likedParts.value)
+        serverTracks = """{"result":{"revision":3,"tracks":[]}}"""
+        restart.syncLikes()
+        assertTrue(restart.likedParts.value.isEmpty())
+    }
+
+    @Test
+    fun refusedAuthorizationIsRolledBackButUnsupportedEpisodeCanStayLocal() = runBlocking {
+        val episode = TrackDetailsDto(JsonPrimitive(103)).withSpokenParent(AlbumDto(JsonPrimitive(71), type = "podcast"))
+        for (status in listOf(401, 403)) {
+            partStatus = status
+            assertFalse(library.togglePart(episode))
+            assertTrue(library.likedParts.value.isEmpty())
+        }
+        partStatus = 404
+        assertTrue(library.togglePart(episode))
+        val restart = LibraryRepository(api, auth, cache)
+        restart.syncLikes()
+        assertEquals(listOf(episode), restart.likedParts.value)
+        assertTrue(restart.likedIds.value.isEmpty())
+    }
+
+    @Test
+    fun damagedPartDoesNotBlockMusicAndOnlyAccountRemovalClearsOfflineHearts() = runBlocking {
+        val folder = requireNotNull(auth.getActiveAccount()).folderName
+        val chapter = TrackDetailsDto(JsonPrimitive(101)).withSpokenParent(AlbumDto(JsonPrimitive(7), type = "audiobook"))
+        val song = TrackDetailsDto(JsonPrimitive(105))
+        serverDown = true
+        library.togglePart(chapter)
+        cache.saveLikedTracks(folder, listOf(song))
+        CacheDatabase.get(ApplicationProvider.getApplicationContext<Application>()).dao()
+            .putValue(ValueEntity(folder, "part:7:102", "broken"))
+        val restart = LibraryRepository(api, auth, cache)
+        restart.loadCached()
+        assertEquals(listOf(chapter), restart.likedParts.value)
+        assertEquals(listOf(song), restart.likedTracks.value)
+        cache.clearUserCache(folder, preservePartHearts = true)
+        assertEquals(chapter, requireNotNull(cache.loadPartHearts(folder)).single().track)
+        assertTrue(cache.loadLikedTracks(folder).isEmpty())
+        cache.clearUserCache(folder)
+        assertTrue(requireNotNull(cache.loadPartHearts(folder)).isEmpty())
+    }
+
+    @Test
+    fun onlineSpokenTrackFromAnotherClientIsExcludedFromTheMusicLibrary() = runBlocking {
+        serverTracks = """{"result":{"tracks":[{"track":{"id":103,"albums":[{"id":71,"type":"podcast","title":"Шоу"}]}},{"track":{"id":123,"title":"Музыка"}}]}}"""
+        library.syncLikes()
+        assertEquals(listOf("103"), library.likedParts.value.map { it.idString })
+        assertEquals(setOf("123"), library.likedIds.value)
+        assertEquals(listOf("123"), library.likedTracks.value.map { it.idString })
+    }
+
+    @Test
+    fun legacyAlbumCacheWithUnchangedIdsRefreshesMetadataOnce() = runBlocking {
+        val folder = requireNotNull(auth.getActiveAccount()).folderName
+        cache.saveLikedAlbums(folder, albumIds.map { AlbumDto(JsonPrimitive(it)) })
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        albums.loadCached()
+        assertTrue(albums.refresh())
+        assertFalse(albums.refresh())
+        assertEquals(1, requested.count { it.endsWith("likes/albums?rich=true") })
     }
 
     @Test

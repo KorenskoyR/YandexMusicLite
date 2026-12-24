@@ -24,7 +24,7 @@ import com.korenskoy.yandexmusic.data.download.StorageStatus
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
@@ -102,7 +102,7 @@ class Screenshots1144Test {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             YandexMusicTheme {
-                CompositionLocalProvider(LocalArtworkTint provides tint, LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
+                CompositionLocalProvider(LocalArtworkTint provides tint, LocalCarClock provides { FIXED_TIME }, LocalLinkState provides DeliveryLevel.GOOD) {
                     Box(Modifier.fillMaxSize()) {
                         HiFiBackdrop(tint = tint)
                         content()

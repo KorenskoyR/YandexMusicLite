@@ -51,7 +51,7 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
@@ -166,7 +166,7 @@ abstract class LayoutAuditBase(private val screen: String, private val qualifier
                         LocalArtworkTint provides tint,
                         LocalLyrics provides lyrics,
                         LocalCarClock provides { FIXED_TIME },
-                        LocalLinkState provides LinkState.GOOD
+                        LocalLinkState provides DeliveryLevel.GOOD
                     ) {
                         Box(Modifier.fillMaxSize()) {
                             HiFiBackdrop(tint = tint)
@@ -1096,7 +1096,7 @@ internal object LayoutAuditMatrix {
     internal val loaded: LoadedMatrix by lazy {
         val jsonFile = DeviceMatrixFiles.findDevicesJson()
         if (jsonFile == null) {
-            // Only CI without the gitignored .gemini/ directory falls back to the synced list.
+            // Use the synced list when local device profiles are absent.
             return@lazy LoadedMatrix(sourceFile = null, jsonProfiles = emptyList(), allSizes = FALLBACK_SIZES)
         }
         // Fail loudly on any parse/schema/count error when devices_and_dpi.json exists on disk.

@@ -59,13 +59,15 @@ class ReserveKeeperTest {
         upcoming: List<TrackDetailsDto>,
         more: List<TrackDetailsDto> = emptyList(),
         downloaded: Set<String> = emptySet(),
-        unavailable: Set<String> = emptySet()
+        unavailable: Set<String> = emptySet(),
+        waitingForEstimate: () -> Boolean = { false }
     ) {
         ReserveKeeper(
             scope = scope,
             reserve = reserve,
             limitMb = limitMb,
             mayFill = mayFill,
+            waitingForEstimate = waitingForEstimate,
             resolve = { id ->
                 resolved += id
                 if (id in unavailable) null else ResolvedStream("https://example.invalid/$id", StreamQuality("mp3", 192))
@@ -74,7 +76,6 @@ class ReserveKeeperTest {
             upcoming = { upcoming },
             moreTracks = { more },
             isDownloaded = { it in downloaded },
-            fetchMore = { false },
             onStored = {}
         ).start()
     }
@@ -88,6 +89,17 @@ class ReserveKeeperTest {
 
     @After
     fun stop() = scope.cancel()
+
+    @Test
+    fun onlyStartNewRequestsAfterFastLinkAssessmentAndSkipReadyTracks() {
+        val waiting = MutableStateFlow(true)
+        start(listOf(track("ready"), track("next")), downloaded = setOf("ready"), waitingForEstimate = { waiting.value })
+        runBlocking { delay(300) }
+        assertTrue(resolved.isEmpty())
+        waiting.value = false
+        waitFor { reserve.has("next") }
+        assertEquals(listOf("next"), resolved.toList())
+    }
 
     @Test
     fun whatComesNextGoesFirstThenMoreOfTheWave() {

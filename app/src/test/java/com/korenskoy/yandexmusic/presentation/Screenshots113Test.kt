@@ -28,7 +28,7 @@ import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
 import com.korenskoy.yandexmusic.domain.model.WaveDiversity
@@ -145,7 +145,7 @@ class Screenshots113Test {
         loading: Boolean = false,
         under: CarUnderCover = CarUnderCover.QUEUE,
         queueOpen: Boolean = false
-    ) = CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
+    ) = CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides DeliveryLevel.GOOD) {
         CarScreen(
             currentTrack = tracks[0], isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
             onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},

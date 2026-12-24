@@ -1,7 +1,9 @@
 package com.korenskoy.yandexmusic
 
+import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -17,10 +19,12 @@ import kotlinx.coroutines.flow.flowOf
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
  * Drives the real dual-ExoPlayer engine on a device with live HTTPS radio streams (no Yandex account needed)
@@ -138,12 +142,61 @@ class PlayerEngineInstrumentedTest {
         waitUntil(30_000, "crossfade running") { audiblePlayers().size == 2 }
         Thread.sleep(800)
 
+        assertFalse("a copy cannot take the outgoing slot during a fade", onMain { repo.seekOnCopy(0L, STREAM_C) })
         onMain { repo.seekTo(0) }
         // The outgoing track is silenced at once (a live stream rebuffers after a seek, so B may need a moment)
         assertTrue("outgoing track A must stop", audiblePlayers().none { onMain { it.currentMediaItem?.mediaId } == "A" })
         waitUntil(30_000, "B continues after seek") { audiblePlayers().isNotEmpty() }
         Thread.sleep(500)
         assertOnlyAudible("B")
+    }
+
+    @Test
+    fun seekOnCopyPreservesPauseAndPlaybackWithOneFullVolumePlayer() {
+        val original = File.createTempFile("original", ".mp3", context.cacheDir)
+        val replacement = File.createTempFile("replacement", ".mp3", context.cacheDir)
+        try {
+            writeTestMp3(original)
+            writeTestMp3(replacement)
+            val id = "local_seek"
+            val copy = Uri.fromFile(replacement)
+            startAndSettle(id, Uri.fromFile(original).toString())
+            onMain { repo.pause() }
+            assertTrue(onMain { repo.seekOnCopy(8_000, copy.toString()) })
+            waitUntil(10_000, "copy prepared while paused") {
+                onMain { repo.getPlayer().playbackState == Player.STATE_READY }
+            }
+            assertEquals(copy, onMain { repo.getPlayer().currentMediaItem?.localConfiguration?.uri })
+            assertTrue(onMain { repo.getPlayer().currentPosition in 7_900L..8_100L })
+            assertFalse(onMain { repo.getPlayer().playWhenReady })
+            assertTrue(audiblePlayers().isEmpty())
+            onMain { repo.resume() }
+            waitUntil(10_000, "copy advances after explicit resume") {
+                onMain { repo.getPlayer().isPlaying && repo.getPlayer().currentPosition > 8_300 }
+            }
+            assertOnlyAudible(id)
+            assertTrue(onMain { repo.seekOnCopy(0L, copy.toString()) })
+            waitUntil(10_000, "playing copy rewinds and continues") {
+                onMain { repo.getPlayer().isPlaying && repo.getPlayer().currentPosition in 300L..3_000L }
+            }
+            assertOnlyAudible(id)
+        } finally {
+            onMain { repo.stop() }
+            original.delete()
+            replacement.delete()
+        }
+    }
+
+    @Test
+    fun stopDuringCrossfadeClearsBothPlayersAndRestoresVolume() {
+        startAndSettle("A", STREAM_A)
+        play("B", STREAM_B, crossfade = true)
+        waitUntil(30_000, "crossfade running") { audiblePlayers().size == 2 }
+        onMain { repo.stop() }
+        assertTrue(audiblePlayers().isEmpty())
+        assertTrue(onMain { listOf(playerA, playerB).all { it.currentMediaItem == null && it.volume == 1f } })
+        startAndSettle("A", STREAM_A)
+        assertOnlyAudible("A")
     }
 
     @Test

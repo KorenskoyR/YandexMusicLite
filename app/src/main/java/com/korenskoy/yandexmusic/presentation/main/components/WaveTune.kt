@@ -52,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -216,7 +217,8 @@ fun WavePill(
     modifier: Modifier = Modifier,
     description: String? = null,
     /** False on a crowded row: the word alone, so every pill says its whole name. */
-    showIcon: Boolean = true
+    showIcon: Boolean = true,
+    enabled: Boolean = true
 ) {
     val palette = HiFi.palette
     val shape = RoundedCornerShape(height / 2)
@@ -228,6 +230,7 @@ fun WavePill(
     Row(
         modifier
             .heightIn(min = height)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .clip(shape)
             .then(
                 if (active) {
@@ -240,7 +243,7 @@ fun WavePill(
                     Modifier.background(palette.pillFill).border(1.dp, palette.glassBorder, shape)
                 }
             )
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = description, onClick = onClick)
             .padding(start = if (showIcon) height * 0.3f else height * 0.42f, end = height * 0.42f),
         verticalAlignment = Alignment.CenterVertically
     ) {

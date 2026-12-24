@@ -82,6 +82,12 @@
         tools:targetApi="33"
         android:supportsRtl="true"
         android:theme="@style/Theme.YandexMusic">
+        <activity
+            android:name=".presentation.auth.AuthWebActivity"
+            android:exported="false"
+            android:process=":web_sign_in"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:windowSoftInputMode="adjustResize" />
         <!-- A new window size (split screen, a free window, a launcher's strip, turning) is laid out in place: the
              screens are Compose and follow the window; recreated, the open player and the panels closed and the
              picture blinked on every move of the divider -->

@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Looper
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
@@ -29,16 +30,22 @@ import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
+import com.korenskoy.yandexmusic.domain.repository.TrackEndSignal
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
@@ -131,7 +138,7 @@ class StaleAfterRestRecoveryTest {
         val resolveCalls: AtomicInteger
     )
 
-    private fun createHarness(): Harness {
+    private fun createHarness(reserveLocation: Flow<Boolean> = flowOf(false), reserveMb: Int = 0): Harness {
         val resolveCalls = AtomicInteger(0)
         val api = Proxy.newProxyInstance(
             YandexMusicApi::class.java.classLoader,
@@ -164,8 +171,8 @@ class StaleAfterRestRecoveryTest {
         val preload = TrackPreloadManager(api, downloads, client, auth, soundMode, { monitor.isCurrentlyConnected() }, bypass)
         val radio = RadioRepository(context, auth)
         val stateStore = PlaybackStateStore(context, json)
-        val settings = fakeSettings()
-        val reserve = RoadReserve(context, client, json)
+        val settings = fakeSettings(reserveMb)
+        val reserve = RoadReserve(context, client, json, reserveLocation)
         val journal = PlaybackJournal(now = { 10_000L })
         val localMusic = LocalMusicRepository(context, { emptyList() }, null, { false }, observe = false)
         val aiMarks = AiMarks({ AiMarks.Answer.Credits(emptyList()) }, null)
@@ -218,6 +225,289 @@ class StaleAfterRestRecoveryTest {
         reserve.field<MutableStateFlow<Map<String, ReserveEntry>>>("_entries").value = mapOf(track.idString to entry)
         assertNotNull(reserve.fileOf(track.idString))
         return file
+    }
+
+    @Test
+    fun deliveryPopupReportsPlayingSourceAndContiguousCopiesWithoutResolvingAudio() = runBlocking {
+        val h = createHarness(reserveMb = 100)
+        h.reserve.awaitInitialScan()
+        val queue = (1..4).map { TrackDetailsDto(id = JsonPrimitive(it)) }
+        setCurrentQueue(h.controller, queue, queue.first())
+        h.player.currentTrackId.value = "1"
+        h.player.item = MediaItem.Builder().setMediaId("1").setUri("https://example.invalid/track").build()
+        seedReserveCopy(h.reserve, queue[1])
+        val first = h.controller.deliverySnapshot()
+        assertEquals(DeliverySource.STREAM, first.source)
+        assertEquals(1, first.readyTracks)
+        val copy = File(h.reserve.tempDirPath(), "1.mp3")
+        h.player.item = MediaItem.Builder().setMediaId("1").setUri(android.net.Uri.fromFile(copy)).build()
+        setCurrentQueue(h.controller, listOf(queue[0], queue[2], queue[1]), queue.first())
+        val second = h.controller.deliverySnapshot()
+        assertEquals(DeliverySource.CACHE, second.source)
+        assertEquals(0, second.readyTracks)
+        h.player.item = MediaItem.Builder().setMediaId("1").setUri("file:///downloads/1.flac").build()
+        assertEquals(DeliverySource.DOWNLOAD, h.controller.deliverySnapshot().source)
+        h.player.item = null
+        assertEquals(DeliverySource.UNKNOWN, h.controller.deliverySnapshot().source)
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    private suspend fun coldQueueWithPendingCache(gate: CompletableDeferred<Unit>): Harness {
+        setNetworkOnline(false)
+        val current = TrackDetailsDto(id = JsonPrimitive("42"), title = "Restored")
+        val next = TrackDetailsDto(id = JsonPrimitive("51"), title = "Downloaded")
+        val folder = File(context.cacheDir, "road_reserve").apply { mkdirs() }
+        File(folder, "42.audio").writeBytes(ByteArray(64) { 7 })
+        val entry = ReserveEntry(current, 64L, "mp3", 192, System.currentTimeMillis())
+        File(folder, "index.json").writeText(json.encodeToString(listOf(entry)))
+        val downloads = File(context.filesDir, "tracks").apply { mkdirs() }
+        File(downloads, "51.mp3").writeBytes(ByteArray(64) { 7 })
+        val h = createHarness(flow { gate.await(); emit(false) }, reserveMb = 100)
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value && h.controller.linkState.value == LinkState.NONE })
+        setCurrentQueue(h.controller, listOf(current, next), current)
+        h.controller.seekTo(48_000L)
+        return h
+    }
+
+    @Test
+    fun directPlayWaitsForTheRestoredTrackInsteadOfSkippingToADownload() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val h = coldQueueWithPendingCache(gate)
+        h.controller.togglePlayPause()
+        h.controller.play()
+        shadowOf(Looper.getMainLooper()).idle()
+        gate.complete(Unit)
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(listOf("42"), h.player.playCalls.map { it.trackId })
+        assertEquals(48_000L, h.player.playCalls.single().positionMs)
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    @Test
+    fun pausingDuringOfflineScanCancelsThePendingPlay() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val h = coldQueueWithPendingCache(gate)
+        h.controller.play()
+        h.controller.pause()
+        gate.complete(Unit)
+        assertTrue(awaitUntil { h.reserve.has("42") })
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals("42", h.controller.currentTrack.value?.idString)
+        assertEquals(48_000L, savedPosition(h))
+    }
+
+    @Test
+    fun choosingAnotherTrackDuringOfflineScanWins() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val h = coldQueueWithPendingCache(gate)
+        h.controller.play()
+        h.controller.playNext()
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        gate.complete(Unit)
+        assertTrue(awaitUntil { h.reserve.has("42") })
+        assertEquals(listOf("51"), h.player.playCalls.map { it.trackId })
+    }
+
+    @Test
+    fun seekDuringOfflineScanUsesLatestPosition() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val h = coldQueueWithPendingCache(gate)
+        h.controller.play()
+        h.controller.seekTo(12_000L)
+        gate.complete(Unit)
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(12_000L, h.player.playCalls.single().positionMs)
+        assertEquals("42", h.player.playCalls.single().trackId)
+    }
+
+    @Test
+    fun coldOfflineRestoreWaitsForLocalIndexBeforeDeclaringTrackUnavailable() = runBlocking {
+        setNetworkOnline(false)
+        val track = TrackDetailsDto(id = JsonPrimitive("42"), title = "Offline")
+        val folder = File(context.cacheDir, "road_reserve").apply { mkdirs() }
+        val audio = File(folder, "42.audio").apply { writeBytes(ByteArray(64) { 7 }) }
+        val entry = ReserveEntry(track, 64L, "mp3", 192, System.currentTimeMillis())
+        File(folder, "index.json").writeText(json.encodeToString(listOf(entry)))
+        val gate = CompletableDeferred<Unit>()
+        // A zero quota intentionally clears the reserve when the mount finishes.
+        val h = createHarness(flow { gate.await(); emit(false) }, reserveMb = 100)
+        assertTrue("No restored offline session", awaitUntil {
+            h.controller.isSessionRestored.value && h.controller.linkState.value == LinkState.NONE
+        })
+        setCurrentQueue(h.controller, listOf(track), track)
+        val localAvailable = async(start = CoroutineStart.UNDISPATCHED) {
+            h.controller.awaitRestoredSession()
+            h.reserve.has(track.idString)
+        }
+        gate.complete(Unit)
+        assertTrue("The first offline Play must see audio indexed after the queue", localAvailable.await())
+        assertNotNull(h.reserve.fileOf(track.idString))
+        assertTrue("Plus must be active", !h.controller.isPlusBlocked())
+        assertTrue("No ongoing call", h.controller.field<AudioFocusBridge>("audioFocusBridge").ensureFocusBeforePlay())
+        h.controller.play()
+        val expected = PlayCall(track.idString, android.net.Uri.fromFile(audio).toString(), 0L)
+        val started = awaitUntil { expected in h.player.playCalls }
+        assertTrue(
+            "calls=${h.player.playCalls.size}, file=${h.reserve.fileOf(track.idString) != null}, " +
+                "current=${h.controller.currentTrack.value?.idString}, starting=${h.controller.isStarting.value}, " +
+                "revision=${h.controller.playbackRequestRevision}, link=${h.controller.linkState.value}",
+            started
+        )
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    @Test
+    fun coldOfflineRestoreKeepsAnAlreadyIndexedDownloadUsableWhileReserveMounts() = runBlocking {
+        setNetworkOnline(false)
+        val track = TrackDetailsDto(id = JsonPrimitive("51"), title = "Downloaded")
+        val folder = File(context.filesDir, "tracks").apply { mkdirs() }
+        File(folder, "51.mp3").writeBytes(ByteArray(64) { 7 })
+        val gate = CompletableDeferred<Unit>()
+        val h = createHarness(flow { gate.await(); emit(false) })
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        setCurrentQueue(h.controller, listOf(track), track)
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { h.controller.awaitRestoredSession() }
+        val alreadyAvailable = ready.isCompleted
+        gate.complete(Unit)
+        ready.await()
+        assertTrue("A separate slow reserve should not delay an indexed download", alreadyAvailable)
+        assertTrue(h.preload.hasPlayableCopy(track.idString))
+    }
+
+    private suspend fun finiteQueueAt(position: Long, type: String? = null): Harness {
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = TrackDetailsDto(
+            id = JsonPrimitive("local_last"), title = "Last", localUri = "file:///last.mp3", durationMs = 30_000, type = type
+        )
+        setCurrentQueue(h.controller, listOf(track), track)
+        h.player.currentTrackId.value = track.idString
+        h.player.progress.value = position
+        h.player.isPlaying.value = true
+        assertTrue(awaitUntil { h.controller.progress.value == position })
+        return h
+    }
+
+    private suspend fun savedPosition(h: Harness): Long? = kotlinx.coroutines.coroutineScope {
+        val read = async { h.controller.field<PlaybackStateStore>("stateStore").load() }
+        assertTrue("session writer did not finish", awaitUntil { read.isCompleted })
+        read.await()?.positionMs
+    }
+
+    private suspend fun finishQueue(h: Harness) {
+        h.player.trackEndedEvent.emit(TrackEndSignal("local_last", 0L) { true })
+        assertTrue("natural stop", awaitUntil { !h.player.isPlaying.value })
+        assertEquals(30_000L, h.player.progress.value)
+        assertTrue(h.player.playCalls.isEmpty())
+    }
+
+    private suspend fun finishedStreamWithCopy(): Harness {
+        val h = createHarness(reserveMb = 100)
+        h.reserve.awaitInitialScan()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = TrackDetailsDto(id = JsonPrimitive("42"), title = "Finished", durationMs = 30_000)
+        setCurrentQueue(h.controller, listOf(track), track)
+        seedReserveCopy(h.reserve, track)
+        h.controller.setField("streamingTrackId", "42")
+        h.player.item = MediaItem.Builder().setMediaId("42").setUri("https://example.invalid/audio").build()
+        h.player.currentTrackId.value = "42"
+        h.player.progress.value = 30_000L
+        h.player.isPlaying.value = true
+        assertTrue(awaitUntil { h.controller.progress.value == 30_000L })
+        h.player.trackEndedEvent.emit(TrackEndSignal("42", 0L) { true })
+        assertTrue(awaitUntil { !h.player.isPlaying.value })
+        return h
+    }
+
+    @Test
+    fun pauseDuringReplayCancelsOnlyTheResume() = runBlocking {
+        val h = finishedStreamWithCopy()
+        h.controller.play()
+        h.controller.pause()
+        assertTrue(awaitUntil { h.controller.field<kotlinx.coroutines.Job?>("replaySeek") == null })
+        assertEquals(0, h.player.resumes)
+        assertEquals(0L, h.player.progress.value)
+    }
+
+    @Test
+    fun addingNextTrackDuringReplayDoesNotLosePlayOrPersistTheEnd() = runBlocking {
+        val h = finishedStreamWithCopy()
+        h.controller.play()
+        h.controller.enqueueNext(TrackDetailsDto(id = JsonPrimitive("52"), title = "Added"))
+        assertTrue(awaitUntil { h.controller.field<kotlinx.coroutines.Job?>("replaySeek") == null })
+        assertEquals(0L, h.player.progress.value)
+        assertEquals(1, h.player.resumes)
+        assertEquals("42", h.controller.currentTrack.value?.idString)
+        assertEquals(0L, savedPosition(h))
+    }
+
+    @Test
+    fun completedQueueRestartsOnlyOnExplicitPlay() = runBlocking {
+        val h = finiteQueueAt(30_000L)
+        finishQueue(h)
+        h.controller.play()
+        assertEquals(0L, h.player.progress.value)
+    }
+
+    @Test
+    fun completedQueueSurvivesLateSaveAndColdRestore() = runBlocking {
+        val h = finiteQueueAt(30_000L)
+        finishQueue(h)
+        h.controller.persistNow()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0L, savedPosition(h))
+        h.controller.field<CoroutineScope>("scope").cancel()
+        val cold = createHarness()
+        assertTrue(awaitUntil { cold.controller.isSessionRestored.value })
+        assertEquals("local_last", cold.controller.currentTrack.value?.idString)
+        assertTrue(cold.player.playCalls.isEmpty())
+        cold.controller.play()
+        assertTrue(awaitUntil { cold.player.playCalls.any { it.trackId == "local_last" && it.positionMs == 0L } })
+    }
+
+    @Test
+    fun lastMillisecondAndRejectedEndPreserveThePause() = runBlocking {
+        val h = finiteQueueAt(29_999L)
+        h.player.trackEndedEvent.emit(TrackEndSignal("local_last", 1L) { error("early end") })
+        h.player.trackEndedEvent.emit(TrackEndSignal("local_last", 0L) { false })
+        shadowOf(Looper.getMainLooper()).idle()
+        h.controller.pause()
+        assertEquals(29_999L, savedPosition(h))
+        h.controller.play()
+        assertEquals(29_999L, h.player.progress.value)
+    }
+
+    @Test
+    fun spokenCompletionDoesNotChangeBookmarks() = runBlocking {
+        for (type in listOf("podcast-episode", "audiobook")) {
+            val h = finiteQueueAt(30_000L, type)
+            h.controller.field<MutableStateFlow<PlaylistSource>>("_currentSource").value = PlaylistSource.LIBRARY
+            finishQueue(h)
+            assertEquals(30_000L, savedPosition(h))
+            h.controller.field<CoroutineScope>("scope").cancel()
+        }
+    }
+
+    @Test
+    fun repeatedIdAtEndKeepsItsOccurrenceAndRestartsAtZero() = runBlocking {
+        val h = finiteQueueAt(30_000L)
+        val track = requireNotNull(h.controller.currentTrack.value)
+        h.controller.playTrack(track.idString, listOf(track, track), PlaylistSource.DEVICE, queueIndex = 1)
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        h.player.progress.value = 30_000L
+        h.player.trackEndedEvent.emit(TrackEndSignal(track.idString, 0L) { true })
+        assertTrue(awaitUntil { !h.player.isPlaying.value })
+        assertEquals(0L, savedPosition(h))
+        assertEquals(1, h.controller.field<PlaybackStateStore>("stateStore").load()?.currentIndex)
+    }
+
+    @Test
+    fun seekAfterNaturalStopSupersedesRestart() = runBlocking {
+        val h = finiteQueueAt(30_000L)
+        finishQueue(h)
+        h.controller.seekTo(18_000L)
+        h.controller.play()
+        assertEquals(18_000L, h.player.progress.value)
     }
 
     @Test
@@ -309,7 +599,7 @@ class StaleAfterRestRecoveryTest {
         assertTrue(h.journal.state.value.events.none { it.kind == PlaybackJournal.Kind.ERROR })
     }
 
-    private fun fakeSettings(): SettingsRepository = Proxy.newProxyInstance(
+    private fun fakeSettings(reserveMb: Int): SettingsRepository = Proxy.newProxyInstance(
         SettingsRepository::class.java.classLoader,
         arrayOf(SettingsRepository::class.java)
     ) { _, method, _ ->
@@ -317,7 +607,7 @@ class StaleAfterRestRecoveryTest {
             "getCrossfadeSeconds" -> MutableStateFlow(0)
             "getPreferredGenres" -> MutableStateFlow(emptySet<String>())
             "getShufflePinned", "getNormalizeVolume", "getSkipExplicit", "getSkipAi", "getSmoothPlayback" -> MutableStateFlow(false)
-            "getRoadReserveMb" -> MutableStateFlow(0)
+            "getRoadReserveMb" -> MutableStateFlow(reserveMb)
             "toString" -> "FakeSettings"
             "hashCode" -> 0
             "equals" -> false
@@ -351,7 +641,7 @@ class StaleAfterRestRecoveryTest {
         override val isBuffering = MutableStateFlow(false)
         override val soundingTrackId = MutableStateFlow<String?>(null)
         override val progress = MutableStateFlow(0L)
-        override val trackEndedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        override val trackEndedEvent = MutableSharedFlow<TrackEndSignal>(extraBufferCapacity = 4)
         override val prepareNextTrackEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipNextEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipPrevEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
@@ -369,7 +659,11 @@ class StaleAfterRestRecoveryTest {
         override fun dropStandby() = Unit
         override fun pause() { isPlaying.value = false }
         override fun fadeOutAndPause(durationMs: Long) { isPlaying.value = false }
-        override fun resume(): Boolean = currentTrackId.value != null
+        var resumes = 0
+        override fun resume(): Boolean {
+            resumes++
+            return currentTrackId.value != null
+        }
         override fun seekTo(position: Long) { progress.value = position }
         override fun setDucked(ducked: Boolean) = Unit
         override fun setCrossfadeDuration(durationMs: Long) = Unit
@@ -377,15 +671,19 @@ class StaleAfterRestRecoveryTest {
         override fun triggerSkipPrev() { skipPrevEvent.tryEmit(Unit) }
         override fun stop() { isPlaying.value = false; currentTrackId.value = null; soundingTrackId.value = null }
         override fun release() = Unit
-        override fun getPlayer(): Player = unimplemented()
+        var item: MediaItem? = null
+        private val testPlayer: Player by lazy { unimplemented { item } }
+        override fun getPlayer(): Player = testPlayer
     }
 
     companion object {
-        private inline fun <reified T> unimplemented(): T = Proxy.newProxyInstance(
+        private inline fun <reified T> unimplemented(crossinline currentItem: () -> MediaItem? = { null }): T = Proxy.newProxyInstance(
             T::class.java.classLoader,
             arrayOf(T::class.java)
         ) { _, method, _ ->
             when (method.name) {
+                "getCurrentMediaItem" -> currentItem()
+                "getPlaybackState" -> Player.STATE_ENDED
                 "toString" -> "Unimplemented(${T::class.java.simpleName})"
                 "hashCode" -> 0
                 "equals" -> false

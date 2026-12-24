@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class SoundQuality { AUTO, EXCELLENT, OPTIMAL, ECONOMY }
+
 /**
  * "Compatible" sound: some old head units play a FLAC track in silence, with no error anywhere, so the app
  * cannot notice by itself and the user chooses. In this mode everything goes through the ordinary stream.
@@ -24,10 +26,23 @@ import javax.inject.Singleton
 class SoundMode(
     private val chosen: Flow<Boolean?>,
     private val save: suspend (Boolean) -> Unit,
-    private val hasFlacDecoder: () -> Boolean
+    hasFlacDecoder: () -> Boolean,
+    private val qualityChoice: Flow<SoundQuality>
 ) {
+    constructor(chosen: Flow<Boolean?>, save: suspend (Boolean) -> Unit, hasFlacDecoder: () -> Boolean) :
+        this(chosen, save, kotlinx.coroutines.flow.flowOf(false), hasFlacDecoder)
+
+    constructor(chosen: Flow<Boolean?>, save: suspend (Boolean) -> Unit, economyChoice: Flow<Boolean>, hasFlacDecoder: () -> Boolean) :
+        this(chosen, save, hasFlacDecoder, economyChoice.map { if (it) SoundQuality.ECONOMY else SoundQuality.EXCELLENT })
+
     @Inject
-    constructor(settings: SettingsRepository) : this(settings.compatibleSound, settings::setCompatibleSound, ::deviceHasFlacDecoder)
+    constructor(settings: SettingsRepository) : this(settings.compatibleSound, settings::setCompatibleSound, ::deviceHasFlacDecoder, settings.soundQuality)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val quality: StateFlow<SoundQuality> = qualityChoice.stateIn(scope, SharingStarted.Eagerly, SoundQuality.AUTO)
+    val economy = quality.map { it == SoundQuality.ECONOMY }.stateIn(scope, SharingStarted.Eagerly, false)
+    suspend fun selectedQuality(): SoundQuality = qualityChoice.first()
+    suspend fun isEconomy(): Boolean = selectedQuality() == SoundQuality.ECONOMY
 
     private val decoderPresent by lazy(hasFlacDecoder)
 
@@ -35,7 +50,7 @@ class SoundMode(
 
     /** For the main thread. False for the moment it takes the saved choice to load. */
     val compatible: StateFlow<Boolean> = chosen.map(::isCompatible)
-        .stateIn(CoroutineScope(SupervisorJob() + Dispatchers.Default), SharingStarted.Eagerly, false)
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Always the saved choice: a request must not slip through while it loads. */
     suspend fun isCompatible(): Boolean = isCompatible(chosen.first())

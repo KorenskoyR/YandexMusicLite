@@ -3,6 +3,7 @@ package com.korenskoy.yandexmusic
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Build
 import android.os.StrictMode
 import com.korenskoy.yandexmusic.data.crash.CrashLog
 import com.korenskoy.yandexmusic.data.player.BluetoothAutoplay
@@ -18,6 +19,7 @@ import coil3.ImageLoader
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import androidx.work.Configuration
 import com.korenskoy.yandexmusic.widget.NowPlayingWidgetUpdater
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -31,14 +33,20 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().build()
 
-    @Inject
-    lateinit var widgetUpdater: NowPlayingWidgetUpdater
+    // Hilt injects in super.onCreate(), including in the sign-in process. Only the player
+    // process may construct the controller, open the account stores or register listeners.
+    private val webSignInProcess by lazy {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Application.getProcessName() == "$packageName:web_sign_in"
+    }
 
     @Inject
-    lateinit var bluetoothAutoplay: BluetoothAutoplay
+    lateinit var widgetUpdater: Lazy<NowPlayingWidgetUpdater>
 
     @Inject
-    lateinit var deviceWake: com.korenskoy.yandexmusic.data.start.DeviceWake
+    lateinit var bluetoothAutoplay: Lazy<BluetoothAutoplay>
+
+    @Inject
+    lateinit var deviceWake: Lazy<com.korenskoy.yandexmusic.data.start.DeviceWake>
 
     /**
      * Covers: 12–16% of the app's memory for decoded images and 150 MB on disk, so covers seen once come
@@ -69,6 +77,10 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
     }
 
     override fun onCreate() {
+        if (webSignInProcess) {
+            super.onCreate()
+            return
+        }
         // Clear transient caches once after an app update before any disk cache or StrictMode is opened
         AppUpdateCacheCleaner.clearCacheIfUpdated(this)
         // Before anything else, so a crash during start-up is recorded too
@@ -79,17 +91,27 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
             StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites().detectNetwork().detectCustomSlowCalls().penaltyLog().build())
             StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().detectLeakedClosableObjects().detectLeakedSqlLiteObjects().detectActivityLeaks().penaltyLog().build())
         }
-        super.onCreate()
+        android.os.Trace.beginSection("YML.inject")
+        try {
+            super.onCreate()
+        } finally {
+            android.os.Trace.endSection()
+        }
         AppIntegrity.probeBoot(this)
-        widgetUpdater.start()
-        bluetoothAutoplay.start()
-        deviceWake.start()
+        android.os.Trace.beginSection("YML.services")
+        try {
+            widgetUpdater.get().start()
+            bluetoothAutoplay.get().start()
+            deviceWake.get().start()
+        } finally {
+            android.os.Trace.endSection()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::widgetUpdater.isInitialized) {
-            widgetUpdater.onConfigurationChanged(newConfig.uiMode)
+        if (!webSignInProcess && ::widgetUpdater.isInitialized) {
+            widgetUpdater.get().onConfigurationChanged(newConfig.uiMode)
         }
     }
 
@@ -109,6 +131,7 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
     }
 
     private fun clearTransientImageCaches() {
+        if (webSignInProcess) return
         runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
         runCatching { com.korenskoy.yandexmusic.widget.WidgetArtCache.clear() }
         runCatching { com.korenskoy.yandexmusic.widget.WidgetProgressStrips.clear() }

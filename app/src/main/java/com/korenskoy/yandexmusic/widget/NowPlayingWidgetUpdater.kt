@@ -123,7 +123,7 @@ class NowPlayingWidgetUpdater @Inject constructor(
         val playbackState = combine(trackState, reactionState) { (track, flags, source), (likedIds, favStations) ->
             val liked = track != null && (
                 if (track.isRadio) track.idString.removePrefix("radio_") in favStations
-                else track.idString in likedIds
+                else track.likeKey in likedIds
             )
             SnapshotKey(track?.idString, flags.first, liked, flags.second, source)
         }

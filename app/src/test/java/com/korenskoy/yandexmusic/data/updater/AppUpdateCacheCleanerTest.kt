@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.updater
 
 import android.app.Application
 import android.content.Context
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +33,7 @@ class AppUpdateCacheCleanerTest {
             val coversCache = File(cacheDir, "covers/cover.jpg").apply { parentFile?.mkdirs(); writeText("img") }
             val updatesCache = File(cacheDir, "updates/YandexMusicLite.apk").apply { parentFile?.mkdirs(); writeText("apk") }
             val reserveCache = File(cacheDir, "road_reserve/123.flac").apply { parentFile?.mkdirs(); writeText("flac") }
+            val reserveIndex = File(cacheDir, "road_reserve/index.json").apply { writeText("index") }
             val lyricsCache = File(cacheDir, "lyrics/42.lrc").apply { parentFile?.mkdirs(); writeText("lrc") }
             val codeCacheFile = File(codeCacheDir, "shader.bin").apply { writeText("code") }
             val extCacheFile = File(extCacheDir, "temp.dat").apply { writeText("ext") }
@@ -50,7 +52,8 @@ class AppUpdateCacheCleanerTest {
             assertFalse(httpCache.exists())
             assertFalse(coversCache.exists())
             assertFalse(updatesCache.exists())
-            assertFalse(reserveCache.exists())
+            assertTrue("A cold offline launch after an update still needs the road reserve", reserveCache.exists())
+            assertEquals("index", reserveIndex.readText())
             assertFalse(lyricsCache.exists())
             assertFalse(codeCacheFile.exists())
             assertFalse(extCacheFile.exists())
@@ -67,6 +70,8 @@ class AppUpdateCacheCleanerTest {
             // Upgrade to version 71 clears cache again
             assertTrue(AppUpdateCacheCleaner.clearCacheDirsIfUpdated(prefs, dirs, 71, syncDelete))
             assertFalse(freshCover.exists())
+            assertEquals("flac", reserveCache.readText())
+            assertEquals("index", reserveIndex.readText())
             assertTrue(downloadedTrack.exists())
             assertTrue(playbackState.exists())
         } finally {

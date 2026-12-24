@@ -29,6 +29,23 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
+internal fun writeLabTone(file: File, seconds: Int) {
+    val rate = 8_000
+    val size = seconds * rate * 2
+    val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
+        putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+        put("data".toByteArray()).putInt(size)
+    }
+    val samples = ByteBuffer.allocate(rate * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+        repeat(rate) { putShort((sin(2 * PI * 330 * it / rate) * 950).toInt().toShort()) }
+    }
+    file.outputStream().use { stream ->
+        stream.write(header.array())
+        repeat(seconds) { stream.write(samples.array()) }
+    }
+}
+
 /** Opt-in disposable AVD only. Run one case per instrumentation process via the lab runner. */
 @RunWith(AndroidJUnit4::class)
 class PlaybackLabInstrumentedTest {
@@ -64,23 +81,6 @@ class PlaybackLabInstrumentedTest {
         var current = 0f
         instrumentation.runOnMainSync { current = repo.getPlayer().volume }
         return current
-    }
-
-    private fun tone(file: File, seconds: Int) {
-        val rate = 8_000
-        val size = seconds * rate * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
-            putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
-            put("data".toByteArray()).putInt(size)
-        }
-        val samples = ByteBuffer.allocate(rate * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
-            repeat(rate) { putShort((sin(2 * PI * 330 * it / rate) * 950).toInt().toShort()) }
-        }
-        file.outputStream().use { stream ->
-            stream.write(header.array())
-            repeat(seconds) { stream.write(samples.array()) }
-        }
     }
 
     private fun focus(mode: String, manual: Boolean = false) {
@@ -143,15 +143,24 @@ class PlaybackLabInstrumentedTest {
         waitFor("no default network", 20_000) { connectivity.activeNetwork == null }
         val start = SystemClock.elapsedRealtime()
         val before = vm.progress.value
+        var nextSample = 60_000L
         during?.invoke()
         while (SystemClock.elapsedRealtime() - start < seconds * 1_000L) {
             check(connectivity.activeNetwork == null) { "Network returned early" }
             check(repo.isPlaying.value) { "Local file paused while offline" }
+            val now = SystemClock.elapsedRealtime() - start
+            if (now >= nextSample) {
+                Log.i("YmlLab", "sampleMs=$now positionDelta=${vm.progress.value - before}")
+                nextSample += 60_000L
+            }
             Thread.sleep(100)
         }
         val elapsed = SystemClock.elapsedRealtime() - start
-        if (during == null) check(abs(vm.progress.value - before - elapsed) < 2_500) { "Position jumped or stalled" }
-        Log.i("YmlLab", "offlineMs=$elapsed positionDelta=${vm.progress.value - before}")
+        val delta = vm.progress.value - before
+        Log.i("YmlLab", "offlineMs=$elapsed positionDelta=$delta")
+        if (during == null) check(abs(delta - elapsed) < 2_500) {
+            "Position jumped or stalled by ${delta - elapsed} ms"
+        }
         shell("svc data enable")
         waitFor("default network recovered", 35_000) { connectivity.activeNetwork != null }
         progress()
@@ -172,7 +181,7 @@ class PlaybackLabInstrumentedTest {
                 durationMs = seconds * 1_000L, localUri = Uri.fromFile(file).toString()
             )
         }
-        tone(file, seconds)
+        writeLabTone(file, seconds)
         TestAuthSeed.seedVerifiedPlusAccount(context)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -212,9 +221,12 @@ class PlaybackLabInstrumentedTest {
                     }
                     check(vm.currentTrack.value?.idString == queue.first().idString)
                     check(vm.currentPlaylist.value.map { it.idString } == queue.map { it.idString })
-                    check(journal.state.value.events.none {
-                        it.kind == PlaybackJournal.Kind.POSITION_BACK || it.kind == PlaybackJournal.Kind.OUTPUT_STALL
-                    })
+                    val events = journal.state.value.events
+                    val backwards = events.filter { it.kind == PlaybackJournal.Kind.POSITION_BACK }
+                    val stalls = events.filter { it.kind == PlaybackJournal.Kind.OUTPUT_STALL }
+                    val result = "scenario=$id POSITION_BACK=${backwards.size} OUTPUT_STALL=${stalls.size}"
+                    Log.i("YmlLab", result)
+                    check(backwards.isEmpty() && stalls.isEmpty()) { result }
                     instrumentation.runOnMainSync { vm.playNext() }
                     waitFor("next track") { vm.currentTrack.value?.idString == queue[1].idString }
                     waitFor("second track progresses") { vm.progress.value in 400L..14_000L && repo.isPlaying.value }

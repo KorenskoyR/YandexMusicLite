@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.repository.SearchRepository
@@ -97,7 +98,14 @@ import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
 import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
 import com.korenskoy.yandexmusic.presentation.hifi.hifiRecessed
 
-internal enum class SearchFilter { ALL, TRACKS, ARTISTS, ALBUMS }
+internal enum class SearchFilter(val label: Int, val kind: AlbumKind? = null) {
+    ALL(R.string.search_filter_all),
+    TRACKS(R.string.search_filter_tracks),
+    ARTISTS(R.string.search_filter_artists),
+    ALBUMS(R.string.search_filter_albums, AlbumKind.MUSIC),
+    PODCASTS(R.string.podcasts, AlbumKind.PODCAST),
+    BOOKS(R.string.books, AlbumKind.BOOK)
+}
 
 /**
  * Search: the field is a well cut into the page with the history button in its edge (recent queries pop
@@ -140,7 +148,8 @@ fun SearchScreen(
     correctedQuery: String? = null,
     onSuggestionClick: (String) -> Unit = onQueryChange,
     searchError: Boolean = false,
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    onToggleAlbumLike: (AlbumDto) -> Unit = {}
 ) {
     val palette = HiFi.palette
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
@@ -161,8 +170,7 @@ fun SearchScreen(
     }
 
     var focused by remember { mutableStateOf(false) }
-    var filterName by rememberSaveable { mutableStateOf(SearchFilter.ALL.name) }
-    LaunchedEffect(query) { filterName = SearchFilter.ALL.name }
+    var filterName by rememberSaveable(query) { mutableStateOf(SearchFilter.ALL.name) }
     val filters = if (query.isEmpty() || isSearching || searchError) emptyList() else availableFilters(results, artists, albums)
     val selectedFilter = SearchFilter.entries.firstOrNull { it.name == filterName }?.takeIf { it in filters } ?: SearchFilter.ALL
     val shownSuggestions = if (query.trim().length >= 2) {
@@ -226,6 +234,7 @@ fun SearchScreen(
                     onToggleLike = onToggleLike,
                     onArtistClick = onArtistClick,
                     onAlbumClick = onAlbumClick,
+                    onToggleAlbumLike = onToggleAlbumLike,
                     best = best,
                     correctedQuery = correctedQuery
                 )

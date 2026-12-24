@@ -3,6 +3,8 @@ package com.korenskoy.yandexmusic.presentation.auth
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -18,6 +20,27 @@ object WebViewSupport {
     /** Older than this, the sign-in page is not trusted to work. */
     const val MIN_VERSION = 80
 
+    // Query metadata only on explicit page selection. CookieManager and WebSettings load Chromium.
+    internal enum class Route { INLINE, ISOLATED, CODE_ONLY }
+
+    internal fun route(): Route {
+        if (Build.VERSION.SDK_INT != 35 || Build.SUPPORTED_ABIS.firstOrNull() != "x86_64") return Route.INLINE
+        return runCatching {
+            val pageSize = Os.sysconf(OsConstants._SC_PAGESIZE)
+            if (pageSize != 16_384L) return Route.INLINE
+            val version = WebView.getCurrentWebViewPackage()?.versionName
+            when {
+                affectedProvider(35, "x86_64", pageSize, version) -> Route.CODE_ONLY
+                version == null || version.substringBefore('.') == "159" -> Route.ISOLATED
+                else -> Route.INLINE
+            }
+        }.getOrDefault(Route.ISOLATED)
+    }
+
+    internal fun affectedProvider(sdk: Int, abi: String, pageSize: Long, version: String?): Boolean =
+        sdk == 35 && abi == "x86_64" && pageSize == 16_384L &&
+            version in setOf("124.0.6367.219", "159.0.8154.107")
+
     sealed interface State {
         data object Ready : State
         data object Missing : State
@@ -27,9 +50,9 @@ object WebViewSupport {
     // On 7.1 the package cannot be asked without androidx.webkit; trying the WebView below tells the same
     @SuppressLint("WebViewApiAvailability")
     fun state(context: Context): State {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && WebView.getCurrentWebViewPackage() == null) return State.Missing
-        // The package can be listed and still fail to load (switched off, broken update): try it for real
+        // Even looking up the provider can fail if a system image is missing WebView.
         val userAgent = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && WebView.getCurrentWebViewPackage() == null) return State.Missing
             CookieManager.getInstance()
             WebSettings.getDefaultUserAgent(context)
         } catch (_: Throwable) {

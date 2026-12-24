@@ -293,7 +293,7 @@ internal fun rememberWidgetNow(context: Context): WidgetNow {
         title = shown?.title,
         artist = shown?.let { if (it.isRadio) context.getString(R.string.mini_player_live) else it.artists.joinToString { a -> a.name.orEmpty() } },
         isPlaying = isPlaying,
-        isLiked = shown != null && (if (shown.isRadio) shown.idString.removePrefix("radio_") in stations else shown.idString in liked),
+        isLiked = shown != null && (if (shown.isRadio) shown.idString.removePrefix("radio_") in stations else shown.likeKey in liked),
         isRadio = shown?.isRadio == true,
         canReact = shown != null && !shown.isLocal,
         progress = if (shown == null || shown.isRadio || duration <= 0) null else (position.toFloat() / duration).coerceIn(0f, 1f),

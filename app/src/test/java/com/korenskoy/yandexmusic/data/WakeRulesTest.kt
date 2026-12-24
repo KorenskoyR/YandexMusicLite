@@ -12,6 +12,60 @@ import org.junit.Test
 class WakeRulesTest {
 
     @Test
+    fun phoneScreenLockMustNotPauseForUnknownBatteryTechnologyOrVoltage() {
+        for ((technology, voltage) in listOf("LiIon" to 4130, "" to 4140, null to -1, "Li-ion" to 8200)) {
+            assertFalse(
+                "SCREEN_OFF on a discharging phone: $technology, $voltage mV",
+                WakeRules.isLikelyHeadUnit(
+                    batteryPresent = true,
+                    voltageMv = voltage,
+                    batteryTechnology = technology,
+                    batteryStatus = BatteryManager.BATTERY_STATUS_DISCHARGING,
+                    isAutomotive = false,
+                    isCarUiMode = false,
+                    batteryLevel = 52,
+                    batteryPlugged = 0,
+                    hasTelephony = true
+                )
+            )
+        }
+    }
+
+    @Test
+    fun aModemAloneDoesNotTurnAFakeHeadUnitBatteryIntoAPhone() {
+        assertTrue(
+            WakeRules.isLikelyHeadUnit(
+                batteryPresent = true,
+                voltageMv = 0,
+                batteryTechnology = "",
+                batteryStatus = BatteryManager.BATTERY_STATUS_UNKNOWN,
+                isAutomotive = false,
+                isCarUiMode = false,
+                batteryLevel = 100,
+                batteryPlugged = BatteryManager.BATTERY_PLUGGED_AC,
+                hasTelephony = true
+            )
+        )
+    }
+
+    @Test
+    fun chargingWifiTabletWithDualCellBatteryIsNotAHeadUnit() {
+        assertFalse(
+            WakeRules.isLikelyHeadUnit(
+                batteryPresent = true,
+                voltageMv = 8320,
+                batteryTechnology = null,
+                batteryStatus = BatteryManager.BATTERY_STATUS_CHARGING,
+                isAutomotive = false,
+                isCarUiMode = false,
+                batteryLevel = 85,
+                batteryPlugged = BatteryManager.BATTERY_PLUGGED_USB,
+                hasTelephony = false
+            )
+        )
+    }
+
+    @Test
     fun theBootsAndTheIgnitionsOfTheUnitsAreStarts() {
         val expectedVendor = listOf(
             "com.fyt.boot.ACCON",

@@ -1,0 +1,14 @@
+<resources>
+    <string name="my_podcasts">Мои подкасты</string>
+    <string name="my_books">Мои книги</string>
+    <string name="downloaded_podcasts">Скачанные подкасты</string>
+    <string name="downloaded_books">Скачанные книги</string>
+    <string name="downloaded_podcasts_empty">Скачанных подкастов пока нет</string>
+    <string name="downloaded_books_empty">Скачанных книг пока нет</string>
+    <string name="downloaded_podcasts_hint">Скачайте подкаст или отдельный выпуск, чтобы слушать без интернета.</string>
+    <string name="downloaded_books_hint">Скачайте книгу или отдельную главу, чтобы слушать без интернета.</string>
+    <string name="downloaded_chapters_fraction">Скачано глав · %1$d из %2$d</string>
+    <string name="downloaded_episodes_fraction">Скачано выпусков · %1$d из %2$d</string>
+    <string name="downloaded_chapters_count">Скачано глав · %1$d</string>
+    <string name="downloaded_episodes_count">Скачано выпусков · %1$d</string>
+</resources>

@@ -1,0 +1,16 @@
+<resources>
+    <string name="liked_chapters">Любимые главы</string>
+    <string name="liked_episodes">Любимые выпуски</string>
+    <string name="liked_chapters_empty">Пока нет любимых глав</string>
+    <string name="liked_episodes_empty">Пока нет любимых выпусков</string>
+    <string name="liked_chapters_hint">Нажмите сердечко рядом с главой, чтобы добавить её сюда.</string>
+    <string name="liked_episodes_hint">Нажмите сердечко рядом с выпуском, чтобы добавить его сюда.</string>
+    <string name="like_chapter">Добавить главу в любимые</string>
+    <string name="unlike_chapter">Убрать главу из любимых</string>
+    <string name="like_episode">Добавить выпуск в любимые</string>
+    <string name="unlike_episode">Убрать выпуск из любимых</string>
+    <string name="like_whole_book">Добавить всю книгу в любимые</string>
+    <string name="unlike_whole_book">Убрать всю книгу из любимых</string>
+    <string name="like_whole_show">Добавить весь подкаст в любимые</string>
+    <string name="unlike_whole_show">Убрать весь подкаст из любимых</string>
+</resources>

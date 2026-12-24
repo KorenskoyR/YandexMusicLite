@@ -11,6 +11,7 @@ import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
@@ -49,7 +50,10 @@ class OutputWatchInstrumentedTest {
         out.write("RIFF".toByteArray()); int(36 + samples * 2); out.write("WAVEfmt ".toByteArray())
         int(16); short(1); short(1); int(rate); int(rate * 2); short(2); short(16)
         out.write("data".toByteArray()); int(samples * 2)
-        for (i in 0 until samples) short((sin(2 * PI * 330 * i / rate) * 900).toInt() and 0xFFFF)
+        for (i in 0 until samples) {
+            val hz = if (i >= samples - rate / 2) 990 else 330
+            short((sin(2 * PI * hz * i / rate) * 900).toInt() and 0xFFFF)
+        }
         return out.toByteArray()
     }
 
@@ -78,6 +82,77 @@ class OutputWatchInstrumentedTest {
         if (::reserve.isInitialized) runBlocking { reserve.clear() }
         if (::scenario.isInitialized) scenario.close()
         TestAuthSeed.clearAccounts(context)
+    }
+
+    @Test
+    fun lastTrackPlaysItsTailWithCrossfade() = checkLastTrack(3)
+
+    @Test
+    fun lastTrackPlaysItsTailWithoutCrossfade() = checkLastTrack(0)
+
+    @Test
+    fun shortTrackEndsNaturallyEvenWithLongCrossfade() = checkLastTrack(3, durationSeconds = 6)
+
+    @Test
+    fun lastTrackAfterIncomingCrossfadePauseAndSeek() = checkLastTrack(3, durationSeconds = 30, editTail = true)
+
+    private fun checkLastTrack(seconds: Int, durationSeconds: Int = 20, editTail: Boolean = false) {
+        val controller = MainViewModel::class.java.getDeclaredField("playbackController").run { isAccessible = true; get(vm)!! }
+        val settings = controller.javaClass.getDeclaredField("settingsRepository").run {
+            isAccessible = true
+            get(controller) as com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+        }
+        val repository = controller.javaClass.getDeclaredField("playerRepository").run {
+            isAccessible = true
+            get(controller) as com.korenskoy.yandexmusic.domain.repository.PlayerRepository
+        }
+        val original = runBlocking { settings.crossfadeSeconds.first() }
+        try {
+            runBlocking { settings.setCrossfadeSeconds(seconds) }
+            instrumentation.waitForIdleSync()
+            // Last 500 ms have a distinct 990 Hz marker for emulator output capture.
+            val last = if (durationSeconds == 20) queue.first() else {
+                val item = queue.first().copy(id = JsonPrimitive("990000204"), durationMs = durationSeconds * 1000L)
+                val temp = File(context.cacheDir, "tail.wav").apply { writeBytes(toneWav(durationSeconds)) }
+                runBlocking { assertTrue(reserve.adopt(item, temp, TrackPreloadManager.StreamQuality("mp3", 192))) }
+                item
+            }
+            val tracks = if (editTail) listOf(queue.first(), last) else listOf(last)
+            instrumentation.runOnMainSync { vm.playTrack(tracks.first().idString, tracks, PlaylistSource.SEARCH) }
+            val stopAt = android.os.SystemClock.elapsedRealtime() + (if (editTail) 90_000 else 45_000)
+            val duration = durationSeconds * 1000L
+            var adjusted = false
+            var incoming = false
+            var maxPosition = 0L
+            var stopped = false
+            while (android.os.SystemClock.elapsedRealtime() < stopAt && !stopped) {
+                instrumentation.runOnMainSync {
+                    val player = repository.activePlayerState.value
+                    if (player.currentMediaItem?.mediaId == last.idString) {
+                        if (repository.inTransition) incoming = true
+                        maxPosition = maxOf(maxPosition, player.currentPosition)
+                        stopped = maxPosition > 5_000 && !player.playWhenReady
+                    }
+                }
+                if (editTail && !adjusted && !stopped && maxPosition in duration - 2400..duration - 500) {
+                    instrumentation.runOnMainSync { vm.togglePlayPause() }
+                    Thread.sleep(3200)
+                    instrumentation.runOnMainSync {
+                        val player = repository.activePlayerState.value
+                        assertTrue(!player.playWhenReady && player.currentPosition < duration)
+                        vm.seekTo(duration - 4500)
+                        vm.togglePlayPause()
+                    }
+                    adjusted = true
+                    maxPosition = 0L
+                }
+                Thread.sleep(50)
+            }
+            assertTrue("final position=$maxPosition stopped=$stopped fade=$seconds", stopped && maxPosition >= duration - 200)
+            if (editTail) assertTrue("incoming=$incoming adjusted=$adjusted", incoming && adjusted)
+        } finally {
+            runBlocking { settings.setCrossfadeSeconds(original) }
+        }
     }
 
     @Test

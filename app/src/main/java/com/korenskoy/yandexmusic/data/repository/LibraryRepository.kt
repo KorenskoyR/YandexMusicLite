@@ -3,6 +3,7 @@ package com.korenskoy.yandexmusic.data.repository
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.contentOrNull
 import android.util.Log
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.dto.TracksResponseDto
 import com.korenskoy.yandexmusic.data.network.TimeSync
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.domain.model.UserAccount
@@ -44,7 +46,8 @@ import javax.inject.Singleton
 class LibraryRepository @Inject constructor(
     private val api: YandexMusicApi,
     private val authRepository: AuthRepository,
-    private val cacheManager: PlaylistCacheManager
+    private val cacheManager: PlaylistCacheManager,
+    private val json: Json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Library job failed", e) }
@@ -52,6 +55,8 @@ class LibraryRepository @Inject constructor(
 
     private val _likedTracks = MutableStateFlow<List<TrackDetailsDto>>(emptyList())
     val likedTracks: StateFlow<List<TrackDetailsDto>> = _likedTracks.asStateFlow()
+    private val parts = SpokenPartLikes(cacheManager, api, { activeFolder }, ::resolveUid)
+    val likedParts: StateFlow<List<TrackDetailsDto>> = parts.liked
 
     private val _likedIds = MutableStateFlow<Set<String>>(emptySet())
     val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
@@ -75,6 +80,7 @@ class LibraryRepository @Inject constructor(
     val popularTracks: StateFlow<List<TrackDetailsDto>> = _popularTracks.asStateFlow()
 
     private val likesMutex = Mutex()
+    private val cacheLoadMutex = Mutex()
     private val likeMutationMutex = Mutex()
     private val pendingMutex = Mutex()
     private var likesSync: Deferred<Boolean>? = null
@@ -90,17 +96,27 @@ class LibraryRepository @Inject constructor(
         get() = authRepository.getActiveAccount()?.folderName ?: "default"
 
     /** Shows cached data instantly (no network). Safe to call repeatedly; reloads only for a new account. */
-    suspend fun loadCached() {
+    suspend fun loadCached() = cacheLoadMutex.withLock {
         val folder = activeFolder
-        if (loadedFolder == folder) return
-        loadedFolder = folder
+        if (loadedFolder == folder) return@withLock
         val cached = cacheManager.loadLikedTracks(folder)
-        _likedTracks.value = cached
-        _likedIds.value = cached.map { it.idString }.toSet()
+        val (spoken, music) = cached.partition { it.isSpoken }
+        parts.load(folder, spoken)
+        if (activeFolder != folder) return@withLock
+        _likedTracks.value = music
+        _likedIds.value = music.mapTo(hashSetOf()) { it.idString }
+        loadedFolder = folder
         if (_weeklyHits.value.isEmpty()) _weeklyHits.value = cacheManager.loadWeeklyHits()
         if (_topChart.value.isEmpty()) _topChart.value = cacheManager.loadTopChart()
         if (_trendTracks.value.isEmpty()) _trendTracks.value = cacheManager.loadTrendTracks()
         if (_popularTracks.value.isEmpty()) _popularTracks.value = cacheManager.loadPopularTracks()
+    }
+
+    suspend fun togglePart(track: TrackDetailsDto): Boolean {
+        val folder = authRepository.getActiveAccount()?.folderName ?: return false
+        if (authRepository.getToken().isNullOrEmpty()) return false
+        loadCached()
+        return folder == activeFolder && parts.toggle(folder, track)
     }
 
     /**
@@ -114,6 +130,39 @@ class LibraryRepository @Inject constructor(
         return running.await()
     }
 
+    private suspend fun fetchLikes(uid: String, revision: Int?): TracksResponseDto? {
+        // Keep the large initial sync streaming. Only conditional replies can be a status string.
+        if (revision == null) {
+            val response = api.getLikedTracks(uid, richTracks = false)
+            if (response.error != null) throw IOException("Likes request refused")
+            return response.result
+        }
+        val response = api.getLikedTracksRaw(uid, richTracks = false, ifModifiedSinceRevision = revision)
+        if (response.error != null) throw IOException("Likes refresh refused")
+        return decodeLikesRefresh(response.result)
+    }
+
+    private fun decodeLikesRefresh(result: JsonElement?): TracksResponseDto? =
+        when (result) {
+            null -> null
+            is JsonObject -> json.decodeFromJsonElement(TracksResponseDto.serializer(), result)
+            is JsonPrimitive -> {
+                if (!result.isString || result.content != "no-updates") throw IOException("Unexpected likes status")
+                Log.d(TAG, "Likes unchanged (no-updates)")
+                null
+            }
+            else -> throw IOException("Unexpected likes result")
+        }
+
+    private suspend fun fetchLikesWithAlias(uid: String, revision: Int?, folder: String): TracksResponseDto? =
+        try {
+            fetchLikes(uid, revision)
+        } catch (e: HttpException) {
+            // Retry a missing user alias only. Never mask a denial or a server error.
+            if (uid == "me" || e.code() != 404 || activeFolder != folder) throw e
+            fetchLikes("me", revision)
+        }
+
     private suspend fun doSyncLikes(): Boolean {
         if (authRepository.getToken().isNullOrEmpty()) return false
         _isSyncingLikes.value = true
@@ -125,15 +174,16 @@ class LibraryRepository @Inject constructor(
             val uid = resolveUid()
             val metaCurrent = cacheManager.likesMetaIsCurrent(folder)
             val cachedRevision = cacheManager.loadLikesRevision(folder)
-            val ifModifiedSince = if (metaCurrent && _likedTracks.value.isNotEmpty()) cachedRevision else null
-            val response = try {
-                api.getLikedTracks(uid, richTracks = false, ifModifiedSinceRevision = ifModifiedSince)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (uid != "me") api.getLikedTracks("me", richTracks = false, ifModifiedSinceRevision = ifModifiedSince) else throw e
+            val known = _likedTracks.value + parts.listed
+            val ifModifiedSince = if (metaCurrent && known.isNotEmpty()) cachedRevision else null
+            val result = try {
+                fetchLikesWithAlias(uid, ifModifiedSince, folder)
+            } catch (e: HttpException) {
+                if (ifModifiedSince == null || e.code() != 304) throw e
+                Log.d(TAG, "Likes unchanged (HTTP 304)")
+                null
             }
-            val result = response.result
+            if (activeFolder != folder) return false
             if (result == null) {
                 if (ifModifiedSince != null) _likesSyncFailed.value = false
                 return false
@@ -148,7 +198,7 @@ class LibraryRepository @Inject constructor(
 
             // Likes unchanged since the last sync and everything is cached: nothing else to do
             val revisionMatches = metaCurrent && revision != null && revision == cachedRevision
-            val idsMatch = _likedTracks.value.size == ids.size && ids.toSet() == _likedIds.value
+            val idsMatch = known.size == ids.size && ids.toSet() == known.mapTo(hashSetOf()) { it.idString }
             if (revisionMatches && idsMatch) {
                 Log.d(TAG, "Likes unchanged (revision $revision), ${ids.size} tracks")
                 return false
@@ -160,21 +210,23 @@ class LibraryRepository @Inject constructor(
             }
 
             // A failed refresh keeps what was cached: never fewer details than before
-            val previousById = _likedTracks.value.associateBy { it.idString }
-            val cachedById = if (metaCurrent) previousById else emptyMap()
+            val previousById = (_likedTracks.value + parts.known).associateBy { it.idString }
+            val cachedById = if (metaCurrent) previousById else parts.known.associateBy { it.idString }
             val embedded = result.allTracks.mapNotNull { it.track }.associateBy { it.idString }
             val missing = ids.filter { it !in cachedById && it !in embedded }
             val fetched = fetchMetadata(missing).associateBy { it.idString }
             Log.d(TAG, "Likes changed (revision $revision): ${ids.size} tracks, metadata fetched for ${missing.size}")
 
             // Keep the server's order (most recent like first)
-            val tracks = ids.map { id ->
+            val (spoken, tracks) = ids.map { id ->
                 cachedById[id] ?: embedded[id] ?: fetched[id] ?: previousById[id]
                     ?: TrackDetailsDto(id = JsonPrimitive(id))
-            }
+            }.partition { it.isSpoken }
+            if (activeFolder != folder) return false
+            parts.merge(folder, spoken)
             if (activeFolder != folder) return false // account switched while syncing
             _likedTracks.value = tracks
-            _likedIds.value = ids.toSet()
+            _likedIds.value = tracks.mapTo(hashSetOf()) { it.idString }
             cacheManager.saveLikedTracks(folder, tracks)
             revision?.let { cacheManager.saveLikesRevision(folder, it) }
             if (!metaCurrent && fetched.size >= missing.size / 2) cacheManager.markLikesMetaCurrent(folder)
@@ -332,6 +384,8 @@ class LibraryRepository @Inject constructor(
     /** Sends what was liked and disliked without a connection, oldest first; what still cannot go stays. */
     suspend fun flushPendingReactions() {
         val folder = activeFolder
+        parts.flush(folder)
+        if (folder != activeFolder) return
         pendingMutex.withLock {
             val queue = cacheManager.loadPendingReactions(folder).mapNotNull(PendingReactions::parse)
             if (queue.isEmpty()) return
@@ -456,6 +510,7 @@ class LibraryRepository @Inject constructor(
         likesSync?.cancel()
         likesSync = null
         loadedFolder = null
+        parts.reset()
         _likedTracks.value = emptyList()
         _likedIds.value = emptySet()
     }

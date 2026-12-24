@@ -17,6 +17,8 @@ import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
+import com.korenskoy.yandexmusic.data.reserve.RoadReserve
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -42,10 +44,13 @@ class CollectionDownloadWorker(
         fun offlineCollections(): OfflineCollections
         fun downloadManager(): TrackDownloadManager
         fun preloadManager(): TrackPreloadManager
+        fun roadReserve(): RoadReserve
+        fun authRepository(): AuthRepository
     }
 
     private val deps = EntryPointAccessors.fromApplication(context.applicationContext, Dependencies::class.java)
     private val key: String get() = inputData.getString(KEY_COLLECTION).orEmpty()
+    private val owner by lazy { deps.authRepository().getActiveAccount()?.folderName }
 
     override suspend fun doWork(): Result = executeDownload(
         key = key,
@@ -53,7 +58,14 @@ class CollectionDownloadWorker(
         downloads = deps.downloadManager(),
         preload = deps.preloadManager(),
         runAttemptCount = runAttemptCount,
-        isStopped = { isStopped },
+        isStopped = { isStopped || owner != deps.authRepository().getActiveAccount()?.folderName },
+        reuse = { track, quality ->
+            deps.downloadManager().copyFromReserve(track, quality, deps.roadReserve()) {
+                val account = deps.authRepository().getActiveAccount()
+                !isStopped && account != null && account.folderName == owner && account.hasVerifiedActivePlus() &&
+                    deps.offlineCollections().get(key)?.tracks?.any { it.idString == track.idString } == true
+            }
+        },
         isOnline = { isOnline() },
         noSpaceError = { applicationContext.getString(R.string.download_error_no_space) },
         unavailableError = { failedCount ->
@@ -125,8 +137,14 @@ class CollectionDownloadWorker(
             isOnline: () -> Boolean,
             noSpaceError: () -> String,
             unavailableError: (Int) -> String,
+            reuse: suspend (TrackDetailsDto, TrackPreloadManager.StreamQuality) -> Boolean = { _, _ -> false },
             onTrackStart: suspend (title: String, done: Int, total: Int, trackId: String) -> Unit = { _, _, _, _ -> }
         ): Result {
+            if (isStopped()) return Result.success()
+            // WorkManager may start the process before either lazy index is available. The first
+            // decision must include existing files and the active account's pending requests.
+            collections.ensureLoaded()
+            downloads.awaitInitialScan()
             val attemptedFailed = mutableSetOf<String>()
             var totalSaved = 0
             while (!isStopped()) {
@@ -151,13 +169,19 @@ class CollectionDownloadWorker(
                     }
                     val done = collection.trackIds.distinct().count { it in downloads.downloadedTrackIds.value }
                     onTrackStart(collection.title, done, total, track.idString)
-                    if (downloadWithFallback(preload, downloads, track)) {
+                    var temporary = false
+                    if (downloadWithFallback(preload, downloads, track, reuse, isStopped) { temporary = true }) {
                         preload.clearBrokenLocalCopy(track.idString)
                         savedInPass++
                         totalSaved++
-                    } else {
-                        attemptedFailed += track.idString
+                        continue
                     }
+                    if (isStopped()) return Result.success()
+                    // A connected hotspot may have no uplink. Keep the request even after the last retry.
+                    if (temporary && key == OfflineCollection.SINGLES_KEY) {
+                        return retrySingle(runAttemptCount, isOnline, downloads, unavailableError)
+                    }
+                    attemptedFailed += track.idString
                 }
                 if (savedInPass == 0) {
                     val stillPending = collections.get(key)
@@ -174,27 +198,51 @@ class CollectionDownloadWorker(
             return Result.success()
         }
 
+        private fun retrySingle(
+            runAttemptCount: Int,
+            isOnline: () -> Boolean,
+            downloads: TrackDownloadManager,
+            unavailableError: (Int) -> String
+        ): Result {
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) return Result.retry()
+            if (isOnline()) downloads.reportError(unavailableError(1))
+            return Result.failure()
+        }
+
         private suspend fun downloadWithFallback(
             preload: TrackPreloadManager,
             downloads: TrackDownloadManager,
-            track: TrackDetailsDto
+            track: TrackDetailsDto,
+            reuse: suspend (TrackDetailsDto, TrackPreloadManager.StreamQuality) -> Boolean,
+            isStopped: () -> Boolean,
+            onTemporaryFailure: () -> Unit
         ): Boolean {
-            val stream = preload.resolveForDownload(track.idString, track)
-            if (stream != null && downloadFromStream(downloads, track.idString, stream)) return true
+            val stream = preload.resolveForDownload(track.idString, track, onTemporaryFailure = onTemporaryFailure)
+            if (isStopped()) return false
+            if (stream != null && canReuseReserve(stream) && reuse(track, stream.quality)) return true
+            if (isStopped()) return false
+            if (stream != null && downloadFromStream(downloads, track.idString, stream, onTemporaryFailure)) return true
             if (stream != null && CensorBypassRepository.isBypassUrl(stream.url)) {
-                val fallback = preload.resolveForDownload(track.idString, track, allowBypass = false)
-                if (fallback != null && downloadFromStream(downloads, track.idString, fallback)) return true
+                val fallback = preload.resolveForDownload(track.idString, track, allowBypass = false, onTemporaryFailure = onTemporaryFailure)
+                if (fallback != null && downloadFromStream(downloads, track.idString, fallback, onTemporaryFailure)) return true
             }
             return false
+        }
+
+        // Existing reserve metadata cannot distinguish an alternate 320 kbps MP3 from the standard edition.
+        private fun canReuseReserve(stream: TrackPreloadManager.ResolvedStream): Boolean {
+            if (CensorBypassRepository.isBypassUrl(stream.url)) return false
+            return !stream.quality.codec.equals("mp3", true) || stream.quality.bitrateKbps != 320
         }
 
         private suspend fun downloadFromStream(
             downloads: TrackDownloadManager,
             trackId: String,
-            stream: TrackPreloadManager.ResolvedStream
+            stream: TrackPreloadManager.ResolvedStream,
+            onTemporaryFailure: () -> Unit
         ): Boolean {
             val candidates = listOf(stream.url) + stream.fallbackUrls
-            return candidates.any { url -> downloads.downloadTrack(trackId, url, stream.quality) }
+            return candidates.any { url -> downloads.downloadTrack(trackId, url, stream.quality, onTemporaryFailure = onTemporaryFailure) }
         }
 
         private suspend fun finishWithFailures(

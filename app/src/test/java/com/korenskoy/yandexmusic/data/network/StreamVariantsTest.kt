@@ -18,6 +18,13 @@ class StreamVariantsTest {
         StreamVariants.ranked(offered.toList()).map { "${it.codec}${it.bitrateInKbps}" }
 
     @Test
+    fun balancedChoosesFullFormatsBelowCeilingThenClosestAbove() {
+        val offers = listOf(v("mp3", 320), v("aac", 256), v("mp3", 160), v("aac", 192), v("aac", 64, true))
+        assertEquals(listOf(192, 160, 256, 320), StreamVariants.balanced(offers).map { it.bitrateInKbps })
+        assertEquals(160, StreamVariants.economical(offers).first().bitrateInKbps)
+    }
+
+    @Test
     fun highestBitrateWinsWhateverTheCodec() {
         // The old code took the best MP3 only, so an AAC 256 offer played as MP3 192
         assertEquals(listOf("aac256", "mp3192", "mp3128"), ranked(v("mp3", 192), v("aac", 256), v("mp3", 128)))
@@ -45,7 +52,7 @@ class StreamVariantsTest {
 
     @Test
     fun betterDecidesWhetherADownloadIsUpgraded() {
-        val q = TrackPreloadManager::StreamQuality
+        fun q(codec: String, kbps: Int) = TrackPreloadManager.StreamQuality(codec, kbps)
         // Lossless beats any lossy stream
         assertTrue(StreamVariants.isBetter(q("flac", 1411), q("mp3", 320)))
         assertTrue(StreamVariants.isBetter(q("flac-mp4", 0), q("mp3", 320)))

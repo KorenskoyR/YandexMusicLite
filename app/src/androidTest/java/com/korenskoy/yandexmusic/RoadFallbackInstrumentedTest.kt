@@ -7,12 +7,20 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
+import com.korenskoy.yandexmusic.data.player.DeliverySnapshot
+import com.korenskoy.yandexmusic.data.player.DeliverySource
 import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
+import com.korenskoy.yandexmusic.data.player.SoundQuality
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -24,6 +32,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.sin
+
+/** A minute of 500 Hz mono audio. The test asset contains four independent MPEG-1 Layer III
+ * frames (48 kHz, 192 kb/s, 24 ms each), encoded with the bit reservoir disabled. */
+internal fun writeTestMp3(file: File) {
+    val frames = InstrumentationRegistry.getInstrumentation().context.assets.open("tonal-192.mp3").use { it.readBytes() }
+    check(frames.size == 4 * 576)
+    file.outputStream().buffered().use { out -> repeat(625) { out.write(frames) } }
+}
 
 /**
  * The real player with the network really turned off: what plays when, and what happens when it comes
@@ -63,11 +79,17 @@ class RoadFallbackInstrumentedTest {
         durationMs = 60_000
     )
 
-    /** A minute of a quiet tone: a real file for the real player. */
-    private fun addToReserve(vararg tracks: TrackDetailsDto) = runBlocking {
+    private fun addToReserve(vararg tracks: TrackDetailsDto, mislabeledWav: Boolean = false) = runBlocking {
         for (track in tracks) {
-            val temp = File(context.cacheDir, "${track.idString}.wav").apply { writeBytes(toneWav(seconds = 60)) }
-            assertTrue(reserve.adopt(track, temp, TrackPreloadManager.StreamQuality("mp3", 192)))
+            val temp = File.createTempFile("road", if (mislabeledWav) ".wav" else ".mp3", context.cacheDir)
+            try {
+                if (mislabeledWav) temp.writeBytes(toneWav(seconds = 60)) else writeTestMp3(temp)
+                val declared = TrackPreloadManager.StreamQuality("mp3", 192)
+                assertTrue(reserve.adopt(track, temp, declared))
+                assertEquals(declared, reserve.qualityOf(track.idString))
+            } finally {
+                temp.delete()
+            }
         }
     }
 
@@ -94,8 +116,33 @@ class RoadFallbackInstrumentedTest {
         waitUntil(8_000, "$trackId moves on: really sounds") { vm.progress.value > from + 300 }
     }
 
+    private fun assertCacheQuality(trackId: String, format: String) {
+        lateinit var snapshot: DeliverySnapshot
+        var details: String? = null
+        instrumentation.runOnMainSync {
+            snapshot = vm.deliverySnapshot()
+            details = vm.qualityDetails()?.playing
+        }
+        assertEquals(trackId, vm.currentTrack.value?.idString)
+        assertEquals(DeliverySource.CACHE, snapshot.source)
+        assertEquals(format, snapshot.format)
+        assertEquals("$format · из кэша", vm.streamQuality.value)
+        assertEquals(vm.streamQuality.value, details)
+    }
+
+    /** Observe the provisional label before Media3 has parsed the deliberately mislabeled file. */
+    private fun playUntilProvisionalLabel(track: TrackDetailsDto, queue: List<TrackDetailsDto>) = runBlocking {
+        val label = async(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
+            vm.streamQuality.first { it == "MP3 · 192 кбит/с · из кэша" && vm.currentTrack.value?.idString == track.idString }
+        }
+        play(track, queue)
+        withTimeout(15_000) { label.await() }
+    }
+
     @Before
     fun setUp() {
+        // Generated reserve tracks still enter through the normal account check.
+        TestAuthSeed.seedVerifiedPlusAccount(instrumentation.targetContext)
         setNetwork(true)
         scenario = ActivityScenario.launch(MainActivity::class.java)
         scenario.onActivity { vm = ViewModelProvider(it)[MainViewModel::class.java] }
@@ -111,15 +158,19 @@ class RoadFallbackInstrumentedTest {
         runBlocking { reserve.clear() }
     }
 
-    private var smoothOff: SettingsRepository? = null
+    private var restoreSound: (suspend () -> Unit)? = null
 
     @After
     fun tearDown() {
-        setNetwork(true)
-        instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
-        runBlocking { reserve.clear() }
-        smoothOff?.let { runBlocking { it.setSmoothPlayback(true) } }
-        scenario.close()
+        try {
+            setNetwork(true)
+            if (::vm.isInitialized) instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+            if (::reserve.isInitialized) runBlocking { reserve.clear() }
+            restoreSound?.let { restore -> runBlocking { restore() } }
+            if (::scenario.isInitialized) scenario.close()
+        } finally {
+            TestAuthSeed.clearAccounts(instrumentation.targetContext)
+        }
     }
 
     private fun goOffline() {
@@ -141,7 +192,35 @@ class RoadFallbackInstrumentedTest {
         play(a, listOf(a))
 
         assertPlaysAudibly(a.idString)
-        assertEquals("MP3 · 192 кбит/с · из кэша", vm.streamQuality.value)
+        assertCacheQuality(a.idString, "MP3 · 192 кбит/с")
+    }
+
+    @Test
+    fun decodedWaveOverridesTheWrongReserveLabel() {
+        val wav = track("road_wave")
+        addToReserve(wav, mislabeledWav = true)
+        goOffline()
+        playUntilProvisionalLabel(wav, listOf(wav))
+        assertPlaysAudibly(wav.idString)
+        // 8,000 samples/s × 16 bits × 1 channel.
+        assertCacheQuality(wav.idString, "RAW · 128 кбит/с")
+    }
+
+    @Test
+    fun switchingWhileTheFormatIsPendingKeepsTheNewTrackAndItsLabels() {
+        val wav = track("road_pending")
+        val mp3 = track("road_mp3")
+        addToReserve(wav, mislabeledWav = true)
+        addToReserve(mp3)
+        goOffline()
+        val queue = listOf(wav, mp3)
+        playUntilProvisionalLabel(wav, queue)
+        play(mp3, queue)
+        assertPlaysAudibly(mp3.idString)
+        assertCacheQuality(mp3.idString, "MP3 · 192 кбит/с")
+        val position = vm.progress.value
+        waitUntil(8_000, "new track continues") { vm.progress.value > position + 1_000 }
+        assertCacheQuality(mp3.idString, "MP3 · 192 кбит/с")
     }
 
     @Test
@@ -212,15 +291,29 @@ class RoadFallbackInstrumentedTest {
                 get(controller) as TrackPreloadManager
             }
         }
-        preload.seedForTest(a.idString, STREAM, TrackPreloadManager.StreamQuality("mp3", 320))
         // This case is about a dropped connection; "Не прерывать музыку" would rightly switch to the copy at the
         // first stall of the live stream already, so it is off here (and back on afterwards)
         val settings = MainViewModel::class.java.getDeclaredField("settingsRepository").run {
             isAccessible = true
             get(vm) as SettingsRepository
         }
-        runBlocking { settings.setSmoothPlayback(false) }
-        smoothOff = settings
+        // AUTO intentionally reuses the 192 kb/s copy. EXCELLENT can start a better stream.
+        runBlocking {
+            val oldQuality = settings.soundQuality.first()
+            val oldSmooth = settings.smoothPlayback.first()
+            restoreSound = {
+                settings.setSoundQuality(oldQuality)
+                settings.setSmoothPlayback(oldSmooth)
+            }
+            settings.setSmoothPlayback(false)
+            settings.setSoundQuality(SoundQuality.EXCELLENT)
+        }
+        waitUntil(10_000, "excellent quality is active") {
+            var ready = false
+            instrumentation.runOnMainSync { ready = vm.deliverySnapshot().quality == SoundQuality.EXCELLENT }
+            ready
+        }
+        preload.seedForTest(a.idString, STREAM, TrackPreloadManager.StreamQuality("mp3", 320))
         // The earlier cases here cut the connection: the controller still counts the link as uneven and would
         // rightly play the copy. This case starts from a steady link.
         MainViewModel::class.java.getDeclaredField("playbackController").run {
@@ -233,9 +326,16 @@ class RoadFallbackInstrumentedTest {
             }.let { it.javaClass.getMethod("reset").invoke(it) }
         }
 
+        fun source(): DeliverySource {
+            var current = DeliverySource.UNKNOWN
+            instrumentation.runOnMainSync { current = vm.deliverySnapshot().source }
+            return current
+        }
         play(a, listOf(a))
         try {
-            waitUntil(30_000, "the stream plays") { vm.isPlaying.value && !vm.isBuffering.value && vm.streamQuality.value?.contains("320") == true }
+            waitUntil(30_000, "the stream plays") {
+                vm.isPlaying.value && !vm.isBuffering.value && source() == DeliverySource.STREAM
+            }
         } catch (e: AssertionError) {
             throw AssertionError("${e.message}: quality=${vm.streamQuality.value} playing=${vm.isPlaying.value} buffering=${vm.isBuffering.value} track=${vm.currentTrack.value?.idString}")
         }
@@ -244,10 +344,13 @@ class RoadFallbackInstrumentedTest {
 
         setNetwork(false)
 
-        waitUntil(90_000, "the copy took over") { vm.streamQuality.value?.contains("192") == true }
+        waitUntil(90_000, "the copy took over") {
+            source() == DeliverySource.CACHE && vm.streamQuality.value?.contains("192") == true
+        }
         val resumedAt = vm.progress.value
         assertTrue("goes on from where it was, not from the start: $beforeDrop -> $resumedAt", resumedAt >= beforeDrop)
         assertPlaysAudibly(a.idString)
+        assertCacheQuality(a.idString, "MP3 · 192 кбит/с")
     }
 
     private companion object {

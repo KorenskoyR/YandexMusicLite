@@ -158,7 +158,12 @@ class DeviceWake internal constructor(
             addAction(Intent.ACTION_SHUTDOWN)
         }
         runCatching {
-            ContextCompat.registerReceiver(context, systemReceiver, system, ContextCompat.RECEIVER_NOT_EXPORTED)
+            android.os.Trace.beginSection("YML.register.systemReceiver")
+            try {
+                ContextCompat.registerReceiver(context, systemReceiver, system, ContextCompat.RECEIVER_NOT_EXPORTED)
+            } finally {
+                android.os.Trace.endSection()
+            }
         }.onFailure { Log.w(TAG, "No listening for system wake signals", it) }
         updateVendorReceiverRegistration()
         scope.launch {
@@ -183,7 +188,12 @@ class DeviceWake internal constructor(
             if (vendors.countActions() == 0) return
             runCatching {
                 // Sent by the units' own system apps: from outside the app.
-                ContextCompat.registerReceiver(context, vendorReceiver, vendors, ContextCompat.RECEIVER_EXPORTED)
+                android.os.Trace.beginSection("YML.register.vendorReceiver")
+                try {
+                    ContextCompat.registerReceiver(context, vendorReceiver, vendors, ContextCompat.RECEIVER_EXPORTED)
+                } finally {
+                    android.os.Trace.endSection()
+                }
                 vendorReceiverRegistered = true
             }.onFailure { Log.w(TAG, "No listening for vendor wake signals", it) }
         } else {
@@ -327,21 +337,27 @@ object WakeRules {
         hasTelephony: Boolean = false
     ): Boolean {
         if (isAutomotive || !batteryPresent) return true
+        // OEMs can omit the chemistry, report "LiIon", or expose a dual-cell pack
+        // voltage. A real charge/discharge reading still identifies a mobile device.
+        // A modem alone is not enough: LTE head units can have a dummy battery.
+        val discharging = batteryStatus == BatteryManager.BATTERY_STATUS_DISCHARGING && batteryPlugged == 0
+        val charging = batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING && batteryPlugged > 0
+        if (batteryLevel in 1..100 && discharging) return false
+        val unpluggedWithModem = hasTelephony && batteryPlugged == 0
+        if (batteryLevel in 1..99 && (charging || unpluggedWithModem)) return false
         val normalizedTech = batteryTechnology?.trim()?.lowercase(Locale.ROOT)
         val telemetryOmitted = batteryLevel < 0 && batteryPlugged < 0
         val hasDynamicOrPhoneSignal = batteryLevel in 1..99 ||
             batteryPlugged == 0 ||
-            (hasTelephony && !isAutomotive) ||
+            hasTelephony ||
             (telemetryOmitted && (
                 batteryStatus == BatteryManager.BATTERY_STATUS_DISCHARGING ||
                     batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING
                 ))
-        val hasRealBattery = batteryPresent &&
-            voltageMv in 2500..4600 &&
+        val hasRealBattery = voltageMv in 2500..4600 &&
             normalizedTech in REAL_BATTERY_TECHNOLOGIES &&
             hasDynamicOrPhoneSignal
-        if (hasRealBattery) return false
-        return true
+        return !hasRealBattery
     }
 }
 

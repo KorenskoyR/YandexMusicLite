@@ -7,6 +7,8 @@ import com.korenskoy.yandexmusic.data.player.AudioFlow
 import com.korenskoy.yandexmusic.data.player.BoostConfig
 import com.korenskoy.yandexmusic.data.player.LoudnessBoostProcessor
 import com.korenskoy.yandexmusic.data.player.ReadThroughCacheDataSourceFactory
+import com.korenskoy.yandexmusic.data.player.RewindMediaSource
+import com.korenskoy.yandexmusic.data.player.FiniteMp3Extractors
 import com.korenskoy.yandexmusic.data.reserve.ProtectedCacheWindow
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -138,9 +140,9 @@ object PlayerModule {
         val cachedFactory = readThroughFactory(renewingFactory)
         // Encrypted tracks on the SD card are read through their own source; HTTP streams go through ReadThrough -> LinkRenewal -> Encraw
         val cardAware = CardAwareDataSourceFactory(cachedFactory, card)
-        val mediaSourceFactory = DefaultMediaSourceFactory(cardAware)
-            // A broken download is retried while the music plays on from what is ahead
+        val progressive = DefaultMediaSourceFactory(cardAware, FiniteMp3Extractors())
             .setLoadErrorHandlingPolicy(PlaybackBuffering.PatientLoadErrors())
+        val mediaSourceFactory = RewindMediaSource.Factory(progressive)
 
         return try {
             ExoPlayer.Builder(context, renderersFactory)

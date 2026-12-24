@@ -26,6 +26,7 @@ import com.korenskoy.yandexmusic.BuildConfig
 import com.korenskoy.yandexmusic.data.dto.GitHubReleaseDto
 import com.korenskoy.yandexmusic.di.UpdateClient
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -275,7 +276,8 @@ class GitHubUpdateManager @Inject constructor(
         val targetFile = File(updatesDir, APK_NAME)
         val activeCall = AtomicReference<Call?>(null)
         // The request is blocking: cancelling the job (the window was closed) must cut the active hop too.
-        val watcher = launch {
+        // Register cancellation before execute() can block, even when every IO worker is busy.
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
             } finally {
@@ -457,6 +459,8 @@ class GitHubUpdateManager @Inject constructor(
             if (method == "GET" && rangeFrom > 0L) builder.header("Range", "bytes=$rangeFrom-")
             val call = downloadClient.newCall(builder.build())
             activeCall.set(call)
+            // Cancellation may have run between the loop's first check and publishing this hop.
+            coroutineContext.ensureActive()
             val response = call.execute()
             if (response.code !in REDIRECT_CODES) return response
             val location = response.header("Location")

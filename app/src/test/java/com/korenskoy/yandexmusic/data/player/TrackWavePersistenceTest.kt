@@ -42,6 +42,9 @@ import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
+import com.korenskoy.yandexmusic.domain.repository.TrackEndSignal
+import com.korenskoy.yandexmusic.data.repository.TrackEndGate
+import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
@@ -117,6 +120,148 @@ class TrackWavePersistenceTest {
         }
         monitors.clear()
         shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun pausedSeeksRestoreLatestPositionOfSecondOccurrence() = runBlocking {
+        setNetworkOnline(false)
+        val queue = listOf("101", "102", "101").map { track(it).copy(localUri = "file:///$it.wav", durationMs = 180_000) }
+        val store = PlaybackStateStore(context, json)
+        store.save(PlaybackSnapshot(account.folderName, PlaylistSource.DEVICE.name, queue, "101", 22_000L, currentIndex = 2))
+        val first = createController()
+        assertTrue(awaitUntil { first.isSessionRestored.value && first.progress.value == 22_000L })
+        listOf(112_000L, 3_000L, 137_000L).forEach { first.seekTo(it) }
+        assertTrue(awaitUntil { store.load()?.positionMs == 137_000L })
+        first.controllerScope().cancel()
+        val restored = createController()
+        assertTrue(awaitUntil { restored.isSessionRestored.value && restored.progress.value == 137_000L })
+        assertEquals(2, restored.currentIndex.value)
+    }
+
+    @Test
+    fun finiteQueueResumesOfflineBeyondTheOldWindow() = runBlocking {
+        setNetworkOnline(false)
+        val queue = (1..260).map { track("$it").copy(localUri = "file:///$it.wav") }
+        val first = createController()
+        assertTrue(awaitUntil { first.isSessionRestored.value })
+        first.playTrack("6", queue, PlaylistSource.DEVICE, startPositionMs = 88_677)
+        val store = PlaybackStateStore(context, json)
+        assertTrue(awaitUntil { store.load()?.currentTrackId == "6" })
+        first.controllerScope().cancel()
+        val second = createController()
+        assertTrue(awaitUntil { second.isSessionRestored.value })
+        assertEquals(260, second.currentPlaylist.value.size)
+        assertEquals(5, second.currentIndex.value)
+        assertEquals(255, second.currentPlaylist.value.size - second.currentIndex.value)
+        assertEquals(queue, second.currentPlaylist.value)
+        assertTrue(awaitUntil { second.progress.value == 88_677L })
+        second.playNext()
+        assertTrue(awaitUntil { second.currentTrack.value?.idString == "7" })
+        setNetworkOnline(true)
+        assertEquals(queue, second.currentPlaylist.value)
+    }
+
+    @Test
+    fun duplicateEntryKeepsItsOwnIndexAcrossRestartAndNext() = runBlocking {
+        val list = (0 until 260).map {
+            val id = if (it == 5 || it == 205) "repeated" else it.toString()
+            track(id).copy(title = "Part $it", localUri = "file:///$it.wav")
+        }
+        val first = createController()
+        assertTrue(awaitUntil { first.isSessionRestored.value })
+        first.playTrack("204", list, PlaylistSource.DEVICE)
+        first.playNext()
+        val store = PlaybackStateStore(context, json)
+        assertTrue(awaitUntil { store.load()?.resolveIndex() == 205 })
+        first.controllerScope().cancel()
+        val second = createController()
+        assertTrue(awaitUntil { second.isSessionRestored.value })
+        assertEquals(205, second.currentIndex.value)
+        assertEquals("Part 205", second.currentTrack.value?.title)
+        second.playNext()
+        assertEquals("206", second.currentTrack.value?.idString)
+        second.playPrev()
+        assertEquals(205, second.currentIndex.value)
+    }
+
+    @Test
+    fun shuffledQueueKeepsEveryCopyAndRestoresOriginalOrder() = runBlocking {
+        val list = (0 until 260).map {
+            val id = if (it == 5 || it == 205) "repeated" else it.toString()
+            track(id).copy(localUri = "file:///$id.wav")
+        }
+        val first = createController()
+        assertTrue(awaitUntil { first.isSessionRestored.value })
+        first.playTrack("repeated", list, PlaylistSource.DEVICE)
+        first.toggleShuffle()
+        val shuffled = first.currentPlaylist.value
+        assertEquals(260, shuffled.size)
+        val store = PlaybackStateStore(context, json)
+        assertTrue(awaitUntil { store.load()?.shuffled == true })
+        first.controllerScope().cancel()
+        val second = createController()
+        assertTrue(awaitUntil { second.isSessionRestored.value })
+        assertEquals(shuffled, second.currentPlaylist.value)
+        second.toggleShuffle()
+        assertEquals(list, second.currentPlaylist.value)
+        assertEquals(5, second.currentIndex.value)
+    }
+
+    @Test
+    fun lastTrackWaitsForNaturalEndAndPausesOnce() = runBlocking {
+        val player = FakePlayerRepository()
+        val controller = createController(player = player)
+        assertTrue(awaitUntil { controller.isSessionRestored.value })
+        controller.playTrack("900", listOf(track("900").copy(localUri = "file:///900.wav")), PlaylistSource.SEARCH)
+        assertTrue(awaitUntil { player.isPlaying.value })
+        val gate = TrackEndGate()
+        val stale = gate.offer("900", 2900) { true }
+        gate.reset()
+        player.trackEndedEvent.emit(gate.offer("900", 2500) { true })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(player.isPlaying.value && !gate.handled)
+        player.trackEndedEvent.emit(stale)
+        player.trackEndedEvent.emit(gate.offer("900", 0) { true })
+        player.trackEndedEvent.emit(gate.offer("900", 0) { true })
+        assertTrue(awaitUntil { !player.isPlaying.value })
+        assertEquals(1, player.pauses)
+        assertTrue(gate.handled)
+    }
+
+    @Test
+    fun switchingFromOffToAllWhileWaitingAllowsCrossfadeToFirstTrack() = runBlocking {
+        val player = FakePlayerRepository()
+        val controller = createController(player = player)
+        assertTrue(awaitUntil { controller.isSessionRestored.value })
+        val songs = listOf("901", "902").map { track(it).copy(localUri = "file:///$it.wav") }
+        controller.playTrack("902", songs, PlaylistSource.SEARCH)
+        assertTrue(awaitUntil { player.currentTrackId.value == "902" })
+        val gate = TrackEndGate()
+        player.trackEndedEvent.emit(gate.offer("902", 2900) { true })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(!gate.handled && player.isPlaying.value)
+        controller.setRepeatMode(RepeatMode.ALL)
+        player.trackEndedEvent.emit(gate.offer("902", 2100) { true })
+        assertTrue(awaitUntil { player.currentTrackId.value == "901" })
+        assertTrue(gate.handled && player.isPlaying.value)
+    }
+
+    @Test
+    fun sleepTimerConsumesOnlyRemainingTimeAndNeverAdvances() = runBlocking {
+        val player = FakePlayerRepository()
+        val controller = createController(player = player)
+        assertTrue(awaitUntil { controller.isSessionRestored.value })
+        val songs = listOf("903", "904").map { track(it).copy(localUri = "file:///$it.wav") }
+        controller.playTrack("903", songs, PlaylistSource.SEARCH)
+        assertTrue(awaitUntil { player.isPlaying.value })
+        controller.setSleepAtEndOfTrack()
+        val gate = TrackEndGate()
+        player.trackEndedEvent.emit(gate.offer("903", 812) { true })
+        assertTrue(awaitUntil { player.fadeMs != null })
+        assertEquals(812L, player.fadeMs)
+        player.trackEndedEvent.emit(gate.offer("903", 0) { true })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("903", player.currentTrackId.value)
     }
 
     private fun track(id: String) = TrackDetailsDto(id = JsonPrimitive(id), title = "Track $id")
@@ -569,7 +714,7 @@ class TrackWavePersistenceTest {
         override val isBuffering = MutableStateFlow(false)
         override val soundingTrackId = MutableStateFlow<String?>(null)
         override val progress = MutableStateFlow(0L)
-        override val trackEndedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        override val trackEndedEvent = MutableSharedFlow<TrackEndSignal>(extraBufferCapacity = 4)
         override val prepareNextTrackEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipNextEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipPrevEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
@@ -584,8 +729,10 @@ class TrackWavePersistenceTest {
         override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) = Unit
         override fun setTrackGains(gains: Map<String, Float>) = Unit
         override fun dropStandby() = Unit
-        override fun pause() { isPlaying.value = false }
-        override fun fadeOutAndPause(durationMs: Long) { isPlaying.value = false }
+        var pauses = 0
+        override fun pause() { pauses++; isPlaying.value = false }
+        var fadeMs: Long? = null
+        override fun fadeOutAndPause(durationMs: Long) { fadeMs = durationMs; isPlaying.value = false }
         override fun resume(): Boolean = if (currentTrackId.value != null) { isPlaying.value = true; true } else false
         override fun seekTo(position: Long) { progress.value = position }
         override fun setDucked(ducked: Boolean) = Unit

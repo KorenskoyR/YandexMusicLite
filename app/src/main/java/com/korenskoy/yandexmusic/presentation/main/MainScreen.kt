@@ -61,6 +61,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.korenskoy.yandexmusic.presentation.hifi.behindPlayer
+import com.korenskoy.yandexmusic.presentation.hifi.remoteFocus
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -94,6 +96,7 @@ import com.korenskoy.yandexmusic.presentation.main.components.MiniPlayer
 import com.korenskoy.yandexmusic.presentation.main.components.TrackMenuLauncher
 import com.korenskoy.yandexmusic.presentation.player.FullScreenPlayer
 import com.korenskoy.yandexmusic.presentation.player.QualityDetailsDialog
+import com.korenskoy.yandexmusic.presentation.player.DeliveryDetailsDialog
 import com.korenskoy.yandexmusic.presentation.player.playerSourceLabelRes
 import com.korenskoy.yandexmusic.presentation.radio.RadioViewModel
 import com.korenskoy.yandexmusic.presentation.update.UpdateViewModel
@@ -142,7 +145,7 @@ fun MainScreen(
     val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
     val favoriteStationIds by radioVm.favoriteStationIds.collectAsStateWithLifecycle()
     val streamQuality by viewModel.streamQuality.collectAsStateWithLifecycle()
-    val linkState by viewModel.linkState.collectAsStateWithLifecycle()
+    val linkState by viewModel.deliveryLevel.collectAsStateWithLifecycle()
     val catalogStack by catalogVm.stack.collectAsStateWithLifecycle()
     val likedAlbumIds by catalogVm.likedAlbumIds.collectAsStateWithLifecycle()
     val likedArtistIds by catalogVm.likedArtistIds.collectAsStateWithLifecycle()
@@ -163,6 +166,7 @@ fun MainScreen(
     // The tab chosen in this session; before any choice, the one the settings open on
     var chosenTab by rememberSaveable { mutableStateOf<MainTab?>(null) }
     var previousTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    val hideCarTab by viewModel.hideCarTab.collectAsStateWithLifecycle()
     val startTab by viewModel.startTab.collectAsStateWithLifecycle()
     val currentTab = chosenTab ?: startTab ?: MainTab.HOME
     val tabKnown = chosenTab != null || startTab != null
@@ -378,7 +382,7 @@ fun MainScreen(
         LocalHiFiLite provides lite,
         LocalArtworkTint provides appTint
     ) {
-        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        SharedTransitionLayout(modifier = Modifier.fillMaxSize().remoteFocus()) {
             val sharedScope = this
             Box(modifier = Modifier.fillMaxSize()) {
                 // One living background under every tab: stops rendering beneath CAR or expanded full player
@@ -397,7 +401,7 @@ fun MainScreen(
                             fadeOut(HiFiMotion.quick())
                     },
                     label = "tabs",
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().behindPlayer(isPlayerExpanded)
                 ) { tab ->
                     tabStates.SaveableStateProvider(tab.route) {
                         // An artist or album page covers the tab until Back (or another tab) closes it. Pages
@@ -474,7 +478,7 @@ fun MainScreen(
                     exit = fadeOut(HiFiMotion.quick()),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().behindPlayer(isPlayerExpanded)) {
                         val mini: @Composable () -> Unit = {
                             val track = currentTrack
                             if (showMini && track != null) {
@@ -502,6 +506,7 @@ fun MainScreen(
                         if (singleRowDock) {
                             DockScrim(Modifier.align(Alignment.BottomCenter))
                             FloatingGlassDock(
+                                hideCarTab = hideCarTab,
                                 currentRoute = currentTab.route,
                                 onNavigate = { chosenTab = it },
                                 modifier = Modifier
@@ -525,7 +530,7 @@ fun MainScreen(
                                     mini()
                                     Spacer(modifier = Modifier.height(10.dp))
                                 }
-                                FloatingGlassBottomBar(currentRoute = currentTab.route, onNavigate = { chosenTab = it })
+                                FloatingGlassBottomBar(hideCarTab = hideCarTab, currentRoute = currentTab.route, onNavigate = { chosenTab = it })
                             }
                         }
                     }
@@ -540,6 +545,7 @@ fun MainScreen(
                     val track = currentTrack
                     if (track != null) {
                         PlayerHost(
+                            expanded = isPlayerExpanded,
                             track = track,
                             now = now,
                             favoriteStationIds = favoriteStationIds,
@@ -640,6 +646,7 @@ private fun catalogTransition(forward: Boolean, lite: Boolean): ContentTransform
 @Suppress("ModifierParameter")
 @Composable
 private fun PlayerHost(
+    expanded: Boolean,
     track: TrackDetailsDto,
     now: NowPlaying,
     favoriteStationIds: Set<String>,
@@ -669,11 +676,16 @@ private fun PlayerHost(
     val isOriginalVersion by viewModel.isOriginalVersion.collectAsStateWithLifecycle()
     val showRepeatAndShuffle = com.korenskoy.yandexmusic.data.player.PlaybackQueue.supportsRepeatAndShuffle(now.source, track.isRadio)
     val stationId = track.idString.removePrefix("radio_")
+    var showDelivery by remember { mutableStateOf(false) }
+    if (showDelivery) {
+        DeliveryDetailsDialog(viewModel::deliverySnapshot) { showDelivery = false }
+    }
     FullScreenPlayer(
+        expanded = expanded,
         track = track,
         coverOnRight = steeringWheelOnLeft,
         isPlaying = now.isPlaying,
-        isLiked = if (track.isRadio) stationId in favoriteStationIds else track.idString in now.likedTrackIds,
+        isLiked = if (track.isRadio) stationId in favoriteStationIds else track.likeKey in now.likedTrackIds,
         progress = progress,
         queue = queue,
         sourceLabel = playerSourceLabelRes(now.source, track.isRadio)?.let { stringResource(it) }.orEmpty(),
@@ -703,6 +715,7 @@ private fun PlayerHost(
         onDownload = { viewModel.downloadTrack(track) },
         onRemoveDownload = { viewModel.removeTrackFromDevice(track) },
         onQualityClick = onQualityClick,
+        onDeliveryClick = { showDelivery = true },
         repeatMode = repeatMode,
         onCycleRepeat = viewModel::cycleRepeatMode,
         shuffled = shuffled,

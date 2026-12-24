@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -240,10 +241,12 @@ private fun StationRow(u: Scale, station: RadioStation, onAir: Boolean, favourit
         val heartLabel = stringResource(if (favourite) R.string.car_station_unfavourite_cd else R.string.car_station_favourite_cd, station.name)
         Box(
             Modifier
-                .size(u(56f))
-                .hifiGlass(CircleShape)
                 .clickable(role = Role.Button, onClickLabel = heartLabel, onClick = onToggle)
-                .semantics { contentDescription = heartLabel },
+                .semantics { contentDescription = heartLabel }
+                // Reserve the entire touch target before the weighted play row takes the remaining width.
+                .minimumInteractiveComponentSize()
+                .size(u(56f))
+                .hifiGlass(CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(

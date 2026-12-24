@@ -394,7 +394,7 @@ private fun OnAirCard(
                 }
             }
             Spacer(Modifier.weight(1f))
-            GlassCircleButton(onClick = onToggleFavorite, contentDescription = stringResource(R.string.cd_v_izbrannoe)) {
+            GlassCircleButton(onClick = onToggleFavorite, contentDescription = favoriteAction(isFavorite)) {
                 Icon(if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, contentDescription = null, tint = if (isFavorite) HiFi.Love else Color.White, modifier = Modifier.size(18.dp))
             }
         }
@@ -535,6 +535,10 @@ private fun TuningWindow(selected: RadioStation, stations: List<RadioStation>, o
 }
 
 @Composable
+private fun favoriteAction(isFavorite: Boolean): String =
+    stringResource(if (isFavorite) R.string.notification_station_unfavorite else R.string.cd_v_izbrannoe)
+
+@Composable
 private fun StationRow(
     station: RadioStation,
     isCurrent: Boolean,
@@ -565,7 +569,7 @@ private fun StationRow(
         Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggleFavorite), contentAlignment = Alignment.Center) {
             Icon(
                 if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = stringResource(R.string.cd_v_izbrannoe),
+                contentDescription = favoriteAction(isFavorite),
                 tint = if (isFavorite) palette.love else palette.textPrimary.copy(alpha = 0.75f),
                 modifier = Modifier.size(20.dp)
             )

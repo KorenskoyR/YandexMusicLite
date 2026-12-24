@@ -14,7 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.IntSize
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.presentation.hifi.ArtworkTint
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.LocalArtworkTint
@@ -69,7 +69,7 @@ class HomeScreenTest {
                 YandexMusicTheme {
                     CompositionLocalProvider(
                         LocalArtworkTint provides tint,
-                        LocalLinkState provides LinkState.GOOD
+                        LocalLinkState provides DeliveryLevel.GOOD
                     ) {
                         Box(Modifier.fillMaxSize()) {
                             HiFiBackdrop(tint = tint)

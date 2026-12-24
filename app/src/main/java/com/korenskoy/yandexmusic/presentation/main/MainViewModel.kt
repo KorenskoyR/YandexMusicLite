@@ -148,7 +148,8 @@ class MainViewModel @Inject constructor(
 
     // Library and charts live in the process-wide LibraryRepository (single-flight, incremental sync)
     val tracks: StateFlow<List<TrackDetailsDto>> = libraryRepository.likedTracks
-    val likedTrackIds: StateFlow<Set<String>> = libraryRepository.likedIds
+    val likedParts: StateFlow<List<TrackDetailsDto>> = libraryRepository.likedParts
+    val likedTrackIds: StateFlow<Set<String>> = reactions.likedTrackIds
 
     /** Albums in the collection (marked here or in the official app). */
     val likedAlbums: StateFlow<List<AlbumDto>> = albums.albums
@@ -256,6 +257,8 @@ class MainViewModel @Inject constructor(
     val steeringWheelOnLeft: StateFlow<Boolean> = settingsRepository.steeringWheelOnLeft
         .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsRepository.DEFAULT_STEERING_WHEEL_ON_LEFT)
     val linkState = playbackController.linkState
+    val deliveryLevel = playbackController.deliveryLevel
+    fun deliverySnapshot() = playbackController.deliverySnapshot()
 
     // endregion
 
@@ -294,6 +297,9 @@ class MainViewModel @Inject constructor(
     val trackMessages: SharedFlow<UiMessage> = _trackMessages
 
     init {
+        reactions.albumLikeFailed
+            .onEach { _trackMessages.tryEmit(UiMessage(R.string.album_like_failed)) }
+            .launchIn(viewModelScope)
         // «Скачать всю коллекцию» finished short of the collection: how many cannot be downloaded and why
         viewModelScope.launch {
             downloadScheduler.downloadAllOutcomes.collect { outcome ->
@@ -690,6 +696,7 @@ class MainViewModel @Inject constructor(
 
     val swipeToCloseMiniPlayer: StateFlow<Boolean> = settingsRepository.swipeToCloseMiniPlayer
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val hideCarTab = settingsRepository.hideCarTab.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val carClock: StateFlow<Boolean> = settingsRepository.carClock
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val carUnderCover: StateFlow<CarUnderCover> = settingsRepository.carUnderCover

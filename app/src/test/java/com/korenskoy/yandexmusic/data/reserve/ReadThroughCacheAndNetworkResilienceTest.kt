@@ -2,11 +2,20 @@ package com.korenskoy.yandexmusic.data.reserve
 
 import android.app.Application
 import android.net.Uri
+import okio.buffer
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.extractor.DefaultExtractorInput
+import androidx.media3.extractor.DiscardingTrackOutput
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.test.core.app.ApplicationProvider
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
@@ -275,6 +284,165 @@ class ReadThroughCacheAndNetworkResilienceTest {
         override fun setDefaultAccountUid(uid: String?) = Unit
     }
 
+    @Test fun mp3LastFrameBeforeSeek() = extractorStopsEarly(320, 1044)
+    @Test fun originalMirrorWithoutPreloadMetadataIsCaptured() = extractorStopsEarly(320, 1044, original = true)
+    @Test fun mp3TrailingTagsBeforeSeek() = extractorStopsEarly(192, 60 * 1024)
+    @Test fun mp3CloseBeforeTrailingTagsArrive() = extractorStopsEarly(320, 60 * 1024, true)
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun extractorStopsEarly(rate: Int, trailing: Int, closeEarly: Boolean = false, original: Boolean = false) {
+        val bytes = validFlac(440_021)
+        "ID3".toByteArray().copyInto(bytes)
+        val id = "tail_$rate"
+        val url = if (original) "https://cdn.jsdelivr.net/gh/fcensor-data/test/$id.mp3" else "https://cdn.example/$id.mp3"
+        val readingTags = java.util.concurrent.CountDownLatch(1)
+        val releaseTags = java.util.concurrent.CountDownLatch(1)
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            requests.incrementAndGet()
+            val body = object : okhttp3.ResponseBody() {
+                override fun contentType(): okhttp3.MediaType? = null
+                override fun contentLength() = bytes.size.toLong()
+                private val payload = object : okio.ForwardingSource(okio.Buffer().write(bytes)) {
+                    var left = (bytes.size - trailing).toLong()
+                    override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                        if (!closeEarly) return super.read(sink, byteCount)
+                        if (left > 0) {
+                            val n = super.read(sink, minOf(left, byteCount))
+                            left -= n
+                            return n
+                        }
+                        readingTags.countDown()
+                        check(releaseTags.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        return super.read(sink, byteCount)
+                    }
+                }.buffer()
+                override fun source() = payload
+            }
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("test").body(body).header("Content-Length", bytes.size.toString()).build()
+        }.build()
+        val source = com.korenskoy.yandexmusic.data.player.OkHttpStreamDataSource.Factory(http)
+        val (factory, reserve, preload) = newReadThroughEnv(source)
+        if (!original) preload.rememberQuality(id, listOf(url), TrackPreloadManager.StreamQuality("mp3", rate))
+        val ds = factory.createDataSource()
+        val spec = DataSpec.Builder().setKey(id).setUri(Uri.parse(url)).build()
+        ds.open(spec)
+        try {
+            val received = ByteArray(bytes.size)
+            var pos = 0
+            fun readTo(end: Int) {
+                while (pos < end) {
+                    val n = ds.read(received, pos, minOf(3319, end - pos))
+                    assertTrue(n > 0)
+                    pos += n
+                }
+            }
+            readTo(bytes.size - trailing)
+            if (closeEarly) {
+                assertTrue(readingTags.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                ds.close()
+                assertFalse(reserve.has(id))
+                releaseTags.countDown()
+            }
+            assertTrue("complete before the first rewind", waitFor { reserve.has(id) })
+            assertEquals(original, reserve.qualityOf(id)?.original)
+            assertArrayEquals(bytes, reserve.fileOf(id)!!.readBytes())
+            if (!closeEarly) {
+                readTo(bytes.size)
+                assertArrayEquals(bytes, received)
+            }
+            assertEquals(1, requests.get())
+        } finally {
+            releaseTags.countDown()
+            ds.close()
+        }
+    }
+
+    @Test fun resumeMp3AtTenPercent() = interrupted("mp3", 10)
+    @Test fun resumeMp3AtHalf() = interrupted("mp3", 50)
+    @Test fun resumeMp3AtNinetyNinePercent() = interrupted("mp3", 99)
+    @Test fun resumeFlacAtTenPercent() = interrupted("flac", 10)
+    @Test fun resumeFlacAtHalf() = interrupted("flac", 50)
+    @Test fun resumeFlacAtNinetyNinePercent() = interrupted("flac", 99)
+
+    @Test fun unsafeContinuationIsDiscarded() {
+        for (reason in listOf("absent", "weak", "changed", "gap", "total", "owner", "quality", "encoding", "generation")) {
+            interrupted("mp3", 50, reason)
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun interrupted(codec: String, percent: Int, reject: String = "") {
+        val bytes = validFlac(99_997)
+        if (codec == "mp3") "ID3".toByteArray().copyInto(bytes)
+        val cut = bytes.size * percent / 100
+        val id = "resume_${codec}_${percent}_$reject"
+        val url = "https://cdn.example/$id.$codec"
+        val ranges = mutableListOf<String?>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val range = chain.request().header("Range")
+            ranges += range
+            val start = if (range == null) 0 else cut
+            val end = if (range == null) cut else bytes.size
+            val body = object : okhttp3.ResponseBody() {
+                override fun contentType(): okhttp3.MediaType? = null
+                override fun contentLength() = (bytes.size - start).toLong()
+                override fun source() = okio.Buffer().write(bytes, start, end - start)
+            }
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(if (range == null) 200 else 206).message("test").body(body)
+                .header("Content-Length", body.contentLength().toString())
+                .apply {
+                    if (reject != "absent") header("ETag", when {
+                        reject == "weak" -> "W/\"A\""
+                        reject == "changed" && start > 0 -> "\"B\""
+                        else -> "\"A\""
+                    })
+                    if (start > 0) {
+                        val offset = if (reject == "gap") start + 1 else start
+                        val size = if (reject == "total") bytes.size + 1 else bytes.size
+                        header("Content-Range", "bytes $offset-${bytes.lastIndex}/$size")
+                        if (reject == "encoding") header("Content-Encoding", "br")
+                    }
+                }.build()
+        }.build()
+        val source = com.korenskoy.yandexmusic.data.player.OkHttpStreamDataSource.Factory(http)
+        var user: String? = null
+        val (factory, reserve, preload) = newReadThroughEnv(source, account = { user })
+        val quality = TrackPreloadManager.StreamQuality(codec, 192)
+        preload.rememberQuality(id, listOf(url), quality)
+        val ds = factory.createDataSource()
+        val spec = DataSpec.Builder().setKey(id).setUri(Uri.parse(url)).build()
+        ds.open(spec)
+        val received = ByteArray(bytes.size)
+        var offset = 0
+        try {
+            while (offset < bytes.size) {
+                val n = ds.read(received, offset, bytes.size - offset)
+                if (n < 0) break
+                offset += n
+            }
+            throw AssertionError("missing transport error")
+        } catch (_: java.io.IOException) {
+            assertEquals(cut, offset)
+        } finally {
+            ds.close()
+        }
+        assertFalse(reserve.has(id))
+        if (reject == "generation") runBlocking { reserve.clear() }
+        if (reject == "quality") preload.rememberQuality(id, listOf(url), TrackPreloadManager.StreamQuality(codec, 320))
+        if (reject == "owner") user = "other"
+        ds.open(spec.subrange(offset.toLong()))
+        val rest = try { readFully(ds) } finally { ds.close() }
+        assertArrayEquals(bytes, received.copyOf(offset) + rest)
+        assertEquals(listOf(null, "bytes=$cut-"), ranges)
+        assertTrue("lock $id", waitFor { reserve.tryAcquireWrite(id) })
+        reserve.releaseWrite(id)
+        assertEquals(id, reject.isEmpty(), reserve.has(id))
+        if (reject.isEmpty()) assertArrayEquals(bytes, reserve.fileOf(id)!!.readBytes())
+    }
+
     private fun validFlac(size: Int = 8192): ByteArray = ByteArray(size) { ((it * 17) and 0xFF).toByte() }.apply {
         this[0] = 'f'.code.toByte()
         this[1] = 'L'.code.toByte()
@@ -285,12 +453,13 @@ class ReadThroughCacheAndNetworkResilienceTest {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun newReadThroughEnv(
         upstream: DataSource.Factory,
-        limitBytes: Long = 10L * 1024 * 1024
+        limitBytes: Long = 10L * 1024 * 1024,
+        account: () -> String? = { null }
     ): Triple<ReadThroughCacheDataSourceFactory, RoadReserve, TrackPreloadManager> {
         val app: Application = ApplicationProvider.getApplicationContext()
         File(app.cacheDir, "road_reserve").deleteRecursively()
         val client = OkHttpClient()
-        val reserve = RoadReserve(app, client, Json { ignoreUnknownKeys = true })
+        val reserve = RoadReserve(app, client, Json { ignoreUnknownKeys = true }, accountId = account)
         val downloads = TrackDownloadManager(app, client, lazyInit = false)
         val api = retrofit2.Retrofit.Builder().baseUrl("https://localhost/").build().create(YandexMusicApi::class.java)
         val preload = TrackPreloadManager(api, downloads, client, stubAuth(), SoundMode(flowOf(false), {}, { true }))
@@ -338,6 +507,163 @@ class ReadThroughCacheAndNetworkResilienceTest {
         reserve.releaseWrite("101")
         val leftovers = File(reserve.tempDirPath().toString()).listFiles { _, name -> name.endsWith(".part") }.orEmpty()
         assertTrue("No .part files may remain after commit", leftovers.isEmpty())
+    }
+
+    @Test
+    fun completeMp4IsCachedWhenExtractorFinishesOnTheLastSample() = verifyMp4Capture(0)
+
+    @Test
+    fun mp4With488TrailingBytesIsCachedWhole() = verifyMp4Capture(488)
+
+    @Test
+    fun shortReadsPreserveOffsetsAndNeverPublishATruncatedMp4() {
+        val audio = checkNotNull(javaClass.getResourceAsStream("/audio/cache-short-flac.mp4")).use { it.readBytes() }
+        var reads = 0
+        val factory = DataSource.Factory {
+            val src = ByteArrayDataSource(audio)
+            object : DataSource by src {
+                override fun open(dataSpec: DataSpec) = src.open(dataSpec) + 488
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    reads++
+                    return src.read(buffer, offset, minOf(length, 173))
+                }
+            }
+        }
+        val (tee, reserve, preload) = newReadThroughEnv(factory)
+        val url = "https://cdn.example/short.mp4"
+        preload.rememberQuality("short", listOf(url), TrackPreloadManager.StreamQuality("flac-mp4", 1411))
+        val ds = tee.createDataSource()
+        val spec = DataSpec.Builder().setUri(url).setKey("short").build()
+        for (limit in listOf(100, audio.size)) {
+            ds.open(spec)
+            val actual = ByteArray(limit + 2) { -1 }
+            var pos = 0
+            while (pos < limit) {
+                assertEquals(0, ds.read(actual, 1, 0))
+                val n = ds.read(actual, 1 + pos, minOf(limit - pos, 37))
+                assertTrue(n in 1..minOf(limit - pos, 37))
+                pos += n
+            }
+            assertArrayEquals(byteArrayOf(-1) + audio.copyOf(limit) + byteArrayOf(-1), actual)
+            val beforeClose = reads
+            ds.close()
+            assertEquals(beforeClose, reads)
+            assertTrue(waitFor { reserve.tryAcquireWrite("short") })
+            reserve.releaseWrite("short")
+            assertFalse(reserve.has("short"))
+        }
+    }
+
+    private fun verifyMp4Capture(tailSize: Int) {
+        // Original 650 ms synthetic tone, FLAC in a fast-start MP4. No account or network required.
+        val audio = checkNotNull(javaClass.getResourceAsStream("/audio/cache-short-flac.mp4")).use { it.readBytes() }
+        val tail = if (tailSize == 0) byteArrayOf() else java.nio.ByteBuffer.allocate(tailSize)
+            .putInt(tailSize).putInt(0x66726565).array() // ISO BMFF free box after the audio samples
+        val payload = audio + tail
+        val url = "https://cdn.example/complete.mp4"
+        val (factory, reserve, preload) = newReadThroughEnv(DataSource.Factory { ByteArrayDataSource(payload) })
+        preload.rememberQuality("complete", listOf(url), TrackPreloadManager.StreamQuality("flac-mp4", 1411))
+        val ds = factory.createDataSource()
+        val extractor = Mp4Extractor(DefaultSubtitleParserFactory())
+        try {
+            val size = ds.open(DataSpec.Builder().setUri(url).setKey("complete").build())
+            val input = DefaultExtractorInput(ds, 0, size)
+            extractor.init(object : ExtractorOutput {
+                override fun track(id: Int, type: Int) = DiscardingTrackOutput()
+                override fun endTracks() = Unit
+                override fun seekMap(seekMap: SeekMap) = Unit
+            })
+            val seek = PositionHolder()
+            var result = Extractor.RESULT_CONTINUE
+            while (result == Extractor.RESULT_CONTINUE) result = extractor.read(input, seek)
+            assertEquals(Extractor.RESULT_END_OF_INPUT, result)
+            assertEquals(audio.size.toLong(), input.position)
+        } finally {
+            ds.close()
+            extractor.release()
+        }
+        assertTrue("MP4 extractor may not issue one more read at EOF", waitFor { reserve.has("complete") })
+        assertArrayEquals(payload, reserve.fileOf("complete")!!.readBytes())
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun exactSizeIsRequiredWithoutEndOfInputAndUnknownSizeRequiresEndOfInput() {
+        val payload = validFlac()
+        fun checkCapture(
+            id: String, length: Long, bytes: Int, askForEnd: Boolean, expected: Boolean, range: String? = null
+        ) {
+            val url = "https://cdn.example/$id.flac"
+            val (factory, reserve, preload) = newReadThroughEnv(DataSource.Factory {
+                val upstream = ByteArrayDataSource(payload)
+                object : DataSource by upstream {
+                    override fun getResponseHeaders() =
+                        if (range == null) emptyMap() else mapOf("content-range" to listOf(range))
+
+                    override fun open(dataSpec: DataSpec): Long {
+                        upstream.open(dataSpec)
+                        return length
+                    }
+                }
+            })
+            preload.rememberQuality(id, listOf(url), TrackPreloadManager.StreamQuality("flac", 1411))
+            val ds = factory.createDataSource()
+            ds.open(DataSpec.Builder().setUri(url).setKey(id).build())
+            try {
+                assertEquals(bytes, ds.read(ByteArray(bytes), 0, bytes))
+                if (askForEnd) assertEquals(C.RESULT_END_OF_INPUT, ds.read(ByteArray(1), 0, 1))
+            } finally {
+                ds.close()
+            }
+            assertTrue(waitFor { reserve.tryAcquireWrite(id) })
+            reserve.releaseWrite(id)
+            assertEquals(id, expected, reserve.has(id))
+            if (expected) assertArrayEquals(payload, reserve.fileOf(id)!!.readBytes())
+        }
+        val size = payload.size
+        checkCapture("short", size.toLong(), size - 1, askForEnd = false, expected = false)
+        checkCapture("unknown", -1, size, askForEnd = false, expected = false)
+        checkCapture("untilEnd", -1, size, askForEnd = true, expected = true)
+        checkCapture("earlyEnd", size + 1L, size, askForEnd = true, expected = false)
+        checkCapture("overrun", size - 1L, size, askForEnd = true, expected = false)
+        checkCapture("part", size.toLong(), size, false, false, "bytes 0-${size - 1}/${size + 1}")
+        checkCapture("full", size.toLong(), size, false, true, "bytes 0-${size - 1}/$size")
+        checkCapture("exact", size.toLong(), size, askForEnd = false, expected = true)
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun aRedirectKeepsTheExactQualityEvenWhenAnotherVariantWasPreloaded() {
+        val initial = "https://example.test/stream"
+        val final = Uri.parse("https://cdn.example.test/audio")
+        val payload = validFlac()
+        val (factory, reserve, preload) = newReadThroughEnv(DataSource.Factory {
+            object : DataSource by ByteArrayDataSource(payload) {
+                override fun getUri(): Uri = final
+            }
+        })
+        val actual = TrackPreloadManager.StreamQuality("flac", 1411)
+        preload.rememberQuality("redirect", listOf(initial), actual)
+        preload.rememberQuality("redirect", listOf("https://example.test/later"), TrackPreloadManager.StreamQuality("mp3", 320))
+        val ds = factory.createDataSource()
+        ds.open(DataSpec.Builder().setUri(initial).setKey("redirect").build())
+        try {
+            assertArrayEquals(payload, readFully(ds))
+        } finally {
+            ds.close()
+        }
+        assertTrue(waitFor { reserve.has("redirect") })
+        assertEquals(actual, reserve.qualityOf("redirect"))
+    }
+
+    @Test
+    fun longQueueRetainsMetadataOfTheCurrentAndImmediateNeighbours() {
+        val window = ProtectedCacheWindow()
+        val tracks = (1..260).map { TrackDetailsDto(id = JsonPrimitive(it.toString()), title = "Song $it") }
+        window.updateWindow(tracks, tracks[5], emptyList())
+        for (index in 2..7) {
+            assertEquals(tracks[index], window.trackMeta(tracks[index].idString))
+        }
     }
 
     @Test

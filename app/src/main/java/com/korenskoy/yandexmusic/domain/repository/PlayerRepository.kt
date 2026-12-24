@@ -28,6 +28,13 @@ data class PlaybackFailure(
     val streamHost: String? = null
 )
 
+/**
+ * An offer to start a crossfade (positive remaining time) or a natural end (zero).
+ * The controller accepts on the player thread, after consulting the latest queue.
+ * Ignoring an offer leaves the natural end armed.
+ */
+class TrackEndSignal(val trackId: String, val remainingMs: Long, val accept: () -> Boolean)
+
 interface PlayerRepository {
     val currentTrackId: StateFlow<String?>
     /** True while the user intends playback (playWhenReady), including buffering — drives the Play/Pause icon. */
@@ -37,7 +44,7 @@ interface PlayerRepository {
     /** The track one actually hears now: during a crossfade's wait still the previous one; null in silence. */
     val soundingTrackId: StateFlow<String?>
     val progress: StateFlow<Long>
-    val trackEndedEvent: Flow<Unit>
+    val trackEndedEvent: Flow<TrackEndSignal>
     val prepareNextTrackEvent: Flow<Unit>
     val skipNextEvent: Flow<Unit>
     val skipPrevEvent: Flow<Unit>
@@ -99,6 +106,8 @@ interface PlayerRepository {
     /** Resumes the loaded item. Returns false when nothing is loaded and the caller must start the track itself. */
     fun resume(): Boolean
     fun seekTo(position: Long)
+    /** Reopen the same item on a complete local copy, keeping the queue and play/pause intent. */
+    fun seekOnCopy(position: Long, uri: String): Boolean = false
     fun setDucked(ducked: Boolean)
     /** 0 disables crossfading: tracks switch immediately and play to their natural end. */
     fun setCrossfadeDuration(durationMs: Long)

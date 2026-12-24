@@ -65,6 +65,20 @@ class PlaybackJournalAndCrashLogTest {
     }
 
     @Test
+    fun crashLogDoesNotLabelWaveCountsAndLinkReasonsAsDurations() {
+        val journal = PlaybackJournal(now = { now })
+        journal.record(PlaybackJournal.Kind.WAVE_BATCH, valueMs = 5, count = 2)
+        journal.record(PlaybackJournal.Kind.LINK_NONE, valueMs = LinkReason.NETWORK_GONE.ordinal.toLong())
+        journal.record(PlaybackJournal.Kind.LINK_BACK, valueMs = LinkReason.NETWORK_BACK.ordinal.toLong())
+        journal.record(PlaybackJournal.Kind.SLOW_START, valueMs = 1200)
+        val recent = journal.recentForCrash()
+        assertTrue(recent.contains("WAVE_BATCH offered=5 heard=2"))
+        assertTrue(recent.contains("LINK_NONE NETWORK_GONE"))
+        assertTrue(recent.contains("LINK_BACK NETWORK_BACK"))
+        assertTrue(recent.contains("SLOW_START 1200 мс"))
+    }
+
+    @Test
     fun recentForCrashKeepsUpToThirtyEvents() {
         val journal = PlaybackJournal(now = { now })
         repeat(35) { idx ->

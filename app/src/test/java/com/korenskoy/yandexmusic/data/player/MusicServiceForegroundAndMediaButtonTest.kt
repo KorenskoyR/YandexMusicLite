@@ -69,6 +69,29 @@ class MusicServiceForegroundAndMediaButtonTest {
     }
 
     @Test
+    fun heldPlayDoesNotScheduleAnotherForegroundStart() {
+        val receiver = AppMediaButtonReceiver()
+        for (repeat in 0..2) {
+            val key = KeyEvent(100L, 100L + repeat * 200L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, repeat)
+            receiver.onReceive(app, Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, key))
+        }
+        assertNotNull(shadowOf(app).nextStartedService)
+        assertNull("Held PLAY must not start another service", shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun repeatPlayDuringPreparationUsesTheRunningServiceWithoutAnotherForegroundRequest() {
+        AppPresence.playerServiceRunning = true
+        AppPresence.foregroundPromiseActive = true
+        var handled = 0
+        AppPresence.mediaButtonHandler = { handled++; true }
+        val key = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
+        AppMediaButtonReceiver().onReceive(app, Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, key))
+        assertEquals(1, handled)
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
     fun appMediaButtonReceiverDoesNotWakeStoppedServiceOnActionUpOrPause() {
         val receiver = AppMediaButtonReceiver()
         receiver.onReceive(
@@ -183,6 +206,13 @@ class MusicServiceForegroundAndMediaButtonTest {
     }
 
     @Test
+    fun previousStartCannotDemoteNewForegroundOrMedia3Playback() {
+        assertTrue(ForegroundPromiseRules.ownsWatch(startId = 4, latestStartId = 4, promiseActive = true))
+        assertFalse(ForegroundPromiseRules.ownsWatch(startId = 4, latestStartId = 5, promiseActive = true))
+        assertFalse(ForegroundPromiseRules.ownsWatch(startId = 5, latestStartId = 5, promiseActive = false))
+    }
+
+    @Test
     fun foregroundPromiseRulesPromoteSynchronouslyAndRespectIsStarting() {
         assertTrue(
             "Intent from startForegroundService must trigger immediate startForeground()",
@@ -255,11 +285,12 @@ class MusicServiceForegroundAndMediaButtonTest {
         val source = serviceFile.readText()
         val onStartBody = source.substringAfter("override fun onStartCommand(").substringBefore("override fun onTaskRemoved(")
         val superIdx = onStartBody.indexOf("super.onStartCommand(if (handledLocally) null else intent, flags, startId)")
-        val promiseIdx = onStartBody.indexOf("keepTheForegroundPromise(fromFgsExtra)")
-        assertTrue("super.onStartCommand must run before keepTheForegroundPromise so Media3 sets resumptionPending", superIdx in 0 until promiseIdx)
+        val promiseIdx = onStartBody.indexOf("keepTheForegroundPromise(")
+        assertTrue("Publish before Media3 can start restoration", promiseIdx in 0 until superIdx)
+        assertTrue("Publish before the local handler can touch storage", promiseIdx in 0 until onStartBody.indexOf("handleMediaKeyEvent("))
         assertTrue(
-            "keepTheForegroundPromise must schedule watchThePromise via postDelayed instead of cancelling synchronously",
-            source.contains("promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)")
+            "The guarded timeout should stop only the start that scheduled it",
+            source.contains("stopSelfResult(startId)") && source.contains("promiseWatchHandler.postDelayed")
         )
     }
 

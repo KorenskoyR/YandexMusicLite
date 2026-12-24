@@ -7,6 +7,8 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
+import com.korenskoy.yandexmusic.data.player.SoundQuality
+import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.AutoStartMode
@@ -29,16 +31,24 @@ enum class SettingsPage {
     EQUALIZER,
 
     /** Musical preferences (genres & liked artists), opened from [PLAYBACK]: Back leads there (#14). */
-    TASTES;
+    TASTES, SOUND;
 
     /** The page a sub-page returns to; null — the root list. */
     val parent: SettingsPage?
         get() = when (this) {
             SUPPORT -> ABOUT
-            EQUALIZER, TASTES -> PLAYBACK
+            EQUALIZER, TASTES, SOUND -> PLAYBACK
             else -> null
         }
 }
+
+internal val SoundQuality.titleRes: Int
+    get() = when (this) {
+        SoundQuality.AUTO -> R.string.settings_sound_auto
+        SoundQuality.EXCELLENT -> R.string.settings_sound_excellent
+        SoundQuality.OPTIMAL -> R.string.settings_sound_optimal
+        SoundQuality.ECONOMY -> R.string.settings_sound_economy
+    }
 
 @Immutable
 data class GenreItem(
@@ -74,6 +84,8 @@ data class SettingsUiState(
     val smoothPlayback: Boolean = true,
     /** The last hour of music, for "Журнал воспроизведения". */
     val journal: PlaybackJournal.Snapshot = PlaybackJournal.Snapshot(),
+    val soundQuality: SoundQuality = SoundQuality.AUTO,
+    val hideCarTab: Boolean = false,
     val compatibleSound: Boolean = false,
     val crossfadeSeconds: Int = 3,
     val normalizeVolume: Boolean = false,
@@ -91,6 +103,7 @@ data class SettingsUiState(
     val skipAi: Boolean = false,
     val reserveMb: Int = 100,
     val reserveUsedBytes: Long = 0L,
+    val reserveCount: Int = 0,
     /** The cache is kept on the downloads' SD card or flash drive, encrypted. */
     val reserveOnDrive: Boolean = false,
     val autoDownload: Boolean = false,
@@ -134,6 +147,8 @@ data class SettingsActions(
     val onSmoothPlaybackChange: (Boolean) -> Unit = {},
     val onShareJournal: (String) -> Unit = {},
     val onClearJournal: () -> Unit = {},
+    val onSoundQualityChange: (SoundQuality) -> Unit = {},
+    val onHideCarTabChange: (Boolean) -> Unit = {},
     val onCompatibleSoundChange: (Boolean) -> Unit = {},
     val onCrossfadeChange: (Int) -> Unit = {},
     val onNormalizeVolumeChange: (Boolean) -> Unit = {},

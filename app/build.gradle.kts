@@ -64,8 +64,9 @@ android {
         applicationId = "YandexMusicLite.KorenskoyR"
         minSdk = 25
         targetSdk = 36
-        versionCode = 72
-        versionName = "1.17.5"
+        versionCode = 73
+        buildConfigField("boolean", "QA_TRACE", (providers.gradleProperty("qaTrace").orNull == "true").toString())
+        versionName = "1.17.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

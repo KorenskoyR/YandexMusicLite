@@ -22,7 +22,7 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
@@ -107,7 +107,7 @@ class Screenshots1162Test {
                     LocalArtworkTint provides tint,
                     LocalLyrics provides LyricsUi(known = { LyricsAnswer.Text("Текст песни") }, load = { LyricsAnswer.Text("Текст песни") }),
                     LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         HiFiBackdrop(tint = tint)

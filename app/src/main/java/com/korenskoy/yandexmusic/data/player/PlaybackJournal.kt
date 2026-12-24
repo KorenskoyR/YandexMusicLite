@@ -120,7 +120,8 @@ class PlaybackJournal private constructor(
         /** ExoPlayer playback suppression reason: [Event.detail]. */
         SUPPRESSED,
         /** Caught critical non-fatal error: [Event.detail]. */
-        NON_FATAL
+        NON_FATAL,
+        DELIVERY
     }
 
     data class Event(
@@ -407,7 +408,13 @@ class PlaybackJournal private constructor(
                 e.cause?.name,
                 e.title?.let { "«$it»" },
                 e.detail,
-                e.valueMs.takeIf { it != 0L }?.let { "$it мс" }
+                when (e.kind) {
+                    Kind.WAVE_BATCH -> "offered=${e.valueMs} heard=${e.count}"
+                    Kind.LINK_WEAK, Kind.LINK_NONE, Kind.LINK_BACK ->
+                        LinkReason.entries.getOrNull(e.valueMs.toInt())?.name ?: "reason=${e.valueMs}"
+                    Kind.KILLED -> "at=${format.format(java.util.Date(e.valueMs))}"
+                    else -> e.valueMs.takeIf { it != 0L }?.let { "$it мс" }
+                }
             ).joinToString(" ")
         }
     }

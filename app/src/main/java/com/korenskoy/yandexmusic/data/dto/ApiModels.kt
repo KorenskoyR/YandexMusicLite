@@ -162,7 +162,8 @@ data class TrackDetailsDto(
     /** The newer words, only behind a signed method this app does not use: read, never relied on. */
     @SerialName("lyricsInfo") val lyricsInfo: LyricsInfoDto? = null,
     /** Canonical track id shared across single/album/deluxe/compilation releases. */
-    @SerialName("realId") val realId: String? = null
+    @SerialName("realId") val realId: String? = null,
+    @SerialName("type") val type: String? = null
 ) {
     /**
      * The words can be had (true), cannot (false), the server did not say (null: ask). Only [lyricsAvailable]
@@ -186,6 +187,29 @@ data class TrackDetailsDto(
     /** Playlist edits address a track by the id + album pair. */
     val albumId: String?
         get() = (albums.firstOrNull()?.id as? JsonPrimitive)?.contentOrNull
+
+    /** The shelf groups by parent. A heart belongs only to the selected part. */
+    val albumKey: String?
+        get() = albumId?.takeIf { it.isNotBlank() }?.let { "album:$it" }
+
+    val likeKey: String
+        get() = if (isSpoken) "part:${albumId.orEmpty()}:$idString" else idString
+
+    val isSpoken: Boolean
+        get() = spokenKind != AlbumKind.MUSIC
+
+    val spokenKind: AlbumKind
+        get() = albumKind(albums.firstOrNull()?.type ?: type, albums.firstOrNull()?.metaType)
+
+    fun spokenAlbum(): AlbumDto? {
+        val parent = albums.firstOrNull() ?: return null
+        if (albumId.isNullOrBlank() || spokenKind == AlbumKind.MUSIC) return null
+        return AlbumDto(
+            id = parent.id, title = parent.title ?: title, coverUri = parent.coverUri ?: coverUri,
+            artists = artists, type = if (spokenKind == AlbumKind.BOOK) "audiobook" else "podcast",
+            metaType = "podcast", trackCount = parent.trackCount ?: 0
+        )
+    }
 }
 
 /** A track's credits: lines like "Исполнитель — Кино", "Использование ИИ — Трек полностью создан с использованием ИИ". */
@@ -235,7 +259,18 @@ data class R128Dto(
 @Serializable
 data class TrackAlbumDto(
     @SerialName("id") val id: JsonElement? = null,
-    @SerialName("title") val title: String? = null
+    @SerialName("title") val title: String? = null,
+    @SerialName("type") val type: String? = null,
+    @SerialName("metaType") val metaType: String? = null,
+    @SerialName("coverUri") val coverUri: String? = null,
+    @SerialName("trackCount") val trackCount: Int? = null,
+    @SerialName("trackPosition") val trackPosition: AlbumPositionDto? = null
+)
+
+@Serializable
+data class AlbumPositionDto(
+    @SerialName("volume") val volume: Int = 1,
+    @SerialName("index") val index: Int? = null
 )
 
 /** A user's playlist from `users/{uid}/playlists/list` (without tracks) or `playlists/{kind}` (with tracks). */
@@ -312,6 +347,15 @@ data class ArtistDto(
         get() = cover?.uri ?: ogImage
 }
 
+enum class AlbumKind { MUSIC, PODCAST, BOOK }
+
+/** Both books and shows carry metaType=podcast. The specific type wins. */
+private fun albumKind(type: String?, metaType: String?): AlbumKind = when {
+    type == "audiobook" -> AlbumKind.BOOK
+    type == "podcast" || type == "podcast-episode" || metaType == "podcast" -> AlbumKind.PODCAST
+    else -> AlbumKind.MUSIC
+}
+
 /** An album page: `albums/{id}/with-tracks` (tracks in volumes, i.e. discs), or an album in a list. */
 @Serializable
 data class AlbumDto(
@@ -321,8 +365,16 @@ data class AlbumDto(
     @SerialName("year") val year: Int? = null,
     @SerialName("trackCount") val trackCount: Int = 0,
     @SerialName("artists") val artists: List<ArtistDto> = emptyList(),
-    @SerialName("volumes") val volumes: List<List<TrackDetailsDto>> = emptyList()
+    @SerialName("volumes") val volumes: List<List<TrackDetailsDto>> = emptyList(),
+    @SerialName("type") val type: String? = null,
+    @SerialName("metaType") val metaType: String? = null
 ) {
+    val kind: AlbumKind
+        get() = albumKind(type, metaType)
+
+    val likeKey: String?
+        get() = idString?.let { "album:$it" }
+
     val idString: String?
         get() = (id as? JsonPrimitive)?.contentOrNull
 
@@ -411,6 +463,7 @@ data class SearchResponseDto(
     @SerialName("tracks") val tracks: SearchTracksResultDto? = null,
     @SerialName("artists") val artists: SearchArtistsResultDto? = null,
     @SerialName("albums") val albums: SearchAlbumsResultDto? = null,
+    @SerialName("podcasts") val podcasts: SearchAlbumsResultDto? = null,
     @SerialName("misspellResult") val misspellResult: String? = null,
     @SerialName("misspellOriginal") val misspellOriginal: String? = null,
     @SerialName("misspellCorrected") val misspellCorrected: Boolean = false

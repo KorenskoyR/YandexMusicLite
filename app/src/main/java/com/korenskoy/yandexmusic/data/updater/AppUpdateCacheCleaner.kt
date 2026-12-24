@@ -16,6 +16,7 @@ object AppUpdateCacheCleaner {
     internal const val PREFS_NAME = "app_update_cache"
     internal const val KEY_VERSION_CODE = "last_cache_version_code"
     internal const val OBSOLETE_PREFIX = ".obsolete_"
+    private const val ROAD_RESERVE_DIR = "road_reserve"
 
     fun clearCacheIfUpdated(
         context: Context,
@@ -51,6 +52,9 @@ object AppUpdateCacheCleaner {
         for (dir in cacheDirs) {
             if (!dir.exists() || !dir.isDirectory) continue
             dir.listFiles().orEmpty().forEachIndexed { idx, child ->
+                // RoadReserve validates its own index and trims obsolete audio. Deleting it here
+                // leaves the first offline trip after every upgrade with nothing to play.
+                if (child.name == ROAD_RESERVE_DIR && child.isDirectory) return@forEachIndexed
                 if (child.name.startsWith(OBSOLETE_PREFIX)) {
                     toDelete += child
                     return@forEachIndexed

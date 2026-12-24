@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.WindowInsets
 import android.view.MotionEvent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
@@ -38,39 +40,54 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.korenskoy.yandexmusic.BuildConfig
 
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
     viewModel: AuthViewModel = hiltViewModel(),
     crashVm: CrashLogViewModel = hiltViewModel()
 ) {
-    var isUrlLoaded by remember { mutableStateOf(false) }
-    var webViewInitFailed by remember { mutableStateOf(false) }
     val isNetworkAvailable by viewModel.isNetworkAvailable.collectAsStateWithLifecycle()
-    // Without WebView the login page cannot open (the Geely Galaxy L7 closed here): sign in by a code instead
-    val context = LocalContext.current
-    var webView by remember { mutableStateOf(WebViewSupport.state(context)) }
-    val webViewAvailable = webView == WebViewSupport.State.Ready && !webViewInitFailed
-    val outdated = (webView as? WebViewSupport.State.Outdated)?.version
-    var webViewStillMissing by remember { mutableStateOf(false) }
     val phoneState by viewModel.phone.collectAsStateWithLifecycle()
     val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     LaunchedEffect(signedIn) { if (signedIn) onAuthSuccess() }
-    DisposableEffect(Unit) { onDispose { viewModel.stopPhoneSignIn() } }
-    // The sign-in by code is always there as a way out of Yandex's page: an old WebView can break it
-    val byCodeAvailable = viewModel.phoneSignInAvailable && phoneState != PhoneSignInState.Misconfigured
-    var byCode by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = byCode) {
+    DisposableEffect(viewModel) { onDispose { viewModel.stopPhoneSignIn() } }
+
+    val entry = rememberSaveable(saver = AuthEntry.saver) { AuthEntry() }
+    val context = LocalContext.current
+    val codeMisconfigured = phoneState == PhoneSignInState.Misconfigured
+    val onCode: (() -> Unit)? = if (viewModel.phoneSignInAvailable && !codeMisconfigured) entry::phone else null
+    LaunchedEffect(entry.step, onCode != null) {
+        if (entry.step == AuthEntry.Step.Phone && onCode == null) {
+            viewModel.stopPhoneSignIn()
+            entry.back()
+        }
+    }
+    val dark = HiFi.palette.isDark
+    val pageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        entry.receivePageResult(result.resultCode, viewModel.takeWebSignIn(), onCode, viewModel::saveToken)
+    }
+    val onPage: () -> Unit = {
         viewModel.stopPhoneSignIn()
-        byCode = false
+        val isolated = entry.selectPage(WebViewSupport.route()) { WebViewSupport.state(context) }
+        if (isolated) {
+            viewModel.beginWebSignIn()?.let { ticket ->
+                runCatching { pageLauncher.launch(AuthWebActivity.intent(context, ticket, onCode != null, dark)) }
+                    .onFailure {
+                        viewModel.cancelWebSignIn()
+                        entry.externalPageFailed()
+                    }
+            }
+        }
+    }
+    BackHandler(enabled = entry.step != AuthEntry.Step.Choose) {
+        viewModel.stopPhoneSignIn()
+        entry.back()
     }
 
     // A crash before signing in never reaches the journal in the settings: offer it here, once
@@ -86,192 +103,205 @@ fun AuthScreen(
         )
     }
 
-    // The Yandex Music OAuth URL for getting the token (with minimal music+avatar scope and CSRF state).
-    val oauthState = rememberSaveable { java.util.UUID.randomUUID().toString() }
-    val authUrl = remember(oauthState) { buildAuthUrl(state = oauthState) }
-
-    if (!isNetworkAvailable) {
-        WaitingForInternetScreen()
-    } else if (!webViewAvailable) {
-        if (viewModel.phoneSignInAvailable && phoneState != PhoneSignInState.Misconfigured) {
-            LaunchedEffect(Unit) { viewModel.startPhoneSignIn() }
-            PhoneSignInScreen(phoneState, onNewCode = viewModel::newPhoneCode, outdatedWebView = outdated)
-        } else {
+    when {
+        signedIn -> Unit
+        !isNetworkAvailable -> WaitingForInternetScreen()
+        entry.step == AuthEntry.Step.Phone && onCode != null -> {
+            LaunchedEffect(viewModel) { viewModel.startPhoneSignIn() }
+            PhoneSignInScreen(phoneState, onNewCode = viewModel::newPhoneCode, onBackToPage = onPage)
+        }
+        entry.step == AuthEntry.Step.Unavailable -> {
+            var triedAgain by remember { mutableStateOf(false) }
             NoWebViewScreen(
-                outdatedWebView = outdated,
-                note = when {
-                    webViewStillMissing -> stringResource(R.string.auth_webview_still_missing)
-                    phoneState == PhoneSignInState.Misconfigured -> stringResource(R.string.auth_phone_misconfigured)
-                    else -> null
-                },
+                note = if (triedAgain) stringResource(R.string.auth_webview_still_missing) else null,
                 onRetry = {
-                    webViewInitFailed = false
-                    webView = WebViewSupport.state(context)
-                    webViewStillMissing = webView != WebViewSupport.State.Ready
-                }
+                    triedAgain = true
+                    onPage()
+                },
+                outdatedWebView = entry.outdated,
+                onCode = onCode
             )
         }
-    } else if (byCode && byCodeAvailable) {
-        LaunchedEffect(Unit) { viewModel.startPhoneSignIn() }
-        PhoneSignInScreen(
-            phoneState,
-            onNewCode = viewModel::newPhoneCode,
-            onBackToPage = {
-                viewModel.stopPhoneSignIn()
-                byCode = false
-            }
-        )
-    } else {
-        LaunchedEffect(Unit) { viewModel.stopPhoneSignIn() }
-        // The page came back to its start after the user had done something on it: the strip stands out
-        var startedOver by remember { mutableStateOf(false) }
-        val keyboard = WindowInsets.isImeVisible
-        var activeRetry by remember { mutableStateOf<Runnable?>(null) }
-        val destroyedRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-        Column(Modifier.fillMaxSize().background(HiFi.palette.ground).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).imePadding()) {
+        entry.step == AuthEntry.Step.CodeOnly -> WebSignInWarning(null, onCode, entry::back)
+        entry.step == AuthEntry.Step.ConfirmPage -> WebSignInWarning(onPage, onCode, entry::back)
+        entry.step == AuthEntry.Step.Page -> WebSignInPage(entry, onCode, viewModel::saveToken) {
+            viewModel.isNetworkAvailable.value
+        }
+        else -> SignInChoice(onPage, onCode, entry.step == AuthEntry.Step.Failed, codeMisconfigured)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WebSignInPage(
+    entry: AuthEntry,
+    onCode: (() -> Unit)?,
+    onToken: (String) -> Unit,
+    canRetry: () -> Boolean
+) {
+    val oauthState = remember { java.util.UUID.randomUUID().toString() }
+    val authUrl = remember(oauthState) { buildAuthUrl(state = oauthState) }
+    // The page came back to its start after the user had done something on it: the strip stands out
+    var startedOver by remember { mutableStateOf(false) }
+    val keyboard = WindowInsets.isImeVisible
+    var activeRetry by remember { mutableStateOf<Runnable?>(null) }
+    val destroyedRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val rendererGone = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    Column(Modifier.fillMaxSize().background(HiFi.palette.ground).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).imePadding()) {
         AndroidView(
-        modifier = Modifier.weight(1f).fillMaxWidth(),
-        factory = { viewContext ->
-            val created = try {
-                WebView(viewContext)
-            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                android.util.Log.e("AuthScreen", "Failed to instantiate WebView", e)
-                webViewInitFailed = true
-                return@AndroidView android.view.View(viewContext)
-            }
-            destroyedRef.set(false)
-            created.apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                clearCache(true)
-                clearHistory()
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                // The login page never needs local files
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-
-                var tokenHandled = false
-                var startPage: String? = null
-                var touched = false
-                var retryCount = 0
-                setOnTouchListener { _, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_UP) touched = true
-                    false
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            factory = { viewContext ->
+                val created = try {
+                    if (BuildConfig.QA_TRACE) TracedWebView(viewContext) else WebView(viewContext)
+                } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                    android.util.Log.e("AuthScreen", "Failed to instantiate WebView", e)
+                    entry.unavailable()
+                    return@AndroidView android.view.View(viewContext)
                 }
-                fun notePage(url: String?) {
-                    val page = signInPageKey(url) ?: return
-                    if (startPage == null) startPage = page
-                    else if (signInStartedOver(startPage, page, touched)) startedOver = true
-                }
-                // The token is returned in the URL fragment: #access_token=...&state=...
-                fun handleTokenUrl(url: String): Boolean {
-                    if (tokenHandled || destroyedRef.get() || !isTrustedYandexUrl(url)) return false
-                    val token = extractTokenFromUrl(url, expectedState = oauthState) ?: return false
-                    tokenHandled = true
-                    activeRetry?.let(::removeCallbacks)
-                    activeRetry = null
-                    viewModel.saveToken(token)
-                    return true
-                }
+                destroyedRef.set(false)
+                rendererGone.set(false)
+                created.apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    clearCache(true)
+                    clearHistory()
+                    isSaveEnabled = false
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    // The login page never needs local files
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
 
-                webViewClient = object : WebViewClient() {
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        url?.let { handleTokenUrl(it) }
+                    var tokenHandled = false
+                    var startPage: String? = null
+                    var touched = false
+                    var retryCount = 0
+                    setOnTouchListener { _, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_UP) touched = true
+                        false
                     }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        if (url?.startsWith("https://") == true) retryCount = 0
-                        notePage(url)
+                    fun notePage(url: String?) {
+                        val page = signInPageKey(url) ?: return
+                        if (startPage == null) startPage = page
+                        else if (signInStartedOver(startPage, page, touched)) startedOver = true
                     }
-
-                    // A page that changes its address by itself (no new load) is seen here
-                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                        super.doUpdateVisitedHistory(view, url, isReload)
-                        notePage(url)
-                    }
-
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val uri = request?.url ?: return true
-                        if (handleTokenUrl(uri.toString())) return true
-                        // Only HTTPS pages may load inside the login screen (no intent://, file://, http://)
-                        return uri.scheme != "https"
-                    }
-
-                    override fun onReceivedError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        error: android.webkit.WebResourceError?
-                    ) {
-                        super.onReceivedError(view, request, error)
-                        // Sub-resource failures (images, analytics) must not replace the login page
-                        if (request?.isForMainFrame != true || destroyedRef.get()) return
-                        val failingUrl = request.url?.toString()
-                        val targetView = view ?: return
-                        activeRetry?.let(targetView::removeCallbacks)
+                    fun acceptsCallbacks() = !tokenHandled && !destroyedRef.get() && entry.step == AuthEntry.Step.Page
+                    // The token is returned in the URL fragment: #access_token=...&state=...
+                    fun handleTokenUrl(url: String): Boolean {
+                        if (!acceptsCallbacks() || !isTrustedYandexUrl(url)) return false
+                        val token = extractTokenFromUrl(url, expectedState = oauthState) ?: return false
+                        tokenHandled = true
+                        activeRetry?.let(::removeCallbacks)
                         activeRetry = null
-                        if (retryCount >= MAX_WEBVIEW_RETRIES) {
+                        onToken(token)
+                        return true
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                            if (acceptsCallbacks()) entry.loadFailed()
+                            rendererGone.set(true)
+                            destroyedRef.set(true)
+                            return true
+                        }
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            url?.let { handleTokenUrl(it) }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            // Failed loads can also dispatch onPageFinished, while a retry is pending.
+                            if (activeRetry == null && url?.startsWith("https://") == true) retryCount = 0
+                            notePage(url)
+                        }
+
+                        // A page that changes its address by itself (no new load) is seen here
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            super.doUpdateVisitedHistory(view, url, isReload)
+                            notePage(url)
+                        }
+
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val uri = request?.url ?: return true
+                            if (handleTokenUrl(uri.toString())) return true
+                            // Only HTTPS pages may load inside the login screen (no intent://, file://, http://)
+                            return uri.scheme != "https"
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: android.webkit.WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            // Sub-resource failures (images, analytics) must not replace the login page
+                            if (request?.isForMainFrame != true || !acceptsCallbacks()) return
+                            val failingUrl = request.url?.toString()
+                            val targetView = view ?: return
+                            activeRetry?.let(targetView::removeCallbacks)
+                            activeRetry = null
+                            if (retryCount >= MAX_WEBVIEW_RETRIES) {
+                                entry.loadFailed()
+                                return
+                            }
+                            val delayMs = 1500L shl retryCount
+                            retryCount++
                             targetView.loadData(
-                                "<html><body style='background-color:#0A0A0E;'><div style='color:#AAAAAA; text-align:center; padding-top:40%; font-family:sans-serif;'>Не удалось подключиться к Яндексу. Проверьте сеть или войдите по коду.</div></body></html>",
+                                "<html><body style='background-color:#0A0A0E;'><div style='color:#AAAAAA; text-align:center; padding-top:40%; font-family:sans-serif;'>Подключение к Яндексу...</div></body></html>",
                                 "text/html",
                                 "UTF-8"
                             )
-                            return
-                        }
-                        val delayMs = 1500L shl retryCount
-                        retryCount++
-                        targetView.loadData(
-                            "<html><body style='background-color:#0A0A0E;'><div style='color:#AAAAAA; text-align:center; padding-top:40%; font-family:sans-serif;'>Подключение к Яндексу...</div></body></html>",
-                            "text/html",
-                            "UTF-8"
-                        )
-                        val runnable = Runnable {
-                            activeRetry = null
-                            if (!destroyedRef.get() && viewModel.isNetworkAvailable.value) {
-                                targetView.loadUrl(failingUrl ?: authUrl)
+                            val runnable = Runnable {
+                                activeRetry = null
+                                if (acceptsCallbacks() && canRetry()) {
+                                    targetView.loadUrl(failingUrl ?: authUrl)
+                                }
                             }
-                        }
-                        activeRetry = runnable
-                        targetView.postDelayed(runnable, delayMs)
-                    }
-                }
-                runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
-                val cookieManager = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
-                if (cookieManager != null) {
-                    cookieManager.removeAllCookies {
-                        runCatching { cookieManager.flush() }
-                        if (!destroyedRef.get() && !isUrlLoaded) {
-                            loadUrl(authUrl)
-                            isUrlLoaded = true
+                            activeRetry = runnable
+                            targetView.postDelayed(runnable, delayMs)
                         }
                     }
-                } else {
-                    loadUrl(authUrl)
-                    isUrlLoaded = true
+                    runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                    val cookieManager = runCatching { android.webkit.CookieManager.getInstance() }.getOrNull()
+                    if (cookieManager != null) {
+                        cookieManager.removeAllCookies {
+                            runCatching { cookieManager.flush() }
+                            if (!destroyedRef.get() && entry.step == AuthEntry.Step.Page) loadUrl(authUrl)
+                        }
+                    } else {
+                        loadUrl(authUrl)
+                    }
                 }
+            },
+            // Release Chromium when the login screen goes away; otherwise the WebView and its threads
+            // stay alive in the music process for the rest of the session
+            onRelease = { view ->
+                webEvent("onRelease")
+                destroyedRef.set(true)
+                activeRetry?.let(view::removeCallbacks)
+                activeRetry = null
+                if (view is WebView) releasePage(view, rendererGone.get())
             }
-        },
-        // Release Chromium when the login screen goes away; otherwise the WebView and its threads
-        // stay alive in the music process for the rest of the session
-        onRelease = { view ->
-            destroyedRef.set(true)
-            isUrlLoaded = false
-            activeRetry?.let(view::removeCallbacks)
-            activeRetry = null
-            if (view is WebView) {
-                view.stopLoading()
-                view.destroy()
-            }
-        }
-    )
+        )
         // Not while typing: the keyboard needs the room, and the page is in use
-        if (byCodeAvailable && !keyboard) CodeFallbackStrip(startedOver, onSignInByCode = { byCode = true })
-        }
+        if (onCode != null && !keyboard) CodeFallbackStrip(startedOver, onSignInByCode = onCode)
     }
+}
+
+internal fun releasePage(view: WebView, rendererGone: Boolean) {
+    // Compose normally detaches first. If a container still owns the page at final release,
+    // remove only that child while Chromium can still process the detach callbacks.
+    (view.parent as? ViewGroup)?.removeView(view)
+    if (!rendererGone) {
+        view.stopLoading()
+        view.clearCache(true)
+    }
+    view.destroy()
 }
 
 private const val MAX_WEBVIEW_RETRIES = 3
@@ -313,8 +343,8 @@ internal fun extractTokenFromUrl(url: String, expectedState: String? = null): St
         val token = params["access_token"]?.takeIf { it.isNotBlank() } ?: return null
         if (expectedState != null && params["state"] != expectedState) return null
         token
-    } catch (e: Exception) {
-        android.util.Log.e("AuthScreen", "Cannot parse token URL", e)
+    } catch (_: IllegalArgumentException) {
+        // URLDecoder exception text may include fragment data.
         null
     }
 }
@@ -363,7 +393,7 @@ fun WaitingForInternetScreen() {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = stringResource(R.string.auth_waiting_for_network),
+                text = stringResource(R.string.auth_entry_waiting),
                 style = HiFiType.Caption.copy(fontSize = 15.sp, lineHeight = 21.sp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 40.dp)

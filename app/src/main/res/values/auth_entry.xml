@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auth_entry_title">Вход в Яндекс</string>
+    <string name="auth_entry_choice">Подтвердите вход на телефоне по коду или откройте страницу Яндекса на этом устройстве.</string>
+    <string name="auth_entry_page_only">Откройте страницу Яндекса на этом устройстве, чтобы войти в свой аккаунт.</string>
+    <string name="auth_entry_page">Открыть страницу Яндекса</string>
+    <string name="auth_entry_error">Не удалось завершить вход на странице Яндекса. Выберите способ входа ещё раз.</string>
+    <string name="auth_entry_no_code">Вход по коду недоступен. Войдите через страницу Яндекса.</string>
+    <string name="auth_entry_waiting">Когда появится сеть, вы сможете войти в Яндекс.</string>
+    <string name="auth_risk_title">Вход на этом устройстве</string>
+    <string name="auth_risk_code">На этом устройстве окно входа может закрыться. Чтобы войти без встроенного браузера, используйте код.</string>
+    <string name="auth_risk_page">На этом устройстве окно входа может закрыться. Если это случится, проверьте обновления Android System WebView.</string>
+    <string name="auth_risk_back">Назад</string>
+    <string name="auth_risk_continue">Открыть всё равно</string>
+    <string name="auth_blocked_code">Встроенная страница входа может закрыться из-за ошибки Android System WebView. Войдите по коду с телефона.</string>
+    <string name="auth_blocked_update">Вход по коду недоступен. Обновите Android System WebView и снова откройте страницу входа.</string>
+</resources>

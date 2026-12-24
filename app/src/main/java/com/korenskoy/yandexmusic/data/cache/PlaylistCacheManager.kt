@@ -61,6 +61,40 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun loadLikedTracks(userFolder: String): List<TrackDetailsDto> =
         loadList(sanitizeUserFolder(userFolder), LIKED)
 
+    /** One row per chapter/episode, so an unrelated playlist cannot replace its parent metadata. */
+    internal suspend fun loadPartHearts(folder: String): List<PartHeart>? = io {
+        dao().partHearts(sanitizeUserFolder(folder)).mapNotNull { row ->
+            try {
+                json.decodeFromString<PartHeart>(row.value).takeIf {
+                    it.track.isSpoken && it.track.idString.isNotBlank() && it.track.likeKey == row.key
+                }
+            } catch (_: IllegalArgumentException) {
+                Log.w(TAG, "Skipping damaged saved part")
+                null
+            }
+        }
+    }
+
+    internal suspend fun savePartHearts(folder: String, before: List<PartHeart>, after: List<PartHeart>): Boolean {
+        val owner = sanitizeUserFolder(folder)
+        val old = before.associateBy { it.track.likeKey }
+        val next = after.associateBy { it.track.likeKey }
+        val changed = after.filter { old[it.track.likeKey] != it }
+        val removed = old.keys - next.keys
+        if (changed.isEmpty() && removed.isEmpty()) return true
+        return io {
+            database.withTransaction {
+                removed.forEach { dao().deleteValue(owner, it) }
+                changed.asReversed().forEach { heart ->
+                    val key = heart.track.likeKey
+                    if (heart.liked && old[key]?.liked == false) dao().deleteValue(owner, key)
+                    dao().putValue(ValueEntity(owner, key, json.encodeToString(heart)))
+                }
+                true
+            }
+        } == true
+    }
+
     /** Server revision of the likes list the cached tracks correspond to (incremental sync). */
     suspend fun saveLikesRevision(userFolder: String, revision: Int) =
         putValue(sanitizeUserFolder(userFolder), LIKES_REVISION, revision.toString())
@@ -99,9 +133,20 @@ class PlaylistCacheManager @Inject constructor(
         }.orEmpty()
 
     /** Albums in the collection, without their tracks. */
-    suspend fun saveLikedAlbums(userFolder: String, albums: List<AlbumDto>) {
+    suspend fun saveLikedAlbums(userFolder: String, albums: List<AlbumDto>, unlisted: List<AlbumDto> = emptyList()) {
         val owner = sanitizeUserFolder(userFolder)
-        io { dao().putValue(ValueEntity(owner, LIKED_ALBUMS, json.encodeToString(albums))) }
+        io {
+            database.withTransaction {
+                dao().putValue(ValueEntity(owner, LIKED_ALBUMS, json.encodeToString(albums)))
+                dao().putValue(ValueEntity(owner, LOCAL_SPOKEN_ALBUMS, json.encodeToString(unlisted)))
+            }
+        }
+    }
+
+    /** Null denotes an older index which did not distinguish local hearts from server listings. */
+    internal suspend fun unlistedSpokenAlbums(userFolder: String): List<AlbumDto>? = io {
+        dao().getValue(sanitizeUserFolder(userFolder), LOCAL_SPOKEN_ALBUMS)
+            ?.let { runCatching { json.decodeFromString<List<AlbumDto>>(it) }.getOrNull() }
     }
 
     suspend fun loadLikedAlbums(userFolder: String): List<AlbumDto> =
@@ -109,6 +154,13 @@ class PlaylistCacheManager @Inject constructor(
             dao().getValue(sanitizeUserFolder(userFolder), LIKED_ALBUMS)
                 ?.let { runCatching { json.decodeFromString<List<AlbumDto>>(it) }.getOrNull() }
         }.orEmpty()
+
+    /** Pre-1.17.6 album lists have no type, even if the server still reports the same ids. */
+    suspend fun hasAlbumKinds(userFolder: String) =
+        getValue(sanitizeUserFolder(userFolder), ALBUM_KINDS) != null
+
+    suspend fun markAlbumKindsCurrent(userFolder: String) =
+        putValue(sanitizeUserFolder(userFolder), ALBUM_KINDS, "1")
 
     /** Liked artists in the user's collection. */
     suspend fun saveLikedArtists(userFolder: String, artists: List<ArtistDto>) {
@@ -204,10 +256,14 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun loadPendingPlaylistAdds(userFolder: String): List<String> =
         io { dao().loadIds(sanitizeUserFolder(userFolder), PENDING_PLAYLIST_ADDS) }.orEmpty()
 
-    suspend fun clearUserCache(userFolder: String): Boolean {
+    suspend fun clearUserCache(userFolder: String, preservePartHearts: Boolean = false): Boolean {
         val owner = sanitizeUserFolder(userFolder)
         return io {
-            dao().deleteOwner(owner)
+            if (preservePartHearts) database.withTransaction {
+                dao().deleteOwnerItems(owner)
+                dao().deleteCachedValues(owner)
+                dao().deleteOrphanTracks()
+            } else dao().deleteOwner(owner)
             File(legacyRoot, owner).deleteRecursively()
         } ?: false
     }
@@ -330,6 +386,8 @@ class PlaylistCacheManager @Inject constructor(
         const val USER_PLAYLISTS = "user_playlists"
         const val SAVED_PLAYLISTS = "saved_playlists"
         const val LIKED_ALBUMS = "liked_albums"
+        const val LOCAL_SPOKEN_ALBUMS = "local_spoken_albums"
+        const val ALBUM_KINDS = "album_kinds"
         const val LIKED_ARTISTS = "liked_artists"
         val LEGACY_PLAYLIST = Regex("""playlist_(.+)_(\d+)\.json""")
 

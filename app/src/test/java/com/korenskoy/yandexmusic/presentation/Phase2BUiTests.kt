@@ -25,7 +25,7 @@ import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackAlbumDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.lyrics.LyricsAnswer
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveMood
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
@@ -184,7 +184,7 @@ class Phase2BUiTests {
                     LocalArtworkTint provides ArtworkTint(Color(0xFF442222), Color(0xFF1A1010)),
                     LocalLyrics provides LyricsUi(known = { LyricsAnswer.Text("Белый снег") }, load = { LyricsAnswer.Text("Белый снег") }),
                     LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     Box(Modifier.size(400.dp, 626.dp)) {
                         CarScreen(
@@ -242,7 +242,7 @@ class Phase2BUiTests {
                     LocalArtworkTint provides ArtworkTint(Color(0xFF283A50), Color(0xFF101824)),
                     LocalLyrics provides LyricsUi(known = { LyricsAnswer.None }, load = { LyricsAnswer.None }),
                     LocalCarClock provides { 1_792_567_800_000L },
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     Box(Modifier.size(1280.dp, 480.dp)) {
                         CarScreen(

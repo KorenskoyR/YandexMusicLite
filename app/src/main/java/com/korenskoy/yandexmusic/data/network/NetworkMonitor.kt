@@ -21,6 +21,9 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
+import com.korenskoy.yandexmusic.data.player.DeliveryRoute
+import com.korenskoy.yandexmusic.data.player.DeliveryTransport
+import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -48,21 +51,74 @@ class NetworkMonitor @Inject constructor(
         }
     }
 
+    private val _route = MutableStateFlow(DeliveryRoute())
+    internal val route: StateFlow<DeliveryRoute> = _route
+
+    private fun reportRoute(network: Network?, caps: NetworkCapabilities?) {
+        val transport = when {
+            network == null -> DeliveryTransport.NONE
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> DeliveryTransport.WIFI
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> DeliveryTransport.ETHERNET
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> DeliveryTransport.CELLULAR
+            else -> DeliveryTransport.OTHER
+        }
+        val fixed = transport == DeliveryTransport.WIFI || transport == DeliveryTransport.ETHERNET
+        val metered = !fixed || caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+        _route.value = DeliveryRoute(
+            network?.networkHandle ?: 0L, metered,
+            metered && runCatching { connectivityManager.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED }.getOrDefault(false),
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
+            transport
+        )
+    }
+
+    private val restrictions = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            val network = connectivityManager.activeNetwork
+            reportRoute(network, network?.let(connectivityManager::getNetworkCapabilities))
+        }
+    }
+
     val isConnectedFlow: StateFlow<Boolean> = callbackFlow {
+        // A callback can arrive before registration finishes. A stale activeNetwork
+        // snapshot must never supersede an event, especially onLost during startup.
         val callback = object : ConnectivityManager.NetworkCallback() {
+            private var receivedEvent = false
+
+            @Synchronized
+            fun publishInitial(network: Network?, caps: NetworkCapabilities?) {
+                if (receivedEvent) return
+                reportRoute(network, caps)
+                trySend(caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+            }
+
+            @Synchronized
+            fun publishFallback() {
+                if (!receivedEvent) trySend(true)
+            }
+
+            @Synchronized
             override fun onAvailable(network: Network) {
                 super.onAvailable(network)
+                receivedEvent = true
+                reportRoute(network, null)
                 trySend(true)
             }
 
             // On Android 7–16, activeNetwork may still point to the lost network inside onLost(); exclude it while keeping Wi-Fi <-> LTE handoffs.
+            @Synchronized
             override fun onLost(network: Network) {
                 super.onLost(network)
+                receivedEvent = true
+                if (_route.value.network == network.networkHandle) reportRoute(null, null)
                 trySend(hasActiveInternetExcluding(network))
             }
 
+            @Synchronized
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 super.onCapabilitiesChanged(network, networkCapabilities)
+                receivedEvent = true
+                reportRoute(network, networkCapabilities)
                 val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 trySend(hasInternet || hasActiveInternetExcluding(network))
             }
@@ -70,24 +126,22 @@ class NetworkMonitor @Inject constructor(
 
         try {
             connectivityManager.registerDefaultNetworkCallback(callback)
+            androidx.core.content.ContextCompat.registerReceiver(
+                context, restrictions, android.content.IntentFilter(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
 
-            // Initial state
             val activeNetwork = connectivityManager.activeNetwork
-            if (activeNetwork != null) {
-                val caps = connectivityManager.getNetworkCapabilities(activeNetwork)
-                val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-                trySend(hasInternet)
-            } else {
-                trySend(false)
-            }
+            callback.publishInitial(activeNetwork, activeNetwork?.let(connectivityManager::getNetworkCapabilities))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("NetworkMonitor", "Unexpected error", e)
-            trySend(true) // Fallback to true if we can't check
+            callback.publishFallback()
         }
 
         awaitClose {
+            runCatching { context.unregisterReceiver(restrictions) }
             try {
                 connectivityManager.unregisterNetworkCallback(callback)
             } catch (e: Exception) {

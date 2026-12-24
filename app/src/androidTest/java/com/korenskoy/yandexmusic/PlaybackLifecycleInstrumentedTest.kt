@@ -28,6 +28,8 @@ class PlaybackLifecycleInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
+    private var preparedForRestart = false
+
     @org.junit.Before
     fun seedAccount() {
         TestAuthSeed.seedVerifiedPlusAccount(context)
@@ -35,7 +37,8 @@ class PlaybackLifecycleInstrumentedTest {
 
     @org.junit.After
     fun clearAccount() {
-        TestAuthSeed.clearAccounts(context)
+        // In the paired test the next Application must see the same account before @Before runs.
+        if (!preparedForRestart) TestAuthSeed.clearAccounts(context)
     }
 
     private fun waitUntil(timeoutMs: Long, message: String, condition: () -> Boolean) {
@@ -159,10 +162,12 @@ class PlaybackLifecycleInstrumentedTest {
                 MediaController.releaseFuture(future)
             }
         }
+        preparedForRestart = InstrumentationRegistry.getArguments().getString("prepareRestart") == "true"
     }
 
     /**
      * Second half of a manual two-process check: run after [notificationControlsWorkAfterActivityIsDestroyed]
+     * with `-e prepareRestart true` on a disposable emulator
      * and `am force-stop`. A fresh process must show the last station, paused, without loading anything.
      */
     @Test

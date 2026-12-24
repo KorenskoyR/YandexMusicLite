@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.player
 
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 
 /** Where the current queue came from. */
@@ -44,24 +45,52 @@ sealed interface NextAction {
 }
 
 object PlaybackQueue {
+    /** Narration must reach the actual end of the chapter before advancing to the next one. */
+    fun crossfadeMs(seconds: Int, track: TrackDetailsDto?): Long =
+        if (track?.isSpoken == true) 0L else seconds * 1000L
+
+    /** Preserve music preferences when opening an ordered book or show. */
+    fun applyPinnedShuffle(source: PlaylistSource, track: TrackDetailsDto, pinned: Boolean): Boolean =
+        pinned && !track.isSpoken && supportsRepeatAndShuffle(source, track.isRadio)
+
     /**
      * "Перемешать": the current track stays and plays on, every other track follows it in a random order.
      * Without [currentId] in [queue] the queue is shuffled whole.
      */
-    fun <T> shuffledAround(queue: List<T>, currentId: String, id: (T) -> String, random: kotlin.random.Random = kotlin.random.Random): List<T> {
-        val current = queue.firstOrNull { id(it) == currentId } ?: return queue.shuffled(random)
-        return listOf(current) + queue.filter { id(it) != currentId }.shuffled(random)
+    fun <T> shuffledAround(
+        queue: List<T>,
+        currentId: String,
+        id: (T) -> String,
+        random: kotlin.random.Random = kotlin.random.Random,
+        currentIndex: Int = -1
+    ): List<T> {
+        val index = currentIndex.takeIf { it in queue.indices && id(queue[it]) == currentId }
+            ?: queue.indexOfFirst { id(it) == currentId }
+        val result = queue.toMutableList()
+        if (index >= 0) result.add(0, result.removeAt(index))
+        result.subList(if (index >= 0) 1 else 0, result.size).shuffle(random)
+        return result
     }
 
     /**
      * Back to the order before "Перемешать": the tracks still in [queue], in [original]'s order; tracks added
      * since (not in [original]) go at the end, in the order they have.
      */
-    fun <T> restored(queue: List<T>, original: List<T>, id: (T) -> String): List<T> {
-        val present = queue.mapTo(HashSet(), id)
-        val known = original.filter { id(it) in present }
-        val knownIds = known.mapTo(HashSet(), id)
-        return known + queue.filter { id(it) !in knownIds }
+    fun <T> restored(queue: List<T>, original: List<T>, id: (T) -> String): List<T> =
+        restoredByIds(queue, original.map(id), id)
+
+    fun <T> restoredByIds(queue: List<T>, originalIds: List<String>, id: (T) -> String): List<T> {
+        val slots = mutableMapOf<String, ArrayDeque<Int>>()
+        queue.forEachIndexed { index, track -> slots.getOrPut(id(track)) { ArrayDeque() }.addLast(index) }
+        val used = BooleanArray(queue.size)
+        return buildList(queue.size) {
+            for (key in originalIds) {
+                val index = slots[key]?.removeFirstOrNull() ?: continue
+                used[index] = true
+                add(queue[index])
+            }
+            queue.forEachIndexed { index, track -> if (!used[index]) add(track) }
+        }
     }
 
     /** Apple Music behaviour: "previous" after this much playback restarts the current track. */

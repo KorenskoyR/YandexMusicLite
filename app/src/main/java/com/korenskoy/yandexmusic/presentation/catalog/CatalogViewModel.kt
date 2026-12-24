@@ -88,14 +88,13 @@ class CatalogViewModel @Inject constructor(
      */
     fun toggleAlbumLike(album: AlbumDto) {
         val id = album.idString ?: return
-        val liked = id !in likedAlbums.albums.value.mapNotNull { it.idString }
         viewModelScope.launch {
             try {
-                likedAlbums.setLiked(album, liked)
+                likedAlbums.toggle(album)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("CatalogViewModel", "Album $id not ${if (liked) "added" else "removed"}", e)
+                Log.w("CatalogViewModel", "Album $id reaction failed", e)
                 _messages.tryEmit(R.string.album_like_failed)
             }
         }

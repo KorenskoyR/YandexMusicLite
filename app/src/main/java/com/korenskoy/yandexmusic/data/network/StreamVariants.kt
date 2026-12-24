@@ -24,6 +24,17 @@ object StreamVariants {
         }
     }
 
+    /** Only full streams with a known rate. The stable sort keeps AAC first at equal rates. */
+    fun economical(offered: List<DownloadInfoResponseDto>): List<DownloadInfoResponseDto> =
+        ranked(offered).filter { !it.preview && it.codec.lowercase() in SUPPORTED && it.bitrateInKbps > 0 }
+            .sortedBy { it.bitrateInKbps }
+
+    fun balanced(offered: List<DownloadInfoResponseDto>, ceiling: Int = 192): List<DownloadInfoResponseDto> {
+        val full = economical(offered)
+        return full.filter { it.bitrateInKbps <= ceiling }.sortedByDescending { it.bitrateInKbps } +
+            full.filter { it.bitrateInKbps > ceiling }
+    }
+
     /** True when [candidate] is a better stream than [current] (what a downloaded file has). */
     fun isBetter(candidate: TrackPreloadManager.StreamQuality, current: TrackPreloadManager.StreamQuality): Boolean =
         when {

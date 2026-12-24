@@ -50,6 +50,8 @@ import com.korenskoy.yandexmusic.data.download.DownloadScheduler
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.SoundMode
+import com.korenskoy.yandexmusic.data.player.SoundQuality
+import com.korenskoy.yandexmusic.presentation.main.components.titleRes
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
@@ -140,6 +142,7 @@ class SettingsViewModel @Inject constructor(
     private data class Library(
         val reserveMb: Int,
         val reserveUsed: Long,
+        val reserveCount: Int,
         val autoDownload: Boolean,
         val cacheBytes: Long,
         val smooth: Boolean = true,
@@ -204,8 +207,8 @@ class SettingsViewModel @Inject constructor(
     )
 
     private val library: Flow<Library> = combine(
-        combine(settings.roadReserveMb, roadReserve.usedBytes, settings.autoDownloadLikedTracks, downloadManager.cacheSizeBytes) { mb, used, auto, cache ->
-            Library(mb, used, auto, cache)
+        combine(settings.roadReserveMb, roadReserve.entries, settings.autoDownloadLikedTracks, downloadManager.cacheSizeBytes) { mb, entries, auto, cache ->
+            Library(mb, entries.values.sumOf { it.sizeBytes }, entries.size, auto, cache)
         },
         combine(settings.smoothPlayback, settings.roadReserveOnDrive, ::Pair),
         journal.state
@@ -227,6 +230,7 @@ class SettingsViewModel @Inject constructor(
             skipAi = s.ai,
             reserveMb = lib.reserveMb,
             reserveUsedBytes = lib.reserveUsed,
+            reserveCount = lib.reserveCount,
             reserveOnDrive = lib.reserveOnDrive,
             autoDownload = lib.autoDownload,
             cacheSizeBytes = lib.cacheBytes,
@@ -261,20 +265,18 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
-    val state: StateFlow<SettingsUiState> = combine(baseState, tastesState) { ui, tastes ->
-        ui.copy(tastes = tastes)
+    val state: StateFlow<SettingsUiState> = combine(baseState, tastesState, soundMode.quality, settings.hideCarTab) { ui, tastes, quality, hide ->
+        ui.copy(tastes = tastes, soundQuality = quality, hideCarTab = hide)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     private fun save(block: suspend SettingsRepository.() -> Unit) {
         viewModelScope.launch { settings.block() }
     }
 
-    fun setCompatibleSound(enabled: Boolean) {
-        viewModelScope.launch {
-            soundMode.choose(enabled)
-            playbackController.onSoundModeChanged(enabled)
-        }
-    }
+    fun setHideCarTab(enabled: Boolean) = save { setHideCarTab(enabled) }
+
+    fun setSoundQuality(quality: SoundQuality) = save { setSoundQuality(quality) }
+    fun setCompatibleSound(enabled: Boolean) = save { setCompatibleSound(enabled) }
 
     fun setCrossfade(seconds: Int) = save { setCrossfadeSeconds(seconds) }
     fun setNormalizeVolume(enabled: Boolean) = save { setNormalizeVolume(enabled) }
@@ -318,7 +320,7 @@ class SettingsViewModel @Inject constructor(
                 "Эквалайзер: " + if (eq.settings.enabled) "включён (" + (eq.preset?.name ?: "своя настройка") + ")" else "выключен",
                 "Кроссфейд: " + if (s.crossfadeSeconds == 0) "выкл" else "${s.crossfadeSeconds} с",
                 "Выравнивание громкости: " + if (s.normalizeVolume) "вкл" else "выкл",
-                "Качество: " + if (s.compatibleSound) "совместимое" else "максимальное",
+                "Качество: ${context.getString(s.soundQuality.titleRes)} · Совместимое: " + if (s.compatibleSound) "вкл" else "выкл",
                 "Режим аудио: $audioMode · Подписка Плюс: $plusStatus",
                 storage.diagnosticSummary()
             )

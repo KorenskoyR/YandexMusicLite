@@ -36,6 +36,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Person
@@ -63,11 +67,13 @@ import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.presentation.hifi.hifiSoftShadow
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.repository.SearchRepository
 import com.korenskoy.yandexmusic.presentation.catalog.Cover
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
+import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiKnob
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiSectionHeader
@@ -223,7 +229,7 @@ internal fun availableFilters(results: List<TrackDetailsDto>, artists: List<Arti
             add(SearchFilter.ALL)
             if (results.isNotEmpty()) add(SearchFilter.TRACKS)
             if (artists.isNotEmpty()) add(SearchFilter.ARTISTS)
-            if (albums.isNotEmpty()) add(SearchFilter.ALBUMS)
+            SearchFilter.entries.filterTo(this) { filter -> albums.any { it.kind == filter.kind } }
         }
     }
 
@@ -242,14 +248,7 @@ internal fun SearchFilterRow(
     ) {
         items(filters, key = { it.name }) { f ->
             HiFiFilterPill(
-                text = stringResource(
-                    when (f) {
-                        SearchFilter.ALL -> R.string.search_filter_all
-                        SearchFilter.TRACKS -> R.string.search_filter_tracks
-                        SearchFilter.ARTISTS -> R.string.search_filter_artists
-                        SearchFilter.ALBUMS -> R.string.search_filter_albums
-                    }
-                ),
+                text = stringResource(f.label),
                 selected = f == selected,
                 onClick = { onSelect(f) }
             )
@@ -274,6 +273,7 @@ internal fun ResultsList(
     onToggleLike: (TrackDetailsDto) -> Unit,
     onArtistClick: (ArtistDto) -> Unit,
     onAlbumClick: (AlbumDto) -> Unit,
+    onToggleAlbumLike: (AlbumDto) -> Unit,
     best: SearchRepository.Best? = null,
     correctedQuery: String? = null
 ) {
@@ -385,7 +385,7 @@ internal fun ResultsList(
                     Row(Modifier.fillMaxWidth().padding(start = contentStart - 8.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         row.forEach { track ->
                             Box(Modifier.weight(1f)) {
-                                TrackItem(track = track, isPlaying = isPlaying && track.idString == currentTrackId, isLiked = likedTrackIds.contains(track.idString), onToggleLike = { onToggleLike(track) }, onClick = { onTrackClick(track.idString, results) })
+                                TrackItem(track = track, isPlaying = isPlaying && track.idString == currentTrackId, isLiked = track.likeKey in likedTrackIds, onToggleLike = { onToggleLike(track) }, onClick = { onTrackClick(track.idString, results) })
                             }
                         }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
@@ -394,18 +394,34 @@ internal fun ResultsList(
             } else {
                 itemsIndexed(shown, key = { _, t -> "t_" + t.idString }, contentType = { _, _ -> "track" }) { index, track ->
                     Box(Modifier.padding(start = contentStart - 12.dp, end = 8.dp).appearOnce(appearance, track.idString, index)) {
-                        TrackItem(track = track, isPlaying = isPlaying && track.idString == currentTrackId, isLiked = likedTrackIds.contains(track.idString), onToggleLike = { onToggleLike(track) }, onClick = { onTrackClick(track.idString, results) })
+                        TrackItem(track = track, isPlaying = isPlaying && track.idString == currentTrackId, isLiked = track.likeKey in likedTrackIds, onToggleLike = { onToggleLike(track) }, onClick = { onTrackClick(track.idString, results) })
                     }
                 }
             }
         }
-        if ((filter == SearchFilter.ALL || filter == SearchFilter.ALBUMS) && albums.isNotEmpty()) {
-            item(key = "albums_title") {
-                HiFiSectionHeader(stringResource(R.string.search_albums), Modifier.padding(start = contentStart, end = 20.dp, top = 24.dp, bottom = 12.dp))
+        for (category in SearchFilter.entries) {
+            if (category.kind == null || (filter != SearchFilter.ALL && filter != category)) continue
+            val row = albums.filter { it.kind == category.kind }
+            if (row.isEmpty()) continue
+            if (category.kind != AlbumKind.MUSIC) {
+                val visible = if (filter == SearchFilter.ALL) row.take(2) else row
+                items(visible, key = { "spoken:${it.idString}" }) { album ->
+                    SpokenSearchCard(
+                        album = album,
+                        liked = album.likeKey in likedTrackIds,
+                        modifier = Modifier.padding(start = contentStart, end = 20.dp, top = 14.dp),
+                        onOpen = { onAlbumClick(album) },
+                        onLike = { onToggleAlbumLike(album) }
+                    )
+                }
+                continue
             }
-            item(key = "albums") {
+            item(key = "albums_title_${category.name}") {
+                HiFiSectionHeader(stringResource(category.label), Modifier.padding(start = contentStart, end = 20.dp, top = 24.dp, bottom = 12.dp))
+            }
+            item(key = "albums_${category.name}") {
                 LazyRow(contentPadding = PaddingValues(start = contentStart, end = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(albums, key = { it.idString ?: it.title.orEmpty() }) { album ->
+                    items(row, key = { it.idString ?: it.title.orEmpty() }) { album ->
                         Column(Modifier.width(150.dp).hifiPress({ onAlbumClick(album) })) {
                             Box(Modifier.hifiSoftShadow(RoundedCornerShape(16.dp), 18.dp)) { Cover(album.coverUri, Icons.Rounded.Album, RoundedCornerShape(16.dp), 150.dp) }
                             Spacer(Modifier.height(9.dp))
@@ -415,6 +431,47 @@ internal fun ResultsList(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SpokenSearchCard(
+    album: AlbumDto,
+    liked: Boolean,
+    modifier: Modifier,
+    onOpen: () -> Unit,
+    onLike: () -> Unit
+) {
+    val palette = HiFi.palette
+    val book = album.kind == AlbumKind.BOOK
+    Row(
+        modifier.fillMaxWidth().hifiGlass(RoundedCornerShape(20.dp), fill = palette.cardFill, border = palette.cardBorder)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 60.dp).hifiPress(onOpen).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Cover(
+                album.coverUri, if (book) Icons.AutoMirrored.Rounded.MenuBook else Icons.Rounded.Podcasts,
+                RoundedCornerShape(12.dp), 44.dp
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(if (book) R.string.books else R.string.podcasts).uppercase(), style = HiFiType.Caption)
+                Text(album.title.orEmpty(), style = HiFiType.RowTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        GlassCircleButton(
+            onClick = onLike, size = 48.dp,
+            contentDescription = stringResource(if (liked) R.string.spoken_unlike else R.string.spoken_like)
+        ) {
+            Icon(
+                if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = null, tint = if (liked) palette.love else palette.textPrimary
+            )
         }
     }
 }

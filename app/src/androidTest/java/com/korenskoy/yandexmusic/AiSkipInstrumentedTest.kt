@@ -96,9 +96,16 @@ class AiSkipInstrumentedTest {
         waitUntil(8_000, "$trackId moves on: really sounds") { vm.progress.value > from + 300 }
     }
 
+    @get:org.junit.Rule
+    val testName = org.junit.rules.TestName()
+
     @Before
     fun setUp() {
-        TestAuthSeed.seedVerifiedPlusAccount(context)
+        // Only the generated audio tests need a test account. Public credits must never be
+        // requested with the placeholder credentials used for local playback.
+        if (testName.methodName != ::theRealServerMarksARealAiTrackAndNotALiveOne.name) {
+            TestAuthSeed.seedVerifiedPlusAccount(context)
+        }
         scenario = ActivityScenario.launch(MainActivity::class.java)
         scenario.onActivity { vm = ViewModelProvider(it)[MainViewModel::class.java] }
         val controller = MainViewModel::class.java.getDeclaredField("playbackController").run { isAccessible = true; get(vm)!! }

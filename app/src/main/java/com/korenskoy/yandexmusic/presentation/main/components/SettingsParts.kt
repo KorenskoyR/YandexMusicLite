@@ -7,6 +7,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.korenskoy.yandexmusic.data.player.SoundQuality
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiSwitch
+import com.korenskoy.yandexmusic.utils.russianQuantityString
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.rounded.Route
@@ -282,24 +295,85 @@ internal fun CrossfadeRow(seconds: Int, onChange: (Int) -> Unit) {
     }
 }
 
-/** For a device that plays FLAC in silence: the app cannot hear that by itself, so the user chooses. */
 @Composable
-internal fun SoundQualityRow(compatible: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SoundQualityRow(quality: SoundQuality, onOpen: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    val input = LocalInputModeManager.current
+    BoxWithConstraints(Modifier.fillMaxWidth().focusRequester(focus)) {
+        val compact = maxWidth < 420.dp
+        val value = stringResource(quality.titleRes)
+        SettingsRow(
+            icon = Icons.Rounded.GraphicEq,
+            title = stringResource(R.string.settings_sound_quality),
+            value = value.takeUnless { compact },
+            subtitle = value.takeIf { compact },
+            onClick = onOpen
+        )
+        LaunchedEffect(Unit) { if (input.inputMode == InputMode.Keyboard) focus.requestFocus() }
+    }
+}
+
+@Composable
+internal fun ColumnScope.SoundQualityPage(state: SettingsUiState, actions: SettingsActions) {
     val palette = HiFi.palette
-    SegmentedRow(Icons.Rounded.GraphicEq, stringResource(R.string.settings_sound_quality)) {
-        HiFiSegmented(
-            options = listOf(stringResource(R.string.settings_sound_max), stringResource(R.string.settings_sound_compatible)),
-            selectedIndex = if (compatible) 1 else 0,
-            onSelect = { onChange(it == 1) },
-            fontSize = 13.sp
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            stringResource(if (compatible) R.string.settings_sound_compatible_note else R.string.settings_sound_max_note),
-            color = palette.textSecondary,
-            fontSize = 13.sp,
-            lineHeight = 18.sp
-        )
+    val focus = remember { FocusRequester() }
+    val input = LocalInputModeManager.current
+    SettingsGroup(stringResource(R.string.settings_music_quality)) {
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            SoundQuality.entries.forEachIndexed { index, quality ->
+                val selected = state.soundQuality == quality
+                val hint = when (quality) {
+                    SoundQuality.AUTO -> R.string.settings_sound_auto_note
+                    SoundQuality.EXCELLENT -> R.string.settings_sound_excellent_note
+                    SoundQuality.OPTIMAL -> R.string.settings_sound_optimal_note
+                    SoundQuality.ECONOMY -> R.string.settings_sound_economy_note
+                }
+                if (index > 0) Spacer(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (selected) Modifier.focusRequester(focus) else Modifier)
+                        .selectable(selected, role = Role.RadioButton) { actions.onSoundQualityChange(quality) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SoundOptionLabel(stringResource(quality.titleRes), stringResource(hint), Modifier.weight(1f))
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.size(22.dp)) {
+                        if (selected) Icon(Icons.Rounded.Check, null, tint = palette.textPrimary)
+                    }
+                }
+            }
+        }
+    }
+    SettingsGroup(null) {
+        Row(
+            Modifier.fillMaxWidth()
+                .toggleable(state.compatibleSound, role = Role.Switch, onValueChange = actions.onCompatibleSoundChange)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SoundOptionLabel(
+                stringResource(R.string.settings_sound_compatible),
+                stringResource(R.string.settings_sound_compatible_note),
+                Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(12.dp))
+            HiFiSwitch(
+                state.compatibleSound,
+                actions.onCompatibleSoundChange,
+                Modifier.focusProperties { canFocus = false }.clearAndSetSemantics {}
+            )
+        }
+    }
+    LaunchedEffect(Unit) { if (input.inputMode == InputMode.Keyboard) focus.requestFocus() }
+}
+
+@Composable
+private fun SoundOptionLabel(title: String, hint: String, modifier: Modifier) {
+    Column(modifier) {
+        Text(title, color = HiFi.palette.textPrimary, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(2.dp))
+        Text(hint, color = HiFi.palette.textSecondary, fontSize = 13.sp, lineHeight = 17.sp)
     }
 }
 
@@ -341,14 +415,14 @@ internal fun ReservePlaceRow(onDrive: Boolean, driveIsUsb: Boolean, driveThere: 
     }
 }
 
-/** The road reserve: its size, what that means in tracks and hours, how full it is. */
+/** The road reserve shows the actual indexed files. Their formats and sizes can differ. */
 @Composable
 internal fun RoadReserveRows(
     sizeMb: Int,
     onSizeChange: (Int) -> Unit,
     usedBytes: Long,
     onClear: () -> Unit,
-    compatibleSound: Boolean = false
+    entryCount: Int
 ) {
     val palette = HiFi.palette
     val sizes = SettingsRepository.ROAD_RESERVE_SIZES_MB
@@ -390,23 +464,16 @@ internal fun RoadReserveRows(
             }
         }
         Spacer(Modifier.height(12.dp))
-        val estimateText = if (sizeMb <= 0) {
+        val usageText = if (!enabled) {
             stringResource(R.string.settings_reserve_estimate_off)
-        } else if (sizeMb <= 30 && !compatibleSound) {
-            stringResource(R.string.settings_reserve_estimate_flac_30mb)
         } else {
-            val mbPerTrack = if (compatibleSound) 6 else 30
-            val approxTracks = (sizeMb / mbPerTrack).coerceAtLeast(1)
-            val approxHours = ((approxTracks * 3.5) / 60.0).coerceAtLeast(0.2)
-            val hoursStr = String.format(java.util.Locale.forLanguageTag("ru"), "%.1f", approxHours).replace('.', ',')
-            if (compatibleSound) {
-                stringResource(R.string.settings_reserve_estimate_compatible, approxTracks, hoursStr)
-            } else {
-                stringResource(R.string.settings_reserve_estimate_flac, approxTracks, hoursStr)
-            }
+            val count = russianQuantityString(entryCount, R.string.reserve_count_one, R.string.reserve_count_few, R.string.reserve_count_many)
+            val limit = labels.getOrNull(sizes.indexOf(sizeMb)) ?: stringResource(R.string.settings_reserve_mb, sizeMb)
+            val used = formatSize(usedBytes).removeSuffix(" " + limit.substringAfterLast(' '))
+            stringResource(R.string.settings_reserve_used, used, limit, count)
         }
         Text(
-            estimateText,
+            usageText,
             color = palette.textPrimary.copy(alpha = 0.86f),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
@@ -419,8 +486,6 @@ internal fun RoadReserveRows(
             Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(if (palette.isDark) Color.Black.copy(alpha = 0.45f) else palette.wellMid)) {
                 Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Brush.verticalGradient(listOf(if (palette.isDark) palette.paper else palette.textPrimary, palette.steelEdge))))
             }
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.settings_reserve_used, formatSize(usedBytes), labels[sizes.indexOf(sizeMb).coerceAtLeast(0)]), color = palette.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
     if (enabled) {

@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import com.korenskoy.yandexmusic.R
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -80,7 +81,7 @@ private fun Modifier.glassBar(): Modifier {
 }
 
 /**
- * The tab bar: a floating glass capsule with five tabs in the usual order. The light pill under the
+ * The tab bar: a floating glass capsule with four or five tabs in the usual order. The light pill under the
  * active tab slides with a spring; the active icon and label use high-contrast monochrome ink.
  */
 @Composable
@@ -88,12 +89,13 @@ fun FloatingGlassBottomBar(
     currentRoute: String,
     onNavigate: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
-    fixedTabHeight: Dp? = null
+    fixedTabHeight: Dp? = null,
+    hideCarTab: Boolean = false
 ) {
     val palette = HiFi.palette
     val windowSize = com.korenskoy.yandexmusic.utils.currentWindowSizeDp()
     val scaleFactor = if (fixedTabHeight != null) 1f else (windowSize.widthDp / 400f).coerceIn(0.9f, 1.2f)
-    val tabs = MainTab.entries
+    val tabs = MainTab.entries.filterNot { hideCarTab && it == MainTab.CAR }
     val activeIndex = tabs.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
     val tabHeight = fixedTabHeight ?: (54.dp * scaleFactor).coerceIn(50.dp, 62.dp)
     val indicatorFill = if (palette.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF11141C).copy(alpha = 0.10f)
@@ -106,24 +108,26 @@ fun FloatingGlassBottomBar(
             .padding(5.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth().height(tabHeight)) {
-            val tabWidth = maxWidth / tabs.size
-            val indicatorX by animateDpAsState(tabWidth * activeIndex, HiFiMotion.spring(), label = "tab_indicator")
+            val tabWidth by animateDpAsState(maxWidth / tabs.size, HiFiMotion.standard(), label = "tab_width")
+            val indicatorIndex by androidx.compose.animation.core.animateFloatAsState(
+                activeIndex.toFloat(), HiFiMotion.spring(), label = "tab_indicator"
+            )
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(indicatorX.roundToPx(), 0) }
+                    .offset { IntOffset((tabWidth * indicatorIndex).roundToPx(), 0) }
                     .width(tabWidth)
                     .height(tabHeight)
                     .clip(IndicatorShape)
                     .background(indicatorFill)
                     .border(1.dp, indicatorBorder, IndicatorShape)
             )
-            Row(Modifier.fillMaxWidth().height(tabHeight)) {
+            Row(Modifier.fillMaxWidth().height(tabHeight).focusGroup()) {
                 tabs.forEach { tab ->
                     TabItem(
                         tab = tab,
                         selected = tab.route == currentRoute,
                         scaleFactor = scaleFactor,
-                        modifier = Modifier.weight(1f).height(tabHeight),
+                        modifier = Modifier.width(tabWidth).height(tabHeight),
                         onClick = { onNavigate(tab) }
                     )
                 }
@@ -142,6 +146,7 @@ fun FloatingGlassDock(
     currentRoute: String,
     onNavigate: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
+    hideCarTab: Boolean = false,
     player: @Composable () -> Unit
 ) {
     val widthDp = com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp
@@ -154,6 +159,7 @@ fun FloatingGlassDock(
             currentRoute = currentRoute,
             onNavigate = onNavigate,
             modifier = Modifier.width(dockTabsWidth(widthDp).dp),
+            hideCarTab = hideCarTab,
             fixedTabHeight = DockHeight - 10.dp
         )
         Box(Modifier.weight(1f)) { player() }

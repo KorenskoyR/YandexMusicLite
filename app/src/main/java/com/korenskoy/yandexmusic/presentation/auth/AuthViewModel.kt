@@ -51,6 +51,22 @@ class AuthViewModel @Inject constructor(
 
     private var phoneJob: Job? = null
     private var phoneActive = false
+    private var ticket: WebSignInTicket? = null
+
+    internal fun beginWebSignIn(): WebSignInTicket? {
+        if (ticket != null || _signedIn.value) return null
+        return WebSignInTicket().also { ticket = it }
+    }
+
+    internal fun takeWebSignIn(): WebSignInTicket? = ticket.also { ticket = null }
+
+    internal fun cancelWebSignIn() {
+        takeWebSignIn()?.close(success = false)
+    }
+
+    override fun onCleared() {
+        cancelWebSignIn()
+    }
 
     init {
         viewModelScope.launch {
@@ -64,6 +80,7 @@ class AuthViewModel @Inject constructor(
 
     fun saveToken(token: String) {
         if (token.isBlank()) return
+        cancelWebSignIn()
         stopPhoneSignIn()
         session.launch {
             onSignedInWithToken(token)
@@ -73,6 +90,7 @@ class AuthViewModel @Inject constructor(
 
     /** Starts the sign-in by code once; re-starts cleanly if a previous job was stopped or finished. */
     fun startPhoneSignIn() {
+        cancelWebSignIn()
         phoneActive = true
         if (phoneJob?.isActive != true) newPhoneCode()
     }

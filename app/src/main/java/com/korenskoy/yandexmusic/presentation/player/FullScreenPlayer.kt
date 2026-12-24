@@ -74,6 +74,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiLiveLine
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import com.korenskoy.yandexmusic.presentation.hifi.rememberPredictiveBack
+import com.korenskoy.yandexmusic.presentation.hifi.remoteLayer
 import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.utils.toCoverUrl
 import kotlinx.coroutines.launch
@@ -173,9 +174,12 @@ fun FullScreenPlayer(
     onDownload: () -> Unit = {},
     onRemoveDownload: () -> Unit = {},
     onQualityClick: () -> Unit = {},
+    onDeliveryClick: () -> Unit = {},
     coverModifier: Modifier = Modifier,
     /** Opens with the queue sheet up (screenshots). */
     initialQueueOpen: Boolean = false,
+    /** False while the player leaves the shared transition. */
+    expanded: Boolean = true,
     /** Opens with the words over the cover (screenshots). */
     initialLyricsOpen: Boolean = false,
     /** Lying down, the cover is on the passenger's side ("Сторона руля"): on the right with the wheel on the left. */
@@ -222,7 +226,9 @@ fun FullScreenPlayer(
             null -> Unit
         }
     }
-    val back = rememberPredictiveBack(enabled = !showQueue, onBack = onCollapse)
+    var lyricsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialLyricsOpen) }
+    val back = rememberPredictiveBack(enabled = !showQueue && !lyricsOpen, onBack = onCollapse)
+    androidx.activity.compose.BackHandler(enabled = lyricsOpen && !showQueue) { lyricsOpen = false }
 
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
     val resolvedIndex = currentIndex.takeIf { it in queue.indices && queue[it].idString == track.idString }
@@ -252,6 +258,7 @@ fun FullScreenPlayer(
             isRadio = track.isRadio,
             sleepTimer = sleepTimer,
             onCollapse = onCollapse,
+            queueOpen = showQueue,
             onQueue = { showQueue = true },
             onSleepTimer = onSleepTimer,
             onSleepAtEndOfTrack = onSleepAtEndOfTrack,
@@ -260,14 +267,17 @@ fun FullScreenPlayer(
         )
         SleepTimerCaption(state = sleepTimer)
     }
-    // Open words stay open on the next track and show its words; a track without any closes them
-    var lyricsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialLyricsOpen) }
     // The words of the track take the cover's place while asked for; auto-retry only while open
     val lyrics = rememberLyrics(track, autoRetry = lyricsOpen)
     LaunchedEffect(lyrics == null, lyrics?.answer) { if (lyricsClose(lyrics)) lyricsOpen = false }
     val cover = @Composable { modifier: Modifier ->
         PlayerCover(track, direction, isPlaying, coverModifier, onPrevClick, onNextClick, modifier, swipeEnabled = !lyricsOpen) {
-            AnimatedVisibility(visible = lyricsOpen && lyrics != null, enter = fadeIn(HiFiMotion.quick()), exit = fadeOut(HiFiMotion.quick())) {
+            AnimatedVisibility(
+                visible = lyricsOpen && lyrics != null,
+                modifier = Modifier.remoteLayer(expanded && lyricsOpen && lyrics != null && !showQueue),
+                enter = fadeIn(HiFiMotion.quick()),
+                exit = fadeOut(HiFiMotion.quick())
+            ) {
                 if (lyrics != null) LyricsPanel(
                     lyrics = lyrics,
                     onClose = { lyricsOpen = false },
@@ -277,7 +287,7 @@ fun FullScreenPlayer(
             }
         }
     }
-    val details = @Composable { compact: Boolean, tightLandscape: Boolean ->
+    val title = @Composable { compact: Boolean, strip: Boolean ->
         TitleRow(
             track = track,
             direction = direction,
@@ -293,11 +303,15 @@ fun FullScreenPlayer(
             onCycleRepeat = onCycleRepeat,
             shuffled = shuffled,
             onToggleShuffle = onToggleShuffle,
-            showRepeatAndShuffle = showRepeatAndShuffle
+            showRepeatAndShuffle = showRepeatAndShuffle,
+            strip = strip
         )
-        Spacer(Modifier.height(if (tightLandscape) 4.dp else 10.dp))
+    }
+    @OptIn(ExperimentalLayoutApi::class)
+    val soundBadges = @Composable { mod: Modifier ->
         val originalLabel = stringResource(R.string.original_version_badge)
-        val rawQuality = if (track.isRadio) stringResource(R.string.full_player_fm_stereo_128_kbps) else LocalStreamQuality.current
+        val rawQuality = LocalStreamQuality.current?.takeIf { it.isNotBlank() }
+            ?: if (track.isRadio) stringResource(R.string.radio_title) else null
         val (qualityToShow, showOriginalBadge) = resolveOriginalChips(
             streamQuality = rawQuality,
             isOriginalVersion = isOriginalVersion,
@@ -305,57 +319,58 @@ fun FullScreenPlayer(
             isLocal = track.isLocal,
             originalLabel = originalLabel
         )
-        @OptIn(ExperimentalLayoutApi::class)
-        val chipsContent: @Composable (Modifier) -> Unit = { mod ->
-            FlowRow(
-                modifier = mod,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
-            ) {
-                if (qualityToShow != null) {
-                    QualityChip(
-                        isRadio = track.isRadio,
-                        onClick = onQualityClick,
-                        overrideText = qualityToShow
-                    )
-                }
-                if (showOriginalBadge) {
-                    Box(
-                        Modifier
-                            .height(28.dp)
-                            .clip(CircleShape)
-                            .background(palette.pillFill, CircleShape)
-                            .border(1.dp, palette.glassBorder, CircleShape)
-                            .then(
-                                if (qualityToShow == null && !track.isRadio) {
-                                    Modifier.clickable(
-                                        onClickLabel = stringResource(R.string.quality_details_title),
-                                        onClick = onQualityClick
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .padding(horizontal = 11.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = originalLabel,
-                            color = palette.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+        FlowRow(
+            modifier = mod,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
+        ) {
+            // Keep format and network together. Only the format shrinks in a narrow split.
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (qualityToShow != null) QualityChip(
+                    isRadio = track.isRadio,
+                    onClick = onQualityClick,
+                    text = qualityToShow,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                PlayerDeliveryButton(onDeliveryClick)
+            }
+            if (showOriginalBadge) {
+                Box(
+                    Modifier
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .background(palette.pillFill, CircleShape)
+                        .border(1.dp, palette.glassBorder, CircleShape)
+                        .then(
+                            if (qualityToShow == null && !track.isRadio) {
+                                Modifier.clickable(
+                                    onClickLabel = stringResource(R.string.quality_details_title),
+                                    onClick = onQualityClick
+                                )
+                            } else {
+                                Modifier
+                            }
                         )
-                    }
-                }
-                if (qualityToShow == null && !showOriginalBadge) {
-                    Spacer(Modifier.height(28.dp))
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = originalLabel,
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
+    }
+    val details = @Composable { compact: Boolean, tightLandscape: Boolean ->
+        title(compact, false)
+        Spacer(Modifier.height(if (tightLandscape) 4.dp else 10.dp))
         val playbackModes: @Composable () -> Unit = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -366,15 +381,14 @@ fun FullScreenPlayer(
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val hasChips = qualityToShow != null || showOriginalBadge
-            val minChipsWidth = if (qualityToShow != null) 140f else 104f
-            val stackModesBelow = showRepeatAndShuffle && hasChips && maxWidth.value < minChipsWidth + 96f
+            // Reserve room for a readable format, the fixed network button, and both playback modes.
+            val stackModesBelow = showRepeatAndShuffle && maxWidth < 268.dp
             if (stackModesBelow) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    chipsContent(Modifier.fillMaxWidth())
+                    soundBadges(Modifier.fillMaxWidth())
                     playbackModes()
                 }
             } else {
@@ -383,7 +397,7 @@ fun FullScreenPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    chipsContent(Modifier.weight(1f))
+                    soundBadges(Modifier.weight(1f))
                     if (showRepeatAndShuffle) {
                         Spacer(Modifier.width(8.dp))
                         playbackModes()
@@ -424,6 +438,7 @@ fun FullScreenPlayer(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .remoteLayer(expanded)
             .onSizeChanged { heightPx = it.height.toFloat() }
             .graphicsLayer {
                 val pulled = pull.value
@@ -505,7 +520,6 @@ fun FullScreenPlayer(
                 val stripControlsW = minOf(PLAYER_STRIP_CONTROLS, (innerWidth * 0.38f).coerceAtLeast(180.dp))
                 val maxCoverForCenter = (innerWidth - stripControlsW - stripGap * 2 - 220.dp).coerceAtLeast(0.dp)
                 val stripCoverSide = minOf(innerHeight, innerWidth * PLAYER_STRIP_COVER_SHARE, maxCoverForCenter).coerceAtLeast(0.dp)
-                val stripScrollable = innerHeight < 175.dp
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(stripGap),
@@ -518,28 +532,13 @@ fun FullScreenPlayer(
                     Column(
                         Modifier
                             .weight(1f)
-                            .then(if (stripScrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier.fillMaxHeight()),
-                        verticalArrangement = if (stripScrollable) Arrangement.spacedBy(4.dp) else Arrangement.SpaceEvenly
+                            .fillMaxHeight()
+                            .verticalScroll(landscapeControlsScroll),
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
                     ) {
                         header()
-                        TitleRow(
-                            track = track,
-                            direction = direction,
-                            compact = true,
-                            onAddToPlaylist = onAddToPlaylist,
-                            onTrackWave = onTrackWave,
-                            offline = offline,
-                            onDownloadClick = onDownloadClick,
-                            lyrics = lyrics,
-                            lyricsOpen = lyricsOpen,
-                            onLyrics = { lyricsOpen = !lyricsOpen },
-                            repeatMode = repeatMode,
-                            onCycleRepeat = onCycleRepeat,
-                            shuffled = shuffled,
-                            onToggleShuffle = onToggleShuffle,
-                            showRepeatAndShuffle = showRepeatAndShuffle,
-                            strip = true
-                        )
+                        title(true, true)
+                        soundBadges(Modifier.fillMaxWidth())
                         if (track.isRadio) HiFiLiveLine(height = 34f, isPlaying = isPlaying) else PlayerTimeline(progress, durationMs, isPlaying, onSeekTo, height = 34f)
                     }
                     Box(Modifier.width(stripControlsW)) {
@@ -605,7 +604,7 @@ fun FullScreenPlayer(
                     if (!track.isRadio) {
                         Spacer(Modifier.height(if (portraitCompact) 10.dp else 20.dp))
                         // The plate's place is kept while the queue loads, so the controls do not jump
-                        if (nextTrack != null) NextPlate(nextTrack, onClick = { showQueue = true })
+                        if (nextTrack != null) NextPlate(nextTrack, queueOpen = showQueue, onClick = { showQueue = true })
                         else Spacer(Modifier.height(if (portraitCompact) 48.dp else 64.dp))
                     }
                 }

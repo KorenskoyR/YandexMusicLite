@@ -39,6 +39,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,7 +127,7 @@ class AccountSessionManager @Inject constructor(
         // Preemptively refresh subscription in background (every 15m) even when UI is hidden under a navigator (#23).
         scope.launch {
             while (true) {
-                kotlinx.coroutines.delay(BACKGROUND_PLUS_CHECK_MS)
+                delay(BACKGROUND_PLUS_CHECK_MS)
                 ensurePlusVerifiedPeriodic()
             }
         }
@@ -239,6 +240,22 @@ class AccountSessionManager @Inject constructor(
         }
     }
 
+    /**
+     * The head unit may report a hotspot before it has a route to Yandex. Join the regular
+     * reconnect check and retry transient failures only. The caller bounds this wait.
+     */
+    internal suspend fun verifyForBackgroundStart() {
+        val token = authRepository.getToken() ?: return
+        for (retryDelay in BACKGROUND_RETRY_DELAYS_MS) {
+            if (retryDelay > 0) delay(retryDelay)
+            networkMonitor.isConnectedFlow.first { it }
+            val active = authRepository.getActiveAccount() ?: return
+            if (active.token != token || active.hasVerifiedActivePlus()) return
+            refreshAccountStatus()
+            if (lastPlusOutcome.value != PlusCheckOutcome.NetworkOrServerError) return
+        }
+    }
+
     private suspend fun cancelStatusRefresh() {
         statusMutex.withLock {
             statusJob?.cancel()
@@ -253,7 +270,6 @@ class AccountSessionManager @Inject constructor(
                 _lastPlusOutcome.value = PlusCheckOutcome.NetworkOrServerError
                 return
             }
-            val avatar = status.avatarUrl ?: runCatching { api.getYandexLoginInfo().avatarUrl }.getOrNull()
             val nowMs = TimeSync.currentTimeMillis()
             val plusRes = status.resolvePlusStatus(nowMs)
             val updated = authRepository.updateAccountIfPresent(requestUid, requestToken) { current ->
@@ -262,7 +278,7 @@ class AccountSessionManager @Inject constructor(
                     uid = resolvedUid,
                     displayName = status.displayUserName.ifBlank { current.displayName },
                     login = status.account?.login?.ifBlank { current.login } ?: current.login,
-                    avatarUrl = avatar ?: current.avatarUrl,
+                    avatarUrl = status.avatarUrl ?: current.avatarUrl,
                     hasPlus = if (plusRes.known) plusRes.hasPlus else current.hasPlus,
                     plusCheckedAt = if (plusRes.known) nowMs else current.plusCheckedAt,
                     plusExpiresAt = if (plusRes.known) plusRes.expiresAtMs else current.plusExpiresAt
@@ -283,9 +299,12 @@ class AccountSessionManager @Inject constructor(
             } else {
                 _lastPlusOutcome.value = PlusCheckOutcome.NetworkOrServerError
             }
-            if (stillActive && !updated.hasVerifiedActivePlus(nowMs)) {
-                withContext(Dispatchers.Main.immediate) { playbackController.stopForMissingPlus() }
+            if (stillActive && plusRes.known && !updated.hasVerifiedActivePlus(nowMs)) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (authRepository.getActiveAccount() == updated) playbackController.stopForMissingPlus()
+                }
             }
+            if (stillActive && updated.avatarUrl == null) fetchMissingAvatar(updated.uid, requestToken)
             Log.i(TAG, "Account status refreshed: hasPlus=${updated.hasPlus} (known=${plusRes.known}, expiresAt=${plusRes.expiresAtMs})")
         } catch (e: CancellationException) {
             throw e
@@ -294,6 +313,23 @@ class AccountSessionManager @Inject constructor(
             Log.d(TAG, "Account status refresh: ${e.message}")
         } finally {
             _plusCheckInProgress.value = false
+        }
+    }
+
+    // Login info is optional. Its timeout must never delay a successful subscription check.
+    private fun fetchMissingAvatar(uid: String, token: String) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (authRepository.getToken() != token) return@launch
+                val info = api.getYandexLoginInfo()
+                if (info.id != uid) return@launch
+                val avatar = info.avatarUrl ?: return@launch
+                authRepository.updateAccountIfPresent(uid, token) { it.copy(avatarUrl = it.avatarUrl ?: avatar) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "Avatar unavailable: ${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -417,7 +453,7 @@ class AccountSessionManager @Inject constructor(
             val active = authRepository.getActiveAccount()
             val activeUid = active?.uid
             val folder = active?.folderName ?: "default"
-            cacheManager.clearUserCache(folder)
+            cacheManager.clearUserCache(folder, preservePartHearts = true)
             val otherLikes = authRepository.getAllAccounts()
                 .filter { it.uid != activeUid }
                 .flatMapTo(mutableSetOf()) { other -> cacheManager.loadLikedTracks(other.folderName).map { it.idString } }
@@ -463,6 +499,7 @@ class AccountSessionManager @Inject constructor(
 
     private companion object {
         const val TAG = "AccountSession"
+        val BACKGROUND_RETRY_DELAYS_MS = longArrayOf(0L, 2_000L, 5_000L)
         const val BACKGROUND_PLUS_CHECK_MS = 15 * 60_000L
         const val ARTISTS_SYNC_INTERVAL_MS = 15 * 60_000L
     }

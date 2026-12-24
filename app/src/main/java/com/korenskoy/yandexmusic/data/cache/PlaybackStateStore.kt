@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,8 +28,15 @@ data class PlaybackSnapshot(
     val waveSeed: TrackDetailsDto? = null,
     val shuffled: Boolean = false,
     val repeatMode: String? = null,
-    val originalOrderIds: List<String>? = null
-)
+    val originalOrderIds: List<String>? = null,
+    /** Relative to queue, including when the on-disk queue is a recovery window. */
+    val currentIndex: Int = -1,
+    val archiveKey: String? = null,
+    val windowStart: Int = 0
+) {
+    fun resolveIndex(): Int = currentIndex.takeIf { queue.getOrNull(it)?.idString == currentTrackId }
+        ?: queue.indexOfFirst { it.idString == currentTrackId }
+}
 
 @Singleton
 class PlaybackStateStore @Inject constructor(
@@ -36,19 +44,20 @@ class PlaybackStateStore @Inject constructor(
     private val json: Json
 ) {
     private val ioMutex = Mutex()
+    private val archive by lazy { PlaybackQueueArchive(File(context.filesDir, "playback_queue"), json) }
     private val file: File
         get() = File(context.filesDir, "playback_state.json")
 
-    suspend fun save(snapshot: PlaybackSnapshot) = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
+    // Queue producers in invocation order before IO dispatch can reorder saves and clears.
+    suspend fun save(snapshot: PlaybackSnapshot) = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
             try {
                 // Write-then-rename so a crash mid-write never leaves a corrupt session file.
                 val tmp = File(context.filesDir, "playback_state.json.tmp")
-                tmp.writeText(json.encodeToString(PlaybackSnapshot.serializer(), snapshot))
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
+                val manifest = archive.prepare(snapshot)
+                tmp.writeText(json.encodeToString(PlaybackSnapshot.serializer(), manifest))
+                if (!tmp.renameTo(file)) throw IOException("Could not replace the playback session")
+                archive.discardExcept(manifest.archiveKey)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -60,7 +69,7 @@ class PlaybackStateStore @Inject constructor(
     suspend fun load(): PlaybackSnapshot? = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             try {
-                if (file.exists()) json.decodeFromString(PlaybackSnapshot.serializer(), file.readText()) else null
+                if (file.exists()) archive.expand(json.decodeFromString(PlaybackSnapshot.serializer(), file.readText())) else null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -70,9 +79,11 @@ class PlaybackStateStore @Inject constructor(
         }
     }
 
-    suspend fun clear() = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
+    suspend fun clear() = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
             file.delete()
+            File(context.filesDir, "playback_state.json.tmp").delete()
+            archive.discardExcept(null)
             Unit
         }
     }

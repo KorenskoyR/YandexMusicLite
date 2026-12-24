@@ -5,6 +5,7 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="root" path="app_webview_signin/" />
         <exclude domain="sharedpref" path="auth_secure.xml" />
         <exclude domain="sharedpref" path="auth_prefs.xml" />
         <exclude domain="sharedpref" path="auth_prefs_fallback.xml" />
@@ -31,6 +32,7 @@
         <exclude domain="sharedpref" path="original_tracks_cache.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="root" path="app_webview_signin/" />
         <exclude domain="sharedpref" path="auth_secure.xml" />
         <exclude domain="sharedpref" path="auth_prefs.xml" />
         <exclude domain="sharedpref" path="auth_prefs_fallback.xml" />

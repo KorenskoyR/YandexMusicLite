@@ -14,11 +14,16 @@ import com.korenskoy.yandexmusic.data.player.OkHttpStreamDataSource
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.di.PlayerModule
 import com.korenskoy.yandexmusic.domain.model.RadioStation
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Every station of the list plays on this Android, silently: its stream opens through the app's own network rules
@@ -49,9 +54,19 @@ class RadioStreamsInstrumentedTest {
 
     /** Null when [station] played; otherwise what went wrong. */
     private fun problemOf(station: RadioStation): String? {
+        val transport = AtomicReference("no response headers")
+        val client = streamClient.newBuilder().eventListener(object : EventListener() {
+            override fun responseHeadersEnd(call: Call, response: Response) {
+                transport.set("HTTP ${response.code}")
+            }
+
+            override fun callFailed(call: Call, ioe: IOException) {
+                transport.set(ioe.javaClass.simpleName)
+            }
+        }).build()
         val player = onMain {
             val mediaSourceFactory = DefaultMediaSourceFactory(
-                DefaultDataSource.Factory(context, OkHttpStreamDataSource.Factory(streamClient))
+                DefaultDataSource.Factory(context, OkHttpStreamDataSource.Factory(client))
             )
             ExoPlayer.Builder(context)
                 // Match the app's @StreamClient (follows 302 HTTPS->HTTP such as Радиус FM) and variant selector
@@ -85,7 +100,10 @@ class RadioStreamsInstrumentedTest {
                 }
                 Thread.sleep(100)
             }
-            return "did not play ${PLAYED_MS / 1000} s within ${TIMEOUT_MS / 1000} s"
+            val details = onMain {
+                "state=${player.playbackState}, positionMs=${player.currentPosition}, bufferedMs=${player.totalBufferedDuration}"
+            }
+            return "did not play ${PLAYED_MS / 1000} s within ${TIMEOUT_MS / 1000} s (${transport.get()}, $details)"
         } finally {
             onMain { player.release() }
         }

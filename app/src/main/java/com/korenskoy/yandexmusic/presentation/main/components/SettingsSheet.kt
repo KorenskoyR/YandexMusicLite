@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsets
 import com.korenskoy.yandexmusic.data.player.BackgroundWork
+import com.korenskoy.yandexmusic.data.player.SoundQuality
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.TextAutoSize
@@ -117,6 +119,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusGroup
+import com.korenskoy.yandexmusic.presentation.hifi.remoteFocus
+import com.korenskoy.yandexmusic.presentation.hifi.remoteLayer
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -185,12 +198,13 @@ fun SettingsSheet(
         BackHandler(enabled = !twoPanes && page != null) { pageName = page?.parent?.name }
         // Lying, a sub-page steps back to its page in the pane
         BackHandler(enabled = twoPanes && page?.parent != null) { pageName = page?.parent?.name }
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().remoteFocus()) {
             AnimatedVisibility(visibleState = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.55f))
+                        .focusProperties { canFocus = false }
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close)
                 )
             }
@@ -215,6 +229,7 @@ fun SettingsSheet(
                     Column(
                         modifier = Modifier
                             .testTag("settings_window")
+                            .remoteLayer(visible.targetState)
                             .then(
                                 if (twoPanes) Modifier.widthIn(max = 980.dp).fillMaxWidth(0.94f)
                                 else if (veryNarrow) Modifier.fillMaxWidth()
@@ -225,13 +240,14 @@ fun SettingsSheet(
                             .clip(sheetShape)
                             .background(palette.sheetFill)
                             .border(1.dp, palette.glassBorder, sheetShape)
+                            .focusProperties { canFocus = false }
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = if (!twoPanes && page != null) 12.dp else 20.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+                            Modifier.fillMaxWidth().padding(start = if ((!twoPanes && page != null) || page == SettingsPage.SOUND) 12.dp else 20.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val sub = page.takeIf { !twoPanes }
+                            val sub = page.takeIf { !twoPanes || it == SettingsPage.SOUND }
                             if (sub != null) {
                                 GlassCircleButton(onClick = { pageName = sub.parent?.name }, contentDescription = stringResource(R.string.cd_nazad)) {
                                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
@@ -254,17 +270,29 @@ fun SettingsSheet(
 
                         if (twoPanes) {
                             val open = page ?: SettingsPage.PLAYBACK
+                            val details = remember { FocusRequester() }
+                            val playbackSection = remember { FocusRequester() }
                             Row(Modifier.fillMaxWidth().weight(1f, fill = false).padding(start = 12.dp, end = 16.dp)) {
                                 Column(
                                     Modifier
                                         .width(300.dp)
+                                        .onPreviewKeyEvent { key ->
+                                            key.type == KeyEventType.KeyDown && key.key == Key.DirectionRight && details.requestFocus()
+                                        }
+                                        .focusGroup()
                                         .wrapContentHeight()
                                         .verticalScroll(rememberScrollState())
                                         .padding(top = 8.dp, bottom = 16.dp)
                                         .selectableGroup()
                                 ) {
                                     SectionNavItem(SettingsPage.ACCOUNT, state.accountName.ifEmpty { stringResource(R.string.settings_group_account) }, accountSummary(state), open == SettingsPage.ACCOUNT) { pageName = it.name }
-                                    SectionNavItem(SettingsPage.PLAYBACK, stringResource(R.string.settings_section_playback), playbackSummary(state), open == SettingsPage.PLAYBACK || open.parent == SettingsPage.PLAYBACK) { pageName = it.name }
+                                    SectionNavItem(
+                                        SettingsPage.PLAYBACK,
+                                        stringResource(R.string.settings_section_playback),
+                                        playbackSummary(state),
+                                        open == SettingsPage.PLAYBACK || open.parent == SettingsPage.PLAYBACK,
+                                        Modifier.focusRequester(playbackSection)
+                                    ) { pageName = it.name }
                                     SectionNavItem(SettingsPage.INTERFACE, stringResource(R.string.settings_section_interface), interfaceSummary(state), open == SettingsPage.INTERFACE) { pageName = it.name }
                                     SectionNavItem(SettingsPage.ABOUT, stringResource(R.string.settings_group_about), aboutSummary(), open == SettingsPage.ABOUT || open.parent == SettingsPage.ABOUT) { pageName = it.name }
                                 }
@@ -273,17 +301,23 @@ fun SettingsSheet(
                                     targetState = open,
                                     transitionSpec = { HiFiMotion.windowContentTransition() },
                                     label = "settings_section",
-                                    modifier = Modifier.weight(1f).wrapContentHeight()
+                                    modifier = Modifier.weight(1f).wrapContentHeight().focusRequester(details)
                                 ) { shown ->
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
+                                            .onPreviewKeyEvent { key ->
+                                                shown == SettingsPage.SOUND && key.type == KeyEventType.KeyDown &&
+                                                    key.key == Key.DirectionLeft && playbackSection.requestFocus()
+                                            }
                                             .verticalScroll(rememberScrollState())
                                             .animateContentSize(HiFiMotion.windowSize())
                                             .padding(bottom = 18.dp)
                                     ) {
                                         // A sub-page in the pane has its own way back
-                                        shown.parent?.let { parent -> SubPageHeader(shown) { pageName = parent.name } }
+                                        if (shown != SettingsPage.SOUND) {
+                                            shown.parent?.let { parent -> SubPageHeader(shown) { pageName = parent.name } }
+                                        }
                                         SettingsPageContent(shown, state, pageActions) { pageName = it.name }
                                     }
                                 }
@@ -349,6 +383,7 @@ private val SettingsPage.titleRes: Int
         SettingsPage.SUPPORT -> R.string.support_title
         SettingsPage.EQUALIZER -> R.string.settings_equalizer
         SettingsPage.TASTES -> R.string.settings_tastes_title
+        SettingsPage.SOUND -> R.string.settings_sound_quality
     }
 
 private val SettingsPage.icon: ImageVector
@@ -360,6 +395,7 @@ private val SettingsPage.icon: ImageVector
         SettingsPage.SUPPORT -> Icons.Rounded.FavoriteBorder
         SettingsPage.EQUALIZER -> Icons.Rounded.Equalizer
         SettingsPage.TASTES -> Icons.Rounded.AutoAwesome
+        SettingsPage.SOUND -> Icons.Rounded.GraphicEq
     }
 
 /** The actions a page uses, with the ones that need the sheet (confirmations, closing) wired to it. */
@@ -377,7 +413,7 @@ private fun accountSummary(state: SettingsUiState): String =
 
 @Composable
 private fun playbackSummary(state: SettingsUiState): String {
-    val quality = stringResource(if (state.compatibleSound) R.string.settings_sound_compatible else R.string.settings_sound_max)
+    val quality = stringResource(state.soundQuality.titleRes)
     val crossfade = if (state.crossfadeSeconds == 0) stringResource(R.string.settings_summary_off)
     else stringResource(R.string.settings_crossfade_seconds, state.crossfadeSeconds)
     val cache = when {
@@ -454,11 +490,18 @@ private fun SectionRow(page: SettingsPage, title: String, summary: String, onOpe
 }
 
 @Composable
-private fun SectionNavItem(page: SettingsPage, title: String, summary: String, selected: Boolean, onOpen: (SettingsPage) -> Unit) {
+private fun SectionNavItem(
+    page: SettingsPage,
+    title: String,
+    summary: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onOpen: (SettingsPage) -> Unit
+) {
     val palette = HiFi.palette
     val shape = RoundedCornerShape(18.dp)
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp)
             .clip(shape)
@@ -484,6 +527,7 @@ private fun ColumnScope.SettingsPageContent(page: SettingsPage, state: SettingsU
         SettingsPage.PLAYBACK -> PlaybackPage(
             state = state,
             actions = actions,
+            onSound = { onOpen(SettingsPage.SOUND) },
             onEqualizer = { onOpen(SettingsPage.EQUALIZER) },
             onTastes = {
                 actions.onOpenTastes()
@@ -498,6 +542,7 @@ private fun ColumnScope.SettingsPageContent(page: SettingsPage, state: SettingsU
             actions.equalizer
         )
         SettingsPage.TASTES -> TastesPage(state.tastes, actions, onSaved = { onOpen(SettingsPage.PLAYBACK) })
+        SettingsPage.SOUND -> SoundQualityPage(state, actions)
     }
 }
 
@@ -536,13 +581,17 @@ private fun ColumnScope.AccountPage(state: SettingsUiState, actions: SettingsAct
 private fun ColumnScope.PlaybackPage(
     state: SettingsUiState,
     actions: SettingsActions,
+    onSound: () -> Unit,
     onEqualizer: () -> Unit = {},
     onTastes: () -> Unit = {}
 ) {
     SettingsGroup(stringResource(R.string.settings_g_sound)) {
-        SoundQualityRow(state.compatibleSound, actions.onCompatibleSoundChange)
+        SoundQualityRow(state.soundQuality, onSound)
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(HiFi.palette.hairline))
         CrossfadeRow(state.crossfadeSeconds, actions.onCrossfadeChange)
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(HiFi.palette.hairline))
         SwitchRow(Icons.AutoMirrored.Rounded.VolumeUp, stringResource(R.string.settings_normalize), stringResource(R.string.settings_normalize_hint), state.normalizeVolume, actions.onNormalizeVolumeChange)
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(HiFi.palette.hairline))
         // Always in its place, so it is never "gone": without an equalizer on the device it says so
         LaunchedEffect(Unit) { actions.onRefreshEqualizer() }
         // The app's own equalizer first, on every device; the device's own (when there is one) inside it, second
@@ -556,6 +605,14 @@ private fun ColumnScope.PlaybackPage(
                 stringResource(R.string.settings_equalizer_off)
             },
             onClick = onEqualizer
+        )
+    }
+    SettingsGroup(stringResource(R.string.wave_title)) {
+        SettingsRow(
+            icon = Icons.Rounded.AutoAwesome,
+            title = stringResource(R.string.settings_tastes_title),
+            subtitle = stringResource(R.string.settings_tastes_subtitle),
+            onClick = onTastes
         )
     }
     val activeAutoStartMode = when {
@@ -594,12 +651,6 @@ private fun ColumnScope.PlaybackPage(
     }
     if (autoStartEnabled) SettingsNote(stringResource(R.string.settings_autostart_note))
     SettingsGroup(stringResource(R.string.settings_g_content)) {
-        SettingsRow(
-            icon = Icons.Rounded.AutoAwesome,
-            title = stringResource(R.string.settings_tastes_title),
-            subtitle = stringResource(R.string.settings_tastes_subtitle),
-            onClick = onTastes
-        )
         SwitchRow(Icons.Rounded.Explicit, stringResource(R.string.settings_explicit), stringResource(R.string.settings_explicit_hint), state.skipExplicit, actions.onSkipExplicitChange)
         SwitchRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_skip_ai), stringResource(R.string.settings_skip_ai_hint), state.skipAi, actions.onSkipAiChange)
         SwitchRow(Icons.Rounded.CheckCircle, stringResource(R.string.settings_original_versions), stringResource(R.string.settings_original_versions_desc), state.censorBypassEnabled, actions.onCensorBypassChange)
@@ -627,7 +678,7 @@ private fun ColumnScope.PlaybackPage(
     SettingsGroup(stringResource(R.string.settings_group_reserve)) {
         val palette = HiFi.palette
         SwitchRow(Icons.Rounded.Timeline, stringResource(R.string.settings_smooth), stringResource(R.string.settings_smooth_hint), state.smoothPlayback, actions.onSmoothPlaybackChange)
-        RoadReserveRows(state.reserveMb, actions.onReserveChange, state.reserveUsedBytes, actions.onClearReserve, state.compatibleSound)
+        RoadReserveRows(state.reserveMb, actions.onReserveChange, state.reserveUsedBytes, actions.onClearReserve, state.reserveCount)
         // Only where a file-based card or direct drive can hold the reserve (SAF-only USB does not support File I/O)
         val hasAnyDrive = state.storage.cardAvailable || state.storage.usbAvailable
         if (shouldShowReserveOnDrive(state.storage, state.reserveMb, state.reserveOnDrive)) {
@@ -653,7 +704,7 @@ private fun ColumnScope.PlaybackPage(
         val palette = HiFi.palette
         SwitchRow(Icons.Rounded.Download, stringResource(R.string.settings_auto_download), stringResource(R.string.settings_auto_download_hint), state.autoDownload, actions.onAutoDownloadChange)
         SettingsRow(icon = Icons.Rounded.CloudDownload, title = stringResource(R.string.settings_download_all), onClick = actions.onDownloadAll)
-        SettingsRow(
+        if (state.soundQuality != SoundQuality.ECONOMY) SettingsRow(
             icon = Icons.Rounded.UploadFile,
             title = stringResource(R.string.settings_upgrade_downloads),
             subtitle = stringResource(R.string.settings_upgrade_downloads_hint),
@@ -701,6 +752,9 @@ private fun ColumnScope.PlaybackPage(
 
 @Composable
 private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsActions) {
+    SettingsGroup(stringResource(R.string.settings_bottom_menu)) {
+        SwitchRow(Icons.Rounded.DirectionsCar, stringResource(R.string.settings_hide_car), stringResource(R.string.settings_hide_car_hint), state.hideCarTab, actions.onHideCarTabChange)
+    }
     SettingsGroup(stringResource(R.string.settings_g_start)) {
         RadioListRow(
             icon = Icons.Rounded.Home,
@@ -1136,7 +1190,7 @@ private fun SwitchRow(icon: ImageVector, title: String, hint: String, checked: B
         subtitle = hint,
         chevron = false,
         onClick = { onChange(!checked) },
-        trailing = { HiFiSwitch(checked = checked, onCheckedChange = onChange) }
+        trailing = { HiFiSwitch(checked = checked, onCheckedChange = onChange, modifier = Modifier.focusProperties { canFocus = false }) }
     )
 }
 

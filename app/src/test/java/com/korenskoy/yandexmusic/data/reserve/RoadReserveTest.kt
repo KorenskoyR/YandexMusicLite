@@ -54,6 +54,21 @@ class RoadReserveTest {
     private val stream = ResolvedStream("https://example.invalid/a.mp3", StreamQuality("mp3", 192))
 
     @Test
+    fun aSwitchHidesPreviousFilesBeforeAsyncClearAndRejectsLateWriters() = runBlocking {
+        var account = "one"
+        val reserve = RoadReserve(app, client(), json, accountId = { account })
+        reserve.clear()
+        assertTrue(reserve.store(track("1"), stream) { false })
+        val before = reserve.ownerTag()
+        account = "two"
+        assertFalse(reserve.has("1"))
+        assertNull(reserve.fileOf("1"))
+        val tmp = File(reserve.tempDirFor(), "2.part").apply { writeText(sampleAudio) }
+        assertFalse(reserve.adopt(track("2"), tmp, stream.quality, owner = before))
+        assertFalse(tmp.exists())
+    }
+
+    @Test
     fun aSavedTrackIsThereWithItsQuality() = runBlocking {
         val reserve = RoadReserve(app, client(), json)
         reserve.clear()

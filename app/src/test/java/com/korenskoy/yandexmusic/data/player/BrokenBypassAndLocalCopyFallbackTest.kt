@@ -28,6 +28,7 @@ import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
+import com.korenskoy.yandexmusic.domain.repository.TrackEndSignal
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
@@ -375,7 +376,7 @@ class BrokenBypassAndLocalCopyFallbackTest {
         override val isBuffering = MutableStateFlow(false)
         override val soundingTrackId = MutableStateFlow<String?>(null)
         override val progress = MutableStateFlow(0L)
-        override val trackEndedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        override val trackEndedEvent = MutableSharedFlow<TrackEndSignal>(extraBufferCapacity = 4)
         override val prepareNextTrackEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipNextEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipPrevEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)

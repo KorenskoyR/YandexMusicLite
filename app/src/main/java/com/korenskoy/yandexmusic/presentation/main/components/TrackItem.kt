@@ -56,6 +56,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiType
 import com.korenskoy.yandexmusic.presentation.hifi.LocalHiFiLite
@@ -142,7 +143,8 @@ fun TrackItem(
             val aiMark = rememberAiMark(track)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = track.artists.joinToString { it.name ?: "" }.ifEmpty { stringResource(R.string.player_unknown_artist) },
+                    text = track.albums.firstOrNull()?.title?.takeIf { track.isSpoken && it.isNotBlank() }
+                        ?: track.artists.joinToString { it.name ?: "" }.ifEmpty { stringResource(R.string.player_unknown_artist) },
                     style = HiFiType.Caption.copy(color = palette.textSecondary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -171,7 +173,7 @@ fun TrackItem(
         }
 
         // A 44 dp touch area around the 34 dp glass circle
-        val likeDescription = stringResource(R.string.cd_nravitsya)
+        val likeDescription = stringResource(track.heartLabel(isLiked))
         Box(
             modifier = Modifier
                 .size(44.dp)
@@ -209,6 +211,12 @@ fun TrackItem(
             }
         }
     }
+}
+
+internal fun TrackDetailsDto.heartLabel(liked: Boolean): Int = when (spokenKind) {
+    AlbumKind.BOOK -> if (liked) R.string.unlike_chapter else R.string.like_chapter
+    AlbumKind.PODCAST -> if (liked) R.string.unlike_episode else R.string.like_episode
+    AlbumKind.MUSIC -> R.string.cd_nravitsya
 }
 
 /**

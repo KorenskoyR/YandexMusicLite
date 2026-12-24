@@ -25,6 +25,7 @@ import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionCommand
 import com.korenskoy.yandexmusic.R
@@ -73,6 +74,9 @@ internal object MusicServiceFocusRules {
 }
 
 internal object ForegroundPromiseRules {
+    fun ownsWatch(startId: Int, latestStartId: Int, promiseActive: Boolean): Boolean =
+        promiseActive && startId == latestStartId
+
     fun shouldPromoteImmediately(
         fromFgsExtra: Boolean,
         sdkInt: Int,
@@ -155,10 +159,6 @@ class MusicService : MediaLibraryService() {
         override fun duck(on: Boolean) = playerRepository.setDucked(on)
     })
 
-    /** Item picked in a car/browser; started by the play command that follows the selection. */
-    private var pendingStart: (() -> Unit)? = null
-    private var pendingStartAtMs: Long = 0L
-
     /** The saved session is being prepared for a Play from outside (headset, a head unit at power-on). */
     @Volatile
     private var resumptionPending = false
@@ -172,16 +172,34 @@ class MusicService : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
-    private var lastMediaKeyCode = KeyEvent.KEYCODE_UNKNOWN
-    private var lastMediaKeyAtMs = 0L
+    private val transport = SessionTransport(
+        service = this,
+        serviceScope = serviceScope,
+        focus = focus,
+        currentSession = { mediaLibrarySession },
+        cancelFocusAbandon = { focusAbandonJob?.cancel() },
+        traceStart = { traceStart(it) }
+    )
 
     @Volatile
     private var promiseForegroundActive = false
+    private var latestStartId = 0
+    private val serviceInstance = SystemClock.elapsedRealtimeNanos().toString(36)
+    private var soundTrace: Job? = null
+
+    private fun traceStart(event: String, startId: Int = latestStartId) {
+        journal.record(
+            PlaybackJournal.Kind.SERVICE,
+            detail = "FGS instance=$serviceInstance startId=$startId t=${SystemClock.elapsedRealtime()} $event"
+        )
+    }
 
     private val promiseWatchHandler = Handler(Looper.getMainLooper())
     private val focusHandler = Handler(Looper.getMainLooper())
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        // A very short call may have started since the last pre-Android 12 mode poll.
+        if (focusChange == AudioManager.AUDIOFOCUS_GAIN) callAndAssistantWatch?.refreshAudioMode()
         journal.record(
             PlaybackJournal.Kind.FOCUS,
             detail = "${focusChangeName(focusChange)} · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}"
@@ -196,6 +214,7 @@ class MusicService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        traceStart("created")
         AppPresence.playerServiceRunning = true
         setListener(object : Listener {
             override fun onForegroundServiceStartNotAllowedException() {
@@ -207,9 +226,9 @@ class MusicService : MediaLibraryService() {
         AppPresence.mediaButtonHandler = { keyCode ->
             val event = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                handleMediaKeyEvent(event, "media_button")
+                transport.handleMediaKeyEvent(event, "media_button")
             } else {
-                focusHandler.post { handleMediaKeyEvent(event, "media_button") }
+                focusHandler.post { transport.handleMediaKeyEvent(event, "media_button") }
                 true
             }
         }
@@ -225,10 +244,12 @@ class MusicService : MediaLibraryService() {
             onInterruptStarted = { isAssistantOnly ->
                 val tag = if (isAssistantOnly) "ASSISTANT_OBSERVED" else "CALL_OBSERVED"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
+                if (!isAssistantOnly) focus.onCallRouteChanged(true)
             },
             onInterruptEnded = { isAssistantOnly, _ ->
                 val tag = if (isAssistantOnly) "ASSISTANT_END" else "CALL_END"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
+                if (!isAssistantOnly) focus.onCallRouteChanged(false)
             }
         ).also { callAndAssistantWatch = it }
         watch.start()
@@ -315,15 +336,14 @@ class MusicService : MediaLibraryService() {
         // Clear stale pending browser start whenever another track becomes active.
         serviceScope.launch {
             playbackController.currentTrack.collect {
-                pendingStart = null
-                pendingStartAtMs = 0L
+                transport.rememberSelection(null)
             }
         }
 
         // Dynamically update MediaLibrarySession when active player swaps
         serviceScope.launch {
             playerRepository.activePlayerState.collect { activePl ->
-                val forwardingPl = createForwardingPlayer(activePl)
+                val forwardingPl = transport.createForwardingPlayer(activePl)
                 if (mediaLibrarySession == null) {
                     setupMediaSession(forwardingPl)
                 } else {
@@ -393,7 +413,7 @@ class MusicService : MediaLibraryService() {
         }
     }
 
-    private fun setupMediaSession(forwardingPlayer: ForwardingPlayer = createForwardingPlayer(playerRepository.getPlayer())) {
+    private fun setupMediaSession(forwardingPlayer: ForwardingPlayer = transport.createForwardingPlayer(playerRepository.getPlayer())) {
         // Tapping the notification opens the full-screen player, like Apple Music
         val intent = Intent(this, com.korenskoy.yandexmusic.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -410,13 +430,10 @@ class MusicService : MediaLibraryService() {
             playbackController = playbackController,
             reactions = reactions,
             serviceScope = serviceScope,
-            handleMediaKeyEvent = ::handleMediaKeyEvent,
+            handleMediaKeyEvent = transport::handleMediaKeyEvent,
             libraryFuture = ::libraryFuture,
             itemFuture = ::libraryFuture,
-            onPendingStart = { start ->
-                pendingStart = start
-                pendingStartAtMs = SystemClock.elapsedRealtime()
-            },
+            onPendingStart = transport::rememberSelection,
             onResumptionPendingChanged = { resumptionPending = it }
         )
 
@@ -446,88 +463,6 @@ class MusicService : MediaLibraryService() {
     private fun <T : Any> libraryFuture(block: suspend () -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> =
         runLibraryFuture(serviceScope, block)
 
-    /**
-     * Transport commands from the notification, lock screen and headsets go through the
-     * [PlaybackController], so they get the same queue, crossfade and error recovery as the app UI.
-     */
-    private fun createForwardingPlayer(activePlayer: Player): ForwardingPlayer =
-        buildMusicForwardingPlayer(
-            activePlayer = activePlayer,
-            playbackController = playbackController,
-            playerRepository = playerRepository,
-            journal = journal,
-            focus = focus,
-            equalizer = equalizer,
-            noteKey = ::noteKey,
-            startPendingOrPlay = ::startPendingOrPlay,
-            clearPendingStart = { pendingStart = null },
-            currentControllerPackage = { mediaLibrarySession?.controllerForCurrentRequest?.packageName },
-            handlePauseCommand = ::handlePauseCommand,
-            logExternalVolumeChange = ::logExternalVolumeChange
-        )
-
-    private fun logExternalVolumeChange(change: String) {
-        val pkg = mediaLibrarySession?.controllerForCurrentRequest?.packageName ?: "unknown"
-        journal.record(
-            PlaybackJournal.Kind.SERVICE,
-            title = playbackController.currentTrack.value?.title,
-            detail = "ext $change · $pkg"
-        )
-    }
-
-    private fun handlePauseCommand(sourceLabel: String?) {
-        pendingStart = null
-        if (audioFocusBridge.isCallActive() || focus.lostForAWhile) {
-            playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, sourceLabel, silent = true)
-        } else {
-            focusAbandonJob?.cancel()
-            playbackController.pause(StopCause.USER_DEVICE, sourceLabel)
-            focus.onListenerPause()
-        }
-    }
-
-    private fun startPendingOrPlay() {
-        val start = pendingStart
-        val ageMs = SystemClock.elapsedRealtime() - pendingStartAtMs
-        pendingStart = null
-        pendingStartAtMs = 0L
-        if (start != null && ageMs in 0L..PENDING_START_TTL_MS) start() else playbackController.play()
-    }
-
-    /**
-     * A command from outside the app (a steering wheel, a headset, the shade, a car's screen) in the journal with
-     * where it came from: the first song after a head unit's sleep did not answer the wheel, and only such a line
-     * tells whether the press reached the app at all. The app's own screens are not written.
-     */
-    private fun noteKey(what: Int) =
-        recordSessionKey(mediaLibrarySession, packageName, what, journal, playbackController.currentTrack.value?.title)
-
-    private fun handleMediaKeyEvent(keyEvent: KeyEvent, callerPackage: String? = null): Boolean {
-        val action = MediaButtonRules.routeAction(keyEvent.keyCode)
-        if (action == MediaButtonAction.IGNORE) return false
-        if (keyEvent.action == KeyEvent.ACTION_UP) return true
-        if (keyEvent.action != KeyEvent.ACTION_DOWN) return false
-        val nowMs = AppMediaButtonReceiver.nowMs()
-        if (MediaButtonRules.isDuplicatePress(keyEvent.keyCode, lastMediaKeyCode, nowMs, lastMediaKeyAtMs)) {
-            return true
-        }
-        lastMediaKeyCode = keyEvent.keyCode
-        lastMediaKeyAtMs = nowMs
-        val sourceLabel = callerPackage ?: "media_button"
-        return dispatchMediaKeyAction(
-            action = action,
-            sourceLabel = sourceLabel,
-            playbackController = playbackController,
-            playerRepository = playerRepository,
-            journal = journal,
-            focus = focus,
-            equalizer = equalizer,
-            startPendingOrPlay = ::startPendingOrPlay,
-            handlePauseCommand = ::handlePauseCommand,
-            clearPendingStart = { pendingStart = null }
-        )
-    }
-
     @Inject
     lateinit var startBackgroundCoordinator: StartBackgroundCoordinator
 
@@ -543,6 +478,7 @@ class MusicService : MediaLibraryService() {
         if (isPlaybackOngoing) {
             backgroundIdleActive = false
             if (ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value)) {
+                if (promiseForegroundActive) traceStart("Media3 takeover (notification)")
                 promiseForegroundActive = false
                 AppPresence.foregroundPromiseActive = false
             }
@@ -558,70 +494,70 @@ class MusicService : MediaLibraryService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
+        val received = SystemClock.elapsedRealtime()
         val fromFgsExtra = intent?.getBooleanExtra(EXTRA_STARTED_FOREGROUND, false) == true
         val bgMode = BackgroundStartMode.fromName(intent?.getStringExtra(EXTRA_BG_MODE))
-        val bgSignal = intent?.getStringExtra(EXTRA_BG_SIGNAL).orEmpty().ifBlank { "bg" }
-        var isDownWakeKey = false
-        var handledLocally = false
-        var clearedIdle = false
-        if (bgMode != null) {
-            backgroundStartPending = true
-            if (bgMode != BackgroundStartMode.IDLE && backgroundIdleActive) {
-                backgroundIdleActive = false
-                clearedIdle = true
-            }
-            handledLocally = true
-        }
-        // On cold start without a loaded track, let PLAY/PLAY_PAUSE fall through to MediaLibraryService -> onPlaybackResumption
-        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
-            val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-            if (key != null) {
-                if (backgroundIdleActive) {
-                    backgroundIdleActive = false
-                    clearedIdle = true
-                }
-                isDownWakeKey = key.action == KeyEvent.ACTION_DOWN && MediaButtonRules.shouldWakeStoppedService(key.keyCode)
-                if (key.action == KeyEvent.ACTION_DOWN) {
-                    journal.record(PlaybackJournal.Kind.MEDIA_KEY, detail = getString(R.string.journal_key_at_start, KeyEvent.keyCodeToString(key.keyCode)))
-                }
-                val action = MediaButtonRules.routeAction(key.keyCode)
-                val deferToColdResumption = playbackController.currentTrack.value == null &&
-                    (action == MediaButtonAction.PLAY || action == MediaButtonAction.PLAY_PAUSE)
-                if (!deferToColdResumption) {
-                    handledLocally = handleMediaKeyEvent(key)
-                }
-            }
-        }
-        // Pass null intent when already handled locally so Media3 does not dispatch the same media button twice.
-        super.onStartCommand(if (handledLocally) null else intent, flags, startId)
-        // Fulfill Android 8+ startForegroundService() contract synchronously inside onStartCommand()
-        // right after super.onStartCommand() so Media3 sets resumptionPending before any watcher check.
-        if (ForegroundPromiseRules.shouldPromoteImmediately(fromFgsExtra, Build.VERSION.SDK_INT, isDownWakeKey, isPlaybackOngoing, promiseForegroundActive)) {
-            keepTheForegroundPromise(fromFgsExtra)
+        val key = if (intent?.action == Intent.ACTION_MEDIA_BUTTON && bgMode == null) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+        } else null
+        val down = key?.action == KeyEvent.ACTION_DOWN
+        val wake = key != null && down && MediaButtonRules.shouldWakeStoppedService(key.keyCode)
+        val clearedIdle = backgroundIdleActive && (down || (bgMode != null && bgMode != BackgroundStartMode.IDLE))
+        if (clearedIdle) backgroundIdleActive = false
+
+        // No key processing, session restoration or Media3 callback may precede the FGS acknowledgement.
+        if (ForegroundPromiseRules.shouldPromoteImmediately(fromFgsExtra, Build.VERSION.SDK_INT, wake, isPlaybackOngoing, promiseForegroundActive)) {
+            if (!keepTheForegroundPromise(startId)) return START_NOT_STICKY
         } else if (clearedIdle && !isPlaybackOngoing) {
             promiseForegroundActive = true
-            promiseWatchHandler.removeCallbacksAndMessages(null)
-            promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)
+            AppPresence.foregroundPromiseActive = true
         }
-        if (bgMode != null) {
-            if (fromFgsExtra && !promiseForegroundActive) {
-                backgroundStartPending = false
-            } else {
-                handleBackgroundStart(bgMode, bgSignal)
+        if (promiseForegroundActive) armPromiseWatch(startId)
+
+        if (key != null || fromFgsExtra || bgMode != null) {
+            val sent = intent?.getLongExtra(EXTRA_BUTTON_RECEIVED_MS, received) ?: received
+            traceStart("received=$received sent=$sent key=${key?.keyCode} action=${key?.action} fgs=$fromFgsExtra")
+        }
+        var handledLocally = bgMode != null
+        if (key != null) {
+            if (down) {
+                journal.record(PlaybackJournal.Kind.MEDIA_KEY, detail = getString(R.string.journal_key_at_start, KeyEvent.keyCodeToString(key.keyCode)))
             }
+            handledLocally = transport.handleMediaKeyEvent(key)
+        }
+        // Consume a locally handled command exactly once, including a cold PLAY.
+        super.onStartCommand(if (handledLocally) null else intent, flags, startId)
+        if (bgMode != null) {
+            transport.cancelButtonRestore()
+            val bgSignal = intent?.getStringExtra(EXTRA_BG_SIGNAL).orEmpty().ifBlank { "bg" }
+            backgroundStartPending = true
+            handleBackgroundStart(bgMode, bgSignal)
         }
         return START_NOT_STICKY
     }
 
+    private fun armPromiseWatch(startId: Int) {
+        promiseWatchHandler.removeCallbacksAndMessages(null)
+        val deadline = SystemClock.elapsedRealtime() + PROMISE_WATCH_MS
+        promiseWatchHandler.postDelayed({ watchThePromise(startId, deadline) }, PROMISE_STEP_MS)
+        soundTrace?.cancel()
+        soundTrace = serviceScope.launch {
+            playerRepository.soundingTrackId.first { it != null }
+            traceStart("audio rendered", startId)
+        }
+    }
+
     private fun handleBackgroundStart(mode: BackgroundStartMode, signal: String) {
+        val startId = latestStartId
         backgroundStartJob?.cancel()
         backgroundStartJob = serviceScope.launch {
             try {
                 startBackgroundCoordinator.execute(
                     mode = mode,
                     signal = signal,
-                    onIdleReady = { enterBackgroundIdleState() },
-                    onStopService = { stopAfterRejectedBackgroundStart() }
+                    onIdleReady = { if (latestStartId == startId) enterBackgroundIdleState() },
+                    onStopService = { if (latestStartId == startId) stopAfterRejectedBackgroundStart() }
                 )
             } finally {
                 if (backgroundStartJob === coroutineContext[Job]) {
@@ -645,6 +581,7 @@ class MusicService : MediaLibraryService() {
             return
         }
         promiseWatchHandler.removeCallbacksAndMessages(null)
+        soundTrace?.cancel()
         val readyNote = buildIdleReadyNotification(track?.title)
         runCatching {
             ServiceCompat.startForeground(this, PROMISE_NOTIFICATION_ID, readyNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -661,79 +598,85 @@ class MusicService : MediaLibraryService() {
 
     private fun stopAfterRejectedBackgroundStart() {
         val wasForeground = promiseForegroundActive || backgroundIdleActive
+        finishStart(latestStartId, wasForeground, "rejected")
+    }
+
+    private fun finishStart(startId: Int, removeNotification: Boolean, reason: String) {
+        // Android may already have queued a newer start which has not reached onStartCommand.
+        // Never tear down its service or shared notification from an earlier timer.
+        if (startId != latestStartId || !stopSelfResult(startId)) {
+            traceStart("stop skipped: newer start", startId)
+            return
+        }
+        traceStart("stopSelfResult accepted: $reason", startId)
         backgroundIdleActive = false
         backgroundStartPending = false
         promiseWatchHandler.removeCallbacksAndMessages(null)
-        if (wasForeground) {
+        soundTrace?.cancel()
+        backgroundStartJob?.cancel()
+        transport.finishButtonRestore()
+        if (removeNotification) {
             promiseForegroundActive = false
             AppPresence.foregroundPromiseActive = false
             AppPresence.playerServiceInForeground = false
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            traceStart("stopForeground", startId)
         }
-        stopSelf()
     }
 
-    /**
-     * Enters foreground immediately with a quiet notification so Android 8+ never throws RemoteServiceException
-     * while the saved session is still resolving or resuming.
-     */
-    // ServiceCompat passes the type only where Android has it (10+); before that it is ignored
     @SuppressLint("InlinedApi")
-    private fun keepTheForegroundPromise(fromFgsExtra: Boolean = false) {
-        if (!fromFgsExtra && ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value) && promiseForegroundActive) return
-        val note = buildPromiseNotification()
+    private fun keepTheForegroundPromise(startId: Int): Boolean {
+        val calledAt = SystemClock.elapsedRealtime()
         val result = runCatching {
+            val note = buildPromiseNotification()
             ServiceCompat.startForeground(this, PROMISE_NOTIFICATION_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         }
         result.onSuccess {
             promiseForegroundActive = true
             AppPresence.foregroundPromiseActive = true
             AppPresence.playerServiceInForeground = true
-            journal.record(PlaybackJournal.Kind.SERVICE, detail = "FGS promise ok")
-            promiseWatchHandler.removeCallbacksAndMessages(null)
-            promiseWatchHandler.postDelayed({ watchThePromise(PROMISE_WATCH_MS) }, PROMISE_STEP_MS)
+            traceStart("startForeground called=$calledAt returned notification=$PROMISE_NOTIFICATION_ID")
         }.onFailure { err ->
-            promiseForegroundActive = false
-            AppPresence.foregroundPromiseActive = false
-            AppPresence.playerServiceInForeground = false
             Log.w(TAG, "Could not keep the foreground promise", err)
             com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("MusicService.FGS", err)
-            journal.record(PlaybackJournal.Kind.SERVICE, detail = "FGS promise fail: ${err.javaClass.simpleName}")
-            stopSelf()
+            traceStart("startForeground called=$calledAt failed=${err.javaClass.simpleName}")
+            if (!isPlaybackOngoing) finishStart(startId, promiseForegroundActive, "promotion failed")
         }
+        return result.isSuccess
     }
 
-    /** Leaves the foreground of the quiet note: to the player's notification, or out when nothing plays. */
-    private fun watchThePromise(leftMs: Long) {
-        val playerTookOver = ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value)
-        val stillWorking = ForegroundPromiseRules.shouldKeepWaiting(resumptionPending || backgroundStartPending, playerRepository.isPlaying.value, playbackController.isStarting.value)
-        if (playerTookOver) {
-            // Shares DEFAULT_NOTIFICATION_ID (1001) with Media3's live notification — do not cancel it.
+    private fun watchThePromise(startId: Int, deadline: Long) {
+        if (!ForegroundPromiseRules.ownsWatch(startId, latestStartId, promiseForegroundActive)) return
+        if (ForegroundPromiseRules.hasPlayerTakenOver(isPlaybackOngoing, playbackController.isStarting.value)) {
+            // Media3 owns this same notification ID. Do not remove it.
+            traceStart("Media3 takeover (watch)")
             promiseForegroundActive = false
             backgroundIdleActive = false
             AppPresence.foregroundPromiseActive = false
-            AppPresence.playerServiceInForeground = isPlaybackOngoing
+            AppPresence.playerServiceInForeground = true
             return
         }
         if (backgroundIdleActive) return
-        if (!stillWorking || leftMs <= 0) {
-            promiseForegroundActive = false
-            AppPresence.foregroundPromiseActive = false
-            AppPresence.playerServiceInForeground = false
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        val stillWorking = ForegroundPromiseRules.shouldKeepWaiting(
+            resumptionPending || backgroundStartPending || transport.restoringFromButton,
+            playerRepository.isPlaying.value,
+            playbackController.isStarting.value
+        )
+        if (!stillWorking || (SystemClock.elapsedRealtime() >= deadline && !playerRepository.isPlaying.value)) {
+            finishStart(startId, true, if (stillWorking) "timeout" else "idle")
             return
         }
-        promiseWatchHandler.postDelayed({ watchThePromise(leftMs - PROMISE_STEP_MS) }, PROMISE_STEP_MS)
+        promiseWatchHandler.postDelayed({ watchThePromise(startId, deadline) }, PROMISE_STEP_MS)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         playbackController.persistNow()
         val activePlayback = playerRepository.isPlaying.value || playbackController.isStarting.value
         val awaitingFocus = focus.resumeOnGain || focus.lostForAWhile
-        if (!activePlayback && !awaitingFocus) {
+        val startPending = promiseForegroundActive || resumptionPending || backgroundStartPending
+        if (!activePlayback && !awaitingFocus && !startPending) {
             // Paused with no pending resumption: stop service while keeping saved session on disk.
-            stopSelf()
+            if (latestStartId > 0) stopSelfResult(latestStartId) else stopSelf()
         }
     }
 
@@ -762,6 +705,7 @@ class MusicService : MediaLibraryService() {
     private fun isPersonalOutput(device: AudioDeviceInfo) = AudioOutputs.isExternal(device) && device.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
 
     override fun onDestroy() {
+        traceStart("destroyed")
         if (playerRepository.isPlaying.value) {
             journal.record(PlaybackJournal.Kind.SERVICE, title = playbackController.currentTrack.value?.title, detail = "onDestroy while playing")
         }
@@ -799,6 +743,7 @@ class MusicService : MediaLibraryService() {
     companion object {
         const val PLAYBACK_CHANNEL_ID = "yandex_music_lite_playback_channel"
         const val EXTRA_STARTED_FOREGROUND = "com.korenskoy.yandexmusic.extra.STARTED_FOREGROUND"
+        internal const val EXTRA_BUTTON_RECEIVED_MS = "com.korenskoy.yandexmusic.extra.BUTTON_RECEIVED_MS"
         const val EXTRA_BG_MODE = "com.korenskoy.yandexmusic.extra.BG_MODE"
         const val EXTRA_BG_SIGNAL = "com.korenskoy.yandexmusic.extra.BG_SIGNAL"
 
@@ -808,10 +753,165 @@ class MusicService : MediaLibraryService() {
         private const val PROMISE_STEP_MS = 1_000L
         /** A resumption still not done after this is not coming. */
         private const val PROMISE_WATCH_MS = 30_000L
-        private const val PENDING_START_TTL_MS = 10_000L
         internal const val MAX_LIBRARY_PAGE_SIZE = 200
         internal const val PROMISE_NOTIFICATION_ID = DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
         private const val TAG = "MusicService"
+    }
+}
+
+/** A single owner for browser selections, button deduplication and cold-start restoration. */
+@OptIn(UnstableApi::class)
+private class SessionTransport(
+    private val service: MusicService,
+    private val serviceScope: CoroutineScope,
+    private val focus: FocusPolicy,
+    private val currentSession: () -> MediaLibraryService.MediaLibrarySession?,
+    private val cancelFocusAbandon: () -> Unit,
+    private val traceStart: (String) -> Unit
+) {
+    // Hilt injects the service after construction. Resolve these only when a command arrives.
+    private val playerRepository get() = service.playerRepository
+    private val playbackController get() = service.playbackController
+    private val journal get() = service.journal
+    private val equalizer get() = service.equalizer
+    private val audioFocusBridge get() = service.audioFocusBridge
+
+    private var lastMediaKeyCode = KeyEvent.KEYCODE_UNKNOWN
+    private var lastMediaKeyAtMs = 0L
+    private var buttonRestore: Job? = null
+    private var buttonRevision: Long? = null
+    val restoringFromButton: Boolean get() = buttonRestore?.isActive == true
+
+    /** Item picked in a car/browser; started by the play command that follows the selection. */
+    private var pendingStart: (() -> Unit)? = null
+    private var pendingStartAtMs = 0L
+
+    fun rememberSelection(start: (() -> Unit)?) {
+        pendingStart = start
+        pendingStartAtMs = if (start != null) SystemClock.elapsedRealtime() else 0L
+    }
+
+    fun finishButtonRestore() {
+        if (buttonRevision == playbackController.playbackRequestRevision && !playerRepository.isPlaying.value) {
+            playbackController.pause(StopCause.OFFLINE, "media button start ended")
+        }
+        cancelButtonRestore()
+    }
+
+    /**
+     * Transport commands from the notification, lock screen and headsets go through the
+     * [PlaybackController], so they get the same queue, crossfade and error recovery as the app UI.
+     */
+    fun createForwardingPlayer(activePlayer: Player): ForwardingPlayer =
+        buildMusicForwardingPlayer(
+            activePlayer = activePlayer,
+            playbackController = playbackController,
+            playerRepository = playerRepository,
+            journal = journal,
+            focus = focus,
+            equalizer = equalizer,
+            noteKey = ::noteKey,
+            startPendingOrPlay = ::startPendingOrPlay,
+            clearPendingStart = { pendingStart = null },
+            currentControllerPackage = { currentSession()?.controllerForCurrentRequest?.packageName },
+            handlePauseCommand = ::handlePauseCommand,
+            logExternalVolumeChange = ::logExternalVolumeChange
+        )
+
+    private fun logExternalVolumeChange(change: String) {
+        val pkg = currentSession()?.controllerForCurrentRequest?.packageName ?: "unknown"
+        journal.record(
+            PlaybackJournal.Kind.SERVICE,
+            title = playbackController.currentTrack.value?.title,
+            detail = "ext $change · $pkg"
+        )
+    }
+
+    private fun handlePauseCommand(sourceLabel: String?) {
+        cancelButtonRestore()
+        pendingStart = null
+        // An explicit transport Pause cancels resumption even during a transient interruption.
+        cancelFocusAbandon()
+        playbackController.pause(StopCause.USER_DEVICE, sourceLabel, silent = audioFocusBridge.isCallActive() || focus.lostForAWhile)
+        focus.onListenerPause()
+    }
+
+    private fun startPendingOrPlay() {
+        val start = pendingStart
+        val ageMs = SystemClock.elapsedRealtime() - pendingStartAtMs
+        pendingStart = null
+        pendingStartAtMs = 0L
+        if (start != null && ageMs in 0L..PENDING_START_TTL_MS) start() else playbackController.play()
+    }
+
+    fun cancelButtonRestore() {
+        buttonRestore?.cancel()
+        buttonRestore = null
+        buttonRevision = null
+    }
+
+    /** A cold key must not turn a queue that is still loading into an empty queue and start a different wave. */
+    private fun resumeFromButton() {
+        if (pendingStart != null) {
+            startPendingOrPlay()
+            return
+        }
+        if (restoringFromButton || playerRepository.isPlaying.value || playbackController.isStarting.value) return
+        val revision = playbackController.playbackRequestRevision
+        buttonRestore = serviceScope.launch {
+            playbackController.awaitRestoredSession()
+            if (revision != playbackController.playbackRequestRevision || playerRepository.isPlaying.value) return@launch
+            if (playbackController.currentTrack.value == null || playbackController.isPlusBlocked()) {
+                traceStart("resume unavailable")
+                return@launch
+            }
+            playbackController.play()
+            buttonRevision = playbackController.playbackRequestRevision
+        }
+    }
+
+    /**
+     * A command from outside the app (a steering wheel, a headset, the shade, a car's screen) in the journal with
+     * where it came from: the first song after a head unit's sleep did not answer the wheel, and only such a line
+     * tells whether the press reached the app at all. The app's own screens are not written.
+     */
+    private fun noteKey(what: Int) =
+        service.recordSessionKey(currentSession(), service.packageName, what, journal, playbackController.currentTrack.value?.title)
+
+    fun handleMediaKeyEvent(keyEvent: KeyEvent, callerPackage: String? = null): Boolean {
+        val action = MediaButtonRules.routeAction(keyEvent.keyCode)
+        if (action == MediaButtonAction.IGNORE) return false
+        if (keyEvent.action == KeyEvent.ACTION_UP) return true
+        if (keyEvent.action != KeyEvent.ACTION_DOWN) return false
+        if (keyEvent.repeatCount > 0 && MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) return true
+        val nowMs = AppMediaButtonReceiver.nowMs()
+        if (MediaButtonRules.isDuplicatePress(keyEvent.keyCode, lastMediaKeyCode, nowMs, lastMediaKeyAtMs)) {
+            return true
+        }
+        lastMediaKeyCode = keyEvent.keyCode
+        lastMediaKeyAtMs = nowMs
+        val sourceLabel = callerPackage ?: "media_button"
+        if (action == MediaButtonAction.PLAY_PAUSE && restoringFromButton) {
+            handlePauseCommand(sourceLabel)
+            return true
+        }
+        if (!MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) cancelButtonRestore()
+        return service.dispatchMediaKeyAction(
+            action = action,
+            sourceLabel = sourceLabel,
+            playbackController = playbackController,
+            playerRepository = playerRepository,
+            journal = journal,
+            focus = focus,
+            equalizer = equalizer,
+            startPendingOrPlay = ::resumeFromButton,
+            handlePauseCommand = ::handlePauseCommand,
+            clearPendingStart = { pendingStart = null }
+        )
+    }
+
+    companion object {
+        private const val PENDING_START_TTL_MS = 10_000L
     }
 }
 
@@ -1203,6 +1303,11 @@ private fun android.content.Context.buildPromiseNotification() =
         .setSilent(true)
         .build()
 
+internal fun TrackDetailsDto.isFiniteSessionItem(mediaId: String?): Boolean {
+    if (mediaId.isNullOrBlank() || mediaId != idString) return false
+    return !isRadio && !mediaId.startsWith("radio_") && (durationMs ?: 0L) > 0L
+}
+
 @OptIn(UnstableApi::class)
 private fun buildMusicForwardingPlayer(
     activePlayer: Player,
@@ -1238,6 +1343,13 @@ private fun buildMusicForwardingPlayer(
 
     override fun isPlaying(): Boolean =
         super.isPlaying() || playerRepository.isAwaitingIncoming
+
+    override fun isCurrentMediaItemLive(): Boolean {
+        // A progressive MP3 without a length or seek map looks live to ExoPlayer. For live items
+        // Media3 hides both positions from Android. Only correct the matching finite track here.
+        if (!super.isCurrentMediaItemLive()) return false
+        return playbackController.currentTrack.value?.isFiniteSessionItem(currentMediaItem?.mediaId) != true
+    }
 
     override fun play() {
         noteKey(R.string.journal_key_play)

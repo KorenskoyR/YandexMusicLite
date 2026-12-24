@@ -1,6 +1,7 @@
 package com.korenskoy.yandexmusic
 
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -12,6 +13,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -36,6 +38,7 @@ import org.junit.runner.RunWith
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -127,6 +130,7 @@ class SmoothNetworkInstrumentedTest {
             if (due > 0) Thread.sleep(minOf(due, 200L))
             System.arraycopy(bytes, position, buffer, offset, chunk)
             position += chunk
+            transferredBytes.addAndGet(chunk.toLong())
             bytesTransferred(chunk)
             return chunk
         }
@@ -148,6 +152,7 @@ class SmoothNetworkInstrumentedTest {
     }
 
     private val opened = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val transferredBytes = AtomicLong()
 
     private fun newPlayer(lines: Map<String, Line>, newRules: Boolean): ExoPlayer {
         val factory = DataSource.Factory { JitteryDataSource(lines) }
@@ -171,11 +176,42 @@ class SmoothNetworkInstrumentedTest {
         }.also { repo = it }
     }
 
-    /** Stops after the music was heard, their total length, and whether the player gave up with an error. */
-    private data class Run(val stops: Int, val stoppedMs: Long, val failed: Boolean, val positionMs: Long)
+    /** These runs start at zero without seeks. Position is the amount of audio played.
+     * The AudioTrack clock starts separately from the player's READY state. */
+    private data class Run(
+        val stops: Int,
+        val stoppedMs: Long,
+        val failed: Boolean,
+        val positionMs: Long,
+        val firstAudioMs: Long?,
+        val transferredBytes: Long
+    )
 
     private fun playFor(engine: PlayerRepositoryImpl, id: String, wallMs: Long): Run {
-        onMain { engine.playTrack(id, "jitter://$id/a.wav", id, "test", null, false, 0L) }
+        val firstAudioAt = AtomicLong(-1L)
+        val listener = object : AnalyticsListener {
+            override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                firstAudioAt.compareAndSet(-1L, eventTime.realtimeMs)
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                Log.i(TAG, "underrun t=${eventTime.realtimeMs} pos=${eventTime.currentPlaybackPositionMs} " +
+                    "buffered=${eventTime.totalBufferedDurationMs} sink=$bufferSizeMs sinceFeed=$elapsedSinceLastFeedMs")
+            }
+        }
+        val pair = players.takeLast(2)
+        val start = onMain {
+            pair.forEach { it.addAnalyticsListener(listener) }
+            transferredBytes.set(0)
+            val now = SystemClock.elapsedRealtime()
+            engine.playTrack(id, "jitter://$id/a.wav", id, "test", null, false, 0L)
+            now
+        }
         // A stop is what a listener hears: the position standing still after the music began
         var lastPosition = -1L
         var movedAt = 0L
@@ -183,10 +219,9 @@ class SmoothNetworkInstrumentedTest {
         var stops = 0
         var stoppedMs = 0L
         var failed = false
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < wallMs) {
+        while (SystemClock.elapsedRealtime() - start < wallMs) {
             val (position, error) = onMain { engine.getPlayer().currentPosition to engine.getPlayer().playerError }
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (error != null) failed = true
             if (position > lastPosition + 20) {
                 if (inStop) stoppedMs += now - movedAt
@@ -196,13 +231,23 @@ class SmoothNetworkInstrumentedTest {
             } else if (lastPosition > 0 && !inStop && now - movedAt > STOP_MS) {
                 inStop = true
                 stops++
+                val snapshot = onMain {
+                    with(engine.getPlayer()) {
+                        "state=$playbackState playing=$isPlaying bufferedMs=$totalBufferedDuration"
+                    }
+                }
+                Log.i(TAG, "$id stop at ${now - start} ms, position=$position $snapshot")
             }
             Thread.sleep(50)
         }
-        if (inStop) stoppedMs += System.currentTimeMillis() - movedAt
-        val position = onMain { engine.getPlayer().currentPosition }
-        onMain { engine.stop() }
-        return Run(stops, stoppedMs, failed, position)
+        if (inStop) stoppedMs += SystemClock.elapsedRealtime() - movedAt
+        return onMain {
+            pair.forEach { it.removeAnalyticsListener(listener) }
+            val firstAudioMs = firstAudioAt.get().takeIf { it >= start }?.minus(start)
+            val run = Run(stops, stoppedMs, failed, engine.getPlayer().currentPosition, firstAudioMs, transferredBytes.get())
+            engine.stop()
+            run
+        }
     }
 
     @Test
@@ -213,6 +258,10 @@ class SmoothNetworkInstrumentedTest {
         opened.clear()
         val after = playFor(engine(line, newRules = true), "slow", 60_000)
         Log.i(TAG, "slower than real time, 60 s: before $before, after $after")
+        for (sample in listOf(before, after)) {
+            assertTrue("audio reaches the output: $sample", sample.firstAudioMs != null && sample.positionMs > 0)
+            assertTrue("bytes were transferred: $sample", sample.transferredBytes > 0)
+        }
         // A line slower than the music always runs dry at times; a bigger buffer makes the stops fewer or the
         // same, never more (on an emulator the counts move by one from run to run)
         assertTrue("not more stops: before ${before.stops}, after ${after.stops}", after.stops <= before.stops)

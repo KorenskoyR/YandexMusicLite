@@ -16,7 +16,7 @@ import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.presentation.car.CarScreen
 import com.korenskoy.yandexmusic.presentation.car.LocalCarClock
@@ -100,7 +100,7 @@ class ScreenshotsAdditionsTest {
 
     @Composable
     private fun Car(wheelOnLeft: Boolean = true, tuneOpen: Boolean = false, track: TrackDetailsDto = now, voice: Boolean = true) =
-        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
+        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides DeliveryLevel.GOOD) {
             CarScreen(
                 currentTrack = track, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
                 onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},

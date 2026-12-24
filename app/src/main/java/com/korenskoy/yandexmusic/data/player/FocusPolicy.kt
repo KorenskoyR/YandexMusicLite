@@ -11,7 +11,7 @@ import android.os.SystemClock
  *  - [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT]: pause ([StopCause.FOCUS_TRANSIENT]), hold place in
  *    Android's focus stack, and resume strictly when Android delivers [AudioManager.AUDIOFOCUS_GAIN];
  *  - [AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK]: always duck (never convert into a pause);
- *  - [AudioManager.AUDIOFOCUS_GAIN]: unduck; resume if [resumeOnGain] is armed, else abandon if idle;
+ *  - [AudioManager.AUDIOFOCUS_GAIN]: unduck; resume once any confirmed call route has closed;
  *  - explicit listener pause ([onListenerPause]): clear pending resume/transient flags and abandon immediately.
  */
 class FocusPolicy(private val actions: Actions) {
@@ -33,7 +33,7 @@ class FocusPolicy(private val actions: Actions) {
     var hasFocus = false
         private set
 
-    /** The music comes back when the sound does. */
+    /** Resume only with focus and a free call route. They can return in either order. */
     @Volatile
     var resumeOnGain = false
         private set
@@ -54,6 +54,32 @@ class FocusPolicy(private val actions: Actions) {
 
     private var lastUserDevicePauseAtMs = 0L
     private var focusRegisteredInSystem = false
+    private var callRouteBusy = false
+
+    /**
+     * Some head units leave us focused throughout a call. Gate playback independently of
+     * focus, without translating DUCK to LOSS or issuing a competing focus request.
+     */
+    @Synchronized
+    fun onCallRouteChanged(busy: Boolean) {
+        if (callRouteBusy == busy) return
+        callRouteBusy = busy
+        if (busy) {
+            if (actions.wantsToPlay()) {
+                if (hasFocus || lostForAWhile) resumeOnGain = true
+                actions.pause(StopCause.FOCUS_TRANSIENT)
+            }
+        } else {
+            resumeIfReady()
+        }
+    }
+
+    private fun resumeIfReady() {
+        if (resumeOnGain && hasFocus && !callRouteBusy) {
+            resumeOnGain = false
+            actions.resume()
+        }
+    }
 
     /** Records an AVRCP / external media button PAUSE so a transient loss arriving within 1.5s can arm resume. */
     @Synchronized
@@ -105,8 +131,7 @@ class FocusPolicy(private val actions: Actions) {
                 lastGainWasFromDuckOnly = cameFromDuckOnly
                 actions.duck(false)
                 if (resumeOnGain) {
-                    resumeOnGain = false
-                    actions.resume()
+                    resumeIfReady()
                 } else if (!actions.wantsToPlay()) {
                     // Paused by the listener meanwhile: the sound is not held in silence
                     abandon()
@@ -117,6 +142,7 @@ class FocusPolicy(private val actions: Actions) {
 
     private fun handlePermanentFocusLoss() {
         // System already revoked our focus on permanent loss; never call abandonAudioFocusRequest() afterwards.
+        val interrupted = resumeOnGain
         focusRegisteredInSystem = false
         hasFocus = false
         lostForAWhile = false
@@ -125,12 +151,13 @@ class FocusPolicy(private val actions: Actions) {
         lastGainWasFromDuckOnly = false
         lastUserDevicePauseAtMs = 0L
         actions.duck(false)
-        if (actions.wantsToPlay()) actions.pause(StopCause.FOCUS_LOST)
+        if (interrupted || actions.wantsToPlay()) actions.pause(StopCause.FOCUS_LOST)
     }
 
     /** Asks for focus synchronously before starting playback; returns true when sound may play now. */
     @Synchronized
     fun requestBeforePlay(): Boolean {
+        if (callRouteBusy) return false
         onWantsToPlay(true, clearStuckDuck = true)
         return hasFocus
     }
@@ -144,6 +171,11 @@ class FocusPolicy(private val actions: Actions) {
         if (!playing) {
             // Waiting for the sound to come back: holding the place in line is what brings it back
             if (!resumeOnGain && !lostForAWhile) abandon()
+            return
+        }
+        if (callRouteBusy) {
+            // A pending track or external Play may race the service's call pause.
+            if (actions.wantsToPlay()) actions.pause(StopCause.FOCUS_TRANSIENT)
             return
         }
         if (hasFocus) {

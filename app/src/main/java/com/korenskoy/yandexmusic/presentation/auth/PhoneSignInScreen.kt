@@ -67,6 +67,8 @@ import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
+import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
+import com.korenskoy.yandexmusic.presentation.hifi.remoteFocus
 import kotlinx.coroutines.delay
 
 /**
@@ -99,16 +101,18 @@ private class SignInMetrics(val big: Boolean, val huge: Boolean = false) {
 private fun SignInPage(
     title: String,
     why: String,
-    steps: @Composable ColumnScope.(SignInMetrics) -> Unit,
+    steps: (@Composable ColumnScope.(SignInMetrics) -> Unit)? = null,
     side: @Composable ColumnScope.(SignInMetrics, Dp) -> Unit,
     single: @Composable ColumnScope.(SignInMetrics, Dp) -> Unit = { m, width ->
-        steps(m)
-        Spacer(Modifier.height(m.stepGap + 6.dp))
+        if (steps != null) {
+            steps(m)
+            Spacer(Modifier.height(m.stepGap + 6.dp))
+        }
         side(m, width)
     }
 ) {
     val palette = HiFi.palette
-    Box(Modifier.fillMaxSize().background(palette.ground)) {
+    Box(Modifier.fillMaxSize().background(palette.ground).remoteFocus()) {
         HiFiBackdrop()
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
             val wide = maxWidth >= 700.dp && maxWidth > maxHeight * 1.15f
@@ -150,8 +154,10 @@ private fun SignInPage(
                     Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         Column(Modifier.heightIn(min = pageHeight).padding(vertical = 28.dp), verticalArrangement = Arrangement.Center) {
                             header()
-                            Spacer(Modifier.height(m.stepGap + 6.dp))
-                            steps(m)
+                            if (steps != null) {
+                                Spacer(Modifier.height(m.stepGap + 6.dp))
+                                steps(m)
+                            }
                         }
                     }
                     Spacer(Modifier.width(columnGap))
@@ -205,6 +211,60 @@ private fun Step(m: SignInMetrics, number: Int, title: String, hint: String?) {
             }
         }
     }
+}
+
+/** The first page never accesses the WebView provider, even if code sign-in is unavailable. */
+@Composable
+internal fun SignInChoice(
+    onPage: () -> Unit,
+    onCode: (() -> Unit)?,
+    pageFailed: Boolean,
+    codeMisconfigured: Boolean
+) {
+    val explanation = when {
+        pageFailed -> R.string.auth_entry_error
+        codeMisconfigured -> R.string.auth_entry_no_code
+        onCode == null -> R.string.auth_entry_page_only
+        else -> R.string.auth_entry_choice
+    }
+    SignInPage(
+        title = stringResource(R.string.auth_entry_title),
+        why = stringResource(explanation),
+        side = { m, _ ->
+            val page = stringResource(R.string.auth_entry_page)
+            if (onCode != null) {
+                MetalPillButton(stringResource(R.string.auth_code_strip_button), onCode, Modifier.fillMaxWidth(), height = m.button)
+                Spacer(Modifier.height(14.dp))
+                GlassPillButton(page, onPage, Modifier.fillMaxWidth(), height = m.button)
+            } else {
+                MetalPillButton(page, onPage, Modifier.fillMaxWidth(), height = m.button)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun WebSignInWarning(onPage: (() -> Unit)?, onCode: (() -> Unit)?, onBack: () -> Unit) {
+    SignInPage(
+        title = stringResource(R.string.auth_risk_title),
+        why = stringResource(
+            when {
+                onPage == null && onCode != null -> R.string.auth_blocked_code
+                onPage == null -> R.string.auth_blocked_update
+                onCode != null -> R.string.auth_risk_code
+                else -> R.string.auth_risk_page
+            }
+        ),
+        side = { m, _ ->
+            val primary = if (onCode != null) R.string.auth_code_strip_button else R.string.auth_risk_back
+            MetalPillButton(stringResource(primary), onCode ?: onBack, Modifier.fillMaxWidth(), height = m.button)
+            if (onPage != null || onCode != null) {
+                Spacer(Modifier.height(14.dp))
+                val label = if (onPage != null) R.string.auth_risk_continue else R.string.auth_risk_back
+                GlassPillButton(stringResource(label), onPage ?: onBack, Modifier.fillMaxWidth(), height = m.button)
+            }
+        }
+    )
 }
 
 /** "Вход с телефона": the code to enter at ya.ru/device, a QR code to the page, and the wait. */
@@ -390,11 +450,10 @@ private fun SignInStatus(state: PhoneSignInState, m: SignInMetrics) {
 }
 
 /**
- * No WebView and no way to sign in by code in this build: how to switch the WebView on, and a button to
- * look again once it is.
+ * The requested page cannot open. Offer another method when available and a manual provider retry.
  */
 @Composable
-fun NoWebViewScreen(note: String?, onRetry: () -> Unit, outdatedWebView: Int? = null) {
+fun NoWebViewScreen(note: String?, onRetry: () -> Unit, outdatedWebView: Int? = null, onCode: (() -> Unit)? = null) {
     SignInPage(
         title = stringResource(R.string.auth_webview_title),
         why = if (outdatedWebView != null) stringResource(R.string.auth_webview_why_old, outdatedWebView) else stringResource(R.string.auth_webview_why),
@@ -419,6 +478,10 @@ fun NoWebViewScreen(note: String?, onRetry: () -> Unit, outdatedWebView: Int? = 
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 Spacer(Modifier.height(if (m.big) 22.dp else 16.dp))
+            }
+            if (onCode != null) {
+                MetalPillButton(stringResource(R.string.auth_code_strip_button), onCode, height = m.button)
+                Spacer(Modifier.height(14.dp))
             }
             GlassPillButton(
                 text = stringResource(R.string.auth_webview_retry),

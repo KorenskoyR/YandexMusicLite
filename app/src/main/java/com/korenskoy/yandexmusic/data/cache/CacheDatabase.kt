@@ -102,6 +102,12 @@ interface CacheDao {
     @Query("SELECT value FROM cache_values WHERE owner = :owner AND `key` = :key")
     suspend fun getValue(owner: String, key: String): String?
 
+    @Query("SELECT * FROM cache_values WHERE owner = :owner AND `key` GLOB 'part:*' ORDER BY rowid DESC")
+    suspend fun partHearts(owner: String): List<ValueEntity>
+
+    @Query("DELETE FROM cache_values WHERE owner = :owner AND `key` NOT GLOB 'part:*' AND `key` != 'local_spoken_albums'")
+    suspend fun deleteCachedValues(owner: String)
+
     @Query("DELETE FROM cache_values WHERE owner = :owner AND `key` = :key")
     suspend fun deleteValue(owner: String, key: String)
 

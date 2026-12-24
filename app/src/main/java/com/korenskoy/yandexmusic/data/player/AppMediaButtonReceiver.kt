@@ -67,14 +67,17 @@ class AppMediaButtonReceiver : BroadcastReceiver() {
         if (keyEvent.action != KeyEvent.ACTION_DOWN) return
         val action = MediaButtonRules.routeAction(keyEvent.keyCode)
         if (action == MediaButtonAction.IGNORE) return
+        if (keyEvent.repeatCount > 0 && MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) return
 
         val serviceIntent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
             setClass(context, MusicService::class.java)
             putExtra(Intent.EXTRA_KEY_EVENT, keyEvent)
+            putExtra(MusicService.EXTRA_BUTTON_RECEIVED_MS, SystemClock.elapsedRealtime())
         }
 
         if (AppPresence.playerServiceRunning) {
-            val isInProcEligible = action == MediaButtonAction.PAUSE ||
+            val isInProcEligible = AppPresence.foregroundPromiseActive ||
+                action == MediaButtonAction.PAUSE ||
                 action == MediaButtonAction.STOP ||
                 action == MediaButtonAction.NEXT ||
                 action == MediaButtonAction.PREVIOUS

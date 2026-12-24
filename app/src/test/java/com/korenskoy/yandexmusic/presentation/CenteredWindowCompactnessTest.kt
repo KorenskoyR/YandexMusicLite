@@ -11,7 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import com.korenskoy.yandexmusic.presentation.car.CarScreen
@@ -117,7 +117,7 @@ class CenteredWindowCompactnessTest {
                 CompositionLocalProvider(
                     LocalCarClock provides { 1_700_000_000_000L },
                     LocalArtworkTint provides ArtworkTint.Neutral,
-                    LocalLinkState provides LinkState.GOOD
+                    LocalLinkState provides DeliveryLevel.GOOD
                 ) {
                     CarScreen(
                         currentTrack = sampleTrack,

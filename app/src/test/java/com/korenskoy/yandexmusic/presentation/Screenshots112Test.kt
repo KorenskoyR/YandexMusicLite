@@ -31,7 +31,7 @@ import com.korenskoy.yandexmusic.data.auth.DeviceSignIn
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.model.WaveDiversity
 import com.korenskoy.yandexmusic.domain.model.WaveLanguage
@@ -178,14 +178,14 @@ class Screenshots112Test {
 
     @Test
     fun waveByTrackWeakLink() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Wave(seedTrack = longSeed) } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Wave(seedTrack = longSeed) } }
         snap("v112_wave_by_track_weak")
     }
 
     @Test
     @Config(qualifiers = SMALL_PHONE)
     fun waveTunedSmallPhone() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Wave() } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Wave() } }
         snap("v112_small_wave_tuned")
     }
 
@@ -199,21 +199,21 @@ class Screenshots112Test {
     @Test
     @Config(qualifiers = HEAD_UNIT)
     fun headUnitWaveTuned() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Docked { Wave(contentBottom = DockClearance) } } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Docked { Wave(contentBottom = DockClearance) } } }
         snap("v112_head_wave_tuned")
     }
 
     @Test
     @Config(qualifiers = OLD_HEAD_UNIT)
     fun oldHeadUnitWaveByTrack() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Docked { Wave(seedTrack = longSeed, contentBottom = DockClearance) } } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Docked { Wave(seedTrack = longSeed, contentBottom = DockClearance) } } }
         snap("v112_head_old_wave_by_track")
     }
 
     @Test
     @Config(qualifiers = PHONE_ON_SIDE)
     fun phoneOnItsSideWaveByTrack() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Docked { Wave(seedTrack = longSeed, contentBottom = DockClearance) } } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Docked { Wave(seedTrack = longSeed, contentBottom = DockClearance) } } }
         snap("v112_phone_side_wave_by_track")
     }
 
@@ -276,7 +276,7 @@ class Screenshots112Test {
 
     @Test
     fun playerWithTrackWave() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Player() } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Player() } }
         snap("v112_player_track_wave")
     }
 
@@ -345,7 +345,7 @@ class Screenshots112Test {
         loading: Boolean = false,
         source: PlaylistSource = PlaylistSource.VIBE,
         current: TrackDetailsDto = tracks[0]
-    ) = CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.WEAK) {
+    ) = CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides DeliveryLevel.WEAK) {
         CarScreen(
             currentTrack = current, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
             onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},

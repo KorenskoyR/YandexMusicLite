@@ -50,6 +50,7 @@ class OkHttpStreamDataSource(
     private var dataSpec: DataSpec? = null
     private var response: Response? = null
     private var responseStream: InputStream? = null
+    private var tail: ResponseTail? = null
     private var call: Call? = null
     private var opened = false
     private var fullyRead = false
@@ -71,7 +72,18 @@ class OkHttpStreamDataSource(
 
     override fun getResponseCode(): Int = response?.code ?: -1
 
-    override fun getResponseHeaders(): Map<String, List<String>> = response?.headers?.toMultimap().orEmpty()
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        response?.let { StreamResponseHeaders(it.code, it.headers.toMultimap(), ::startTail) }.orEmpty()
+
+    private var tailScope: kotlinx.coroutines.CoroutineScope? = null
+
+    private fun startTail(size: Int, scope: kotlinx.coroutines.CoroutineScope, complete: (ByteArray) -> Unit): ResponseTail? {
+        val body = responseStream ?: return null
+        if (tail != null || !opened || size !in 1..ResponseTail.MAX_BYTES) return null
+        if (responseContentLength != bytesToRead || bytesToRead - bytesRead != size.toLong()) return null
+        tailScope = scope
+        return ResponseTail(body, size).also { tail = it; it.start(scope, complete) }
+    }
 
     override fun getUri(): Uri? = response?.request?.url?.toString()?.let(Uri::parse) ?: dataSpec?.uri
 
@@ -156,7 +168,7 @@ class OkHttpStreamDataSource(
             length
         }
         val read = try {
-            responseStream?.read(buffer, offset, toRead) ?: C.RESULT_END_OF_INPUT
+            tail?.read(buffer, offset, toRead) ?: responseStream?.read(buffer, offset, toRead) ?: C.RESULT_END_OF_INPUT
         } catch (e: InterruptedIOException) {
             throw HttpDataSource.HttpDataSourceException.createForIOException(
                 e,
@@ -231,12 +243,21 @@ class OkHttpStreamDataSource(
     private fun closeQuietly() {
         val activeCall = call
         call = null
-        if (!fullyRead) {
+        val retained = tailScope?.let { tail?.retainUntilDeadline(it) { activeCall?.cancel() } } == true
+        tailScope = null
+        if (!fullyRead && !retained) {
             runCatching { activeCall?.cancel() }
         }
-        runCatching { responseStream?.close() }
+        val body = responseStream
+        val reply = response
+        val cleanup = {
+            runCatching { body?.close() }
+            runCatching { reply?.close() }
+            Unit
+        }
+        if (tail?.deferClose(cleanup) != true) cleanup()
+        tail = null
         responseStream = null
-        runCatching { response?.close() }
         response = null
         fullyRead = false
     }

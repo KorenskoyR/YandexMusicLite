@@ -48,6 +48,30 @@ class SearchSmartTest {
     }
 
     @Test
+    fun `all search retains books and podcasts alongside music without another request`() = runBlocking {
+        var calls = 0
+        val api = fakeApi(onSearch = { _, _ ->
+            calls++
+            json.decodeFromString<SearchResponseDto>(
+                """{
+                    "albums":{"results":[{"id":1,"title":"Music","metaType":"music"}]},
+                    "podcasts":{"results":[
+                        {"id":2,"title":"Book","metaType":"podcast","type":"audiobook"},
+                        {"id":"3","title":"Show","metaType":"podcast","type":"podcast"},
+                        {"id":3,"title":"Show","type":"podcast"},
+                        {"title":"No id"}
+                    ]}
+                }"""
+            )
+        })
+
+        val result = SearchRepository(api, json).search("test")
+
+        assertEquals(listOf("1", "2", "3"), result.albums.map { it.idString })
+        assertEquals(1, calls)
+    }
+
+    @Test
     fun `search passes nocorrect false and preserves misspell corrected query`() = runBlocking {
         var seenNocorrect: Boolean? = null
         val api = fakeApi(

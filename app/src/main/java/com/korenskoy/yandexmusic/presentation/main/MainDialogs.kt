@@ -51,7 +51,7 @@ internal fun TrackMenuHost(
         track = track,
         inPlaylist = request.playlist,
         playlists = playlists,
-        isLiked = track.idString in likedTrackIds,
+        isLiked = track.likeKey in likedTrackIds,
         startWithPlaylists = request.pickPlaylist,
         onDismiss = onDismiss,
         onPlayNext = { viewModel.enqueueNext(track) },

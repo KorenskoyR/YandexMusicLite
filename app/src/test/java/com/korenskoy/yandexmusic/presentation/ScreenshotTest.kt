@@ -6,7 +6,7 @@ import com.korenskoy.yandexmusic.presentation.main.components.FloatingGlassDock
 import com.korenskoy.yandexmusic.presentation.main.components.DockClearance
 import com.korenskoy.yandexmusic.presentation.main.components.DockBottomGap
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLinkState
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import android.app.Application
@@ -505,7 +505,7 @@ class ScreenshotTest {
     @Test
     fun waveWeakLink() {
         show {
-            CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) {
+            CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) {
                 HomeScreen(
                     waveTrack = tracks[0], isPlaying = true, isLoading = false, isLiked = true, progress = { 70_000L },
                     shelf = waveShelfOf(true, tracks.drop(1), emptyList()), shimmer = false,
@@ -518,14 +518,14 @@ class ScreenshotTest {
 
     @Test
     fun playerNoConnection() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.NONE) { Player() } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.NONE) { Player() } }
         snap("player_no_connection")
     }
 
     @Test
     @Config(qualifiers = "+land")
     fun carWeakLink() {
-        show { CompositionLocalProvider(LocalLinkState provides LinkState.WEAK) { Car(isLandscape = true) } }
+        show { CompositionLocalProvider(LocalLinkState provides DeliveryLevel.WEAK) { Car(isLandscape = true) } }
         snap("car_weak_link")
     }
 

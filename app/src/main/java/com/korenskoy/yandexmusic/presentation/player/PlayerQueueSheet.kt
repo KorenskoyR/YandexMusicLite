@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic.presentation.player
 
+import androidx.compose.ui.focus.focusProperties
+import com.korenskoy.yandexmusic.presentation.hifi.remoteLayer
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackTitleLine
 import androidx.compose.foundation.layout.PaddingValues
@@ -122,6 +124,7 @@ internal fun QueueSheet(
             Modifier
                 .fillMaxSize()
                 .background(scrimColor)
+                .focusProperties { canFocus = false }
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
         )
     }
@@ -129,7 +132,7 @@ internal fun QueueSheet(
         visible = visible,
         enter = HiFiMotion.windowEnter(),
         exit = HiFiMotion.windowExit(),
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize().remoteLayer(visible)
     ) {
         val maxHeightFraction = if (fullHeight) 0.92f else 0.86f
         BoxWithConstraints(

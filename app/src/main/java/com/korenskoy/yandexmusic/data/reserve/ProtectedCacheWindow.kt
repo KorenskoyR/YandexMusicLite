@@ -33,13 +33,14 @@ class ProtectedCacheWindow @Inject constructor() {
         recentTrackIds: List<String>
     ) {
         val currentId = currentTrack?.idString
-        currentTrack?.let(::recordMeta)
+        // A long queue can evict its own playing item from the bounded metadata map.
         playlist.forEach(::recordMeta)
 
         val hard = if (currentId != null) setOf(currentId) else emptySet()
         val soft = LinkedHashSet<String>()
 
         collectAdjacentIds(playlist, currentId, soft)
+        currentTrack?.let(::recordMeta)
         // Fallback/cross-queue recent tracks (up to 3 back)
         recentTrackIds.takeLast(PREV_WINDOW + 1)
             .filter { it != currentId && !it.startsWith("radio_") && !it.startsWith("local_") }
@@ -69,6 +70,7 @@ class ProtectedCacheWindow @Inject constructor() {
         for (i in fromPrev..toNext) {
             if (i == idx) continue
             val candidate = playlist[i]
+            recordMeta(candidate)
             if (!candidate.isLocal && !candidate.isRadio) out += candidate.idString
         }
     }

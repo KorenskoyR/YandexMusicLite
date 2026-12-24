@@ -54,6 +54,7 @@ import kotlin.math.roundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
@@ -70,6 +71,7 @@ import com.korenskoy.yandexmusic.data.player.PlayRequests
 import com.korenskoy.yandexmusic.data.player.VoiceListeningState
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import com.korenskoy.yandexmusic.data.start.BackgroundStartMode
+import com.korenskoy.yandexmusic.data.start.ContinueNotification
 import com.korenskoy.yandexmusic.data.start.StartBackgroundCoordinator
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
@@ -231,6 +233,7 @@ class MainActivity : ComponentActivity() {
 
         launch = savedInstanceState?.getLong(KEY_LAUNCH) ?: android.os.SystemClock.elapsedRealtimeNanos()
         restored = savedInstanceState != null
+        prepareContinueNotification(intent, restored)
         if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true && savedInstanceState == null) openPlayerSignal++
         if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true && savedInstanceState == null) openUpdateSignal++
         if (savedInstanceState == null) intent?.let { playFromSearch(it) }
@@ -254,6 +257,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (startMinimized) intent?.let(::handleStartMinimized)
+    }
+
+    private fun prepareContinueNotification(request: Intent?, recreated: Boolean) {
+        if (request?.hasExtra(ContinueNotification.EXTRA) != true) return
+        // Never start the user's configured wave instead of the pending (or now stale) request.
+        playRequests.claimLaunchStart(launch)
+        if (recreated || shouldStartMinimized(request)) request.removeExtra(ContinueNotification.EXTRA)
     }
 
     private fun handleStartMinimized(requestIntent: Intent) {
@@ -408,6 +418,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        intent?.let(startBackgroundCoordinator::onContinueNotification)
         refreshMetricsIfChanged()
         AppIntegrity.probeUi(applicationContext)
         val needsRehide = Build.VERSION.SDK_INT < Build.VERSION_CODES.R && latestFullscreenMode && !isInMultiWindowMode
@@ -509,6 +520,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_AUTO_LAUNCH, false)) {
             launch = android.os.SystemClock.elapsedRealtimeNanos()
         }
+        prepareContinueNotification(intent, recreated = false)
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) openPlayerSignal++
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE, false)) openUpdateSignal++
         if (intent.action == ACTION_START_VOICE) voiceSignal++
@@ -637,14 +649,22 @@ fun AppNavigation(
             val checking by mainViewModel.plusChecking.collectAsStateWithLifecycle()
             val plusOutcome by mainViewModel.plusCheckOutcome.collectAsStateWithLifecycle()
             val activeAccount by mainViewModel.activeAccount.collectAsStateWithLifecycle()
-            val isOnline by mainViewModel.isOnline.collectAsStateWithLifecycle()
+            val needsVerification = activeAccount?.plusMissing != true
+            // A failed check brings the retry screen back. Its composition must not
+            // start another check until a real resume, reconnect or explicit retry.
+            if (plusBlocked) {
+                LifecycleResumeEffect(Unit) {
+                    mainViewModel.recheckPlus()
+                    onPauseOrDispose { }
+                }
+            }
             val accountVm: AccountViewModel = hiltViewModel()
             val allAccounts by accountVm.allAccounts.collectAsStateWithLifecycle()
             var showAccountDialog by remember { mutableStateOf(false) }
             var startupPickerHandled by rememberSaveable { mutableStateOf(false) }
             Box(Modifier.fillMaxSize()) {
                 when {
-                    plusBlocked && activeAccount?.isPlusUnverified == true && checking -> {
+                    plusBlocked && needsVerification && checking && plusOutcome == null -> {
                         val palette = HiFi.palette
                         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                             com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop()
@@ -670,7 +690,7 @@ fun AppNavigation(
                                 if (allAccounts.size > 1) showAccountDialog = true else navController.navigate("auth")
                             },
                             onSignOut = accountVm::logoutCurrentAccount,
-                            offlineExpired = !isOnline && (activeAccount?.isPlusGraceExpired() != false),
+                            offlineExpired = needsVerification,
                             checkOutcome = plusOutcome
                         )
                     }

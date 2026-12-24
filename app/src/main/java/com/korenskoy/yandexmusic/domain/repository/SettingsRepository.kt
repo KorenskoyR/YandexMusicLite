@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic.domain.repository
 
+import com.korenskoy.yandexmusic.data.player.SoundQuality
+
 import com.korenskoy.yandexmusic.domain.model.CarLayout
 import com.korenskoy.yandexmusic.domain.model.MiniOnWave
 import com.korenskoy.yandexmusic.domain.model.CarUnderCover
@@ -45,7 +47,14 @@ interface SettingsRepository {
     suspend fun setAutoCheckUpdates(enabled: Boolean)
     suspend fun setRoadReserveMb(megabytes: Int)
 
-    /** True: only the ordinary stream, for a device that plays FLAC in silence. Null: nothing chosen yet. */
+    val soundQuality: Flow<SoundQuality>
+        get() = economySound.map { if (it) SoundQuality.ECONOMY else SoundQuality.EXCELLENT }
+    suspend fun setSoundQuality(quality: SoundQuality) = setEconomySound(quality == SoundQuality.ECONOMY)
+    val economySound: Flow<Boolean>
+    suspend fun setEconomySound(enabled: Boolean)
+    val hideCarTab: Flow<Boolean>
+    suspend fun setHideCarTab(enabled: Boolean)
+    /** Independent of bitrate. Null means use the device's decoder capabilities. */
     val compatibleSound: Flow<Boolean?>
     suspend fun setCompatibleSound(enabled: Boolean)
 

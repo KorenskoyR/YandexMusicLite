@@ -20,7 +20,7 @@ import com.korenskoy.yandexmusic.data.local.LocalMusicRepository
 import com.korenskoy.yandexmusic.data.local.LocalRules
 import com.korenskoy.yandexmusic.data.local.LocalSource
 import com.korenskoy.yandexmusic.data.local.LocalTrack
-import com.korenskoy.yandexmusic.data.player.LinkState
+import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.presentation.car.CarDeviceFolder
 import com.korenskoy.yandexmusic.presentation.car.CarDeviceMusic
@@ -226,7 +226,7 @@ class ScreenshotsLocalTest {
 
     @Composable
     private fun Car(wheelOnLeft: Boolean = true, landscape: Boolean = true, open: Boolean = true, current: TrackDetailsDto = playing, source: PlaylistSource = PlaylistSource.VIBE) =
-        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides LinkState.GOOD) {
+        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalLinkState provides DeliveryLevel.GOOD) {
             CarScreen(
                 currentTrack = current, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
                 onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},

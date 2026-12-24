@@ -241,6 +241,17 @@ class DeviceStartReceiver : BroadcastReceiver() {
             return null
         }
 
+        private var shownContinue: String? = null
+
+        @Synchronized
+        internal fun withdrawContinue(context: Context, id: String) {
+            if (id == shownContinue) {
+                shownContinue = null
+                NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+            }
+        }
+
+        @Synchronized
         internal fun notifyToOpen(context: Context, open: Intent) {
             val manager = NotificationManagerCompat.from(context)
             if (!manager.areNotificationsEnabled()) return
@@ -249,16 +260,24 @@ class DeviceStartReceiver : BroadcastReceiver() {
                     .setName(context.getString(R.string.autostart_channel))
                     .build()
             )
-            val tap = PendingIntent.getActivity(context, NOTIFICATION_ID, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val id = open.getStringExtra(ContinueNotification.EXTRA)
+            val visible = Intent(open).apply { removeExtra(MainActivity.EXTRA_START_MINIMIZED) }
+            val tap = PendingIntent.getActivity(
+                context, NOTIFICATION_ID, visible,
+                PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+            )
+            val message = if (id == null) R.string.autostart_text else R.string.autostart_continue
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(context.getString(R.string.autostart_title))
-                .setContentText(context.getString(R.string.autostart_text))
+                .setContentText(context.getString(message))
+                .setTimeoutAfter(if (id == null) 0L else ContinueNotification.TIMEOUT_MS)
                 .setContentIntent(tap)
                 .setAutoCancel(true)
                 .build()
             try {
                 manager.notify(NOTIFICATION_ID, notification)
+                shownContinue = id
             } catch (e: SecurityException) {
                 Log.w(TAG, "No permission for the start notification", e)
             }

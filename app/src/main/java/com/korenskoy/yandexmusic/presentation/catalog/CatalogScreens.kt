@@ -85,6 +85,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
 import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.presentation.main.components.TrackItem
@@ -139,7 +140,7 @@ fun CatalogPageScreen(
         if (isArtist && artist != null) {
             ArtistHeart(artistLiked) { actions.onToggleArtistLike(artist) }
         } else if (album != null) {
-            AlbumHeart(albumLiked) { actions.onToggleAlbumLike(album) }
+            AlbumHeart(albumLiked, album.kind) { actions.onToggleAlbumLike(album) }
             if (tracks.isNotEmpty() || offline != OfflineState.None) {
                 OfflineButton(
                     offline,
@@ -188,8 +189,10 @@ fun CatalogPageScreen(
                             PlayButton(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, Modifier.weight(1f)) {
                                 actions.onPlay(tracks, null, false)
                             }
-                            PlayButton(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, Modifier.weight(1f)) {
-                                actions.onPlay(tracks, null, true)
+                            if (album == null || album.kind == AlbumKind.MUSIC) {
+                                PlayButton(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, Modifier.weight(1f)) {
+                                    actions.onPlay(tracks, null, true)
+                                }
                             }
                         }
                     },
@@ -267,8 +270,10 @@ fun CatalogPageScreen(
                         PlayButton(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, Modifier.weight(1f)) {
                             actions.onPlay(tracks, null, false)
                         }
-                        PlayButton(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, Modifier.weight(1f)) {
-                            actions.onPlay(tracks, null, true)
+                        if (album == null || album.kind == AlbumKind.MUSIC) {
+                            PlayButton(Icons.Default.Shuffle, stringResource(R.string.cd_peremeshat), primary = false, Modifier.weight(1f)) {
+                                actions.onPlay(tracks, null, true)
+                            }
                         }
                     }
                 }
@@ -289,7 +294,7 @@ fun CatalogPageScreen(
                         TrackItem(
                             track = track,
                             isPlaying = isPlaying && track.idString == currentTrackId,
-                            isLiked = track.idString in likedTrackIds,
+                            isLiked = track.likeKey in likedTrackIds,
                             isDownloaded = track.idString in downloadedTrackIds,
                             isDownloading = (offline as? OfflineState.Downloading)?.currentTrackId == track.idString,
                             onToggleLike = { actions.onToggleLike(track) },
@@ -313,11 +318,16 @@ fun CatalogPageScreen(
 
 /** The album in the collection: a red heart, like a liked track. */
 @Composable
-private fun AlbumHeart(liked: Boolean, onClick: () -> Unit) {
+private fun AlbumHeart(liked: Boolean, kind: AlbumKind, onClick: () -> Unit) {
     val palette = HiFi.palette
+    val label = when (kind) {
+        AlbumKind.MUSIC -> if (liked) R.string.album_unlike else R.string.album_like
+        AlbumKind.BOOK -> if (liked) R.string.unlike_whole_book else R.string.like_whole_book
+        AlbumKind.PODCAST -> if (liked) R.string.unlike_whole_show else R.string.like_whole_show
+    }
     GlassCircleButton(
         onClick = onClick,
-        contentDescription = stringResource(if (liked) R.string.album_unlike else R.string.album_like),
+        contentDescription = stringResource(label),
         size = 48.dp
     ) {
         Icon(
@@ -365,11 +375,14 @@ private fun AlbumSubtitle(album: AlbumDto, actions: CatalogActions) {
             modifier = Modifier.clickable(role = Role.Button) { artist.idString?.let { actions.onOpenArtist(it, artist.name.orEmpty()) } }
         )
     }
+    val count = album.tracks.size.takeIf { it > 0 } ?: album.trackCount
+    val length = when (album.kind) {
+        AlbumKind.MUSIC -> russianQuantityString(count, R.string.tracks_count_one, R.string.tracks_count_few, R.string.tracks_count_many)
+        AlbumKind.PODCAST -> russianQuantityString(count, R.string.episodes_count_one, R.string.episodes_count_few, R.string.episodes_count_many)
+        AlbumKind.BOOK -> russianQuantityString(count, R.string.chapters_count_one, R.string.chapters_count_few, R.string.chapters_count_many)
+    }
     Text(
-        text = listOfNotNull(
-            album.year?.toString(),
-            russianQuantityString(album.tracks.size.takeIf { it > 0 } ?: album.trackCount, R.string.tracks_count_one, R.string.tracks_count_few, R.string.tracks_count_many)
-        ).joinToString(" · "),
+        text = listOfNotNull(album.year?.toString(), length).joinToString(" · "),
         color = palette.textSecondary,
         fontSize = 13.sp
     )

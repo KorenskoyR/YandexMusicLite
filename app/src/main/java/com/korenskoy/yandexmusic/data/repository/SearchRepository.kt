@@ -19,7 +19,7 @@ class SearchRepository @Inject constructor(
     /** Throws on a network error. Lazy lists key items by id, so duplicates from the API are dropped. */
     suspend fun searchTracks(text: String): List<TrackDetailsDto> = search(text).tracks
 
-    /** Tracks, artists and albums for a query with Yandex typo correction + single suggest fallback. Throws on a network error. */
+    /** Music, shows and books with Yandex typo correction and a single suggest fallback. */
     suspend fun search(text: String): SearchResults {
         val trimmed = text.trim()
         val primary = toResults(api.search(text = text, nocorrect = false).result, trimmed)
@@ -59,7 +59,13 @@ class SearchRepository @Inject constructor(
     private fun toResults(result: SearchResponseDto?, query: String): SearchResults {
         val tracks = result?.tracks?.results.orEmpty().distinctBy { it.idString }
         val artists = result?.artists?.results.orEmpty().filter { it.idString != null }.distinctBy { it.idString }.take(MAX_ROW)
-        val albums = result?.albums?.results.orEmpty().filter { it.idString != null }.distinctBy { it.idString }.take(MAX_ROW)
+        // The all-search response puts both podcasts and audiobooks under "podcasts".
+        // Keep their row limit independent so ten music results cannot hide a book.
+        val music = result?.albums?.results.orEmpty().validAlbums()
+        val spoken = result?.podcasts?.results.orEmpty().validAlbums().map {
+            if (it.metaType == null) it.copy(metaType = "podcast") else it
+        }
+        val albums = (music + spoken).distinctBy { it.idString }
         val best = result?.best?.let(::bestOf)
         val corrected = result?.misspellResult?.trim()?.takeIf {
             it.isNotEmpty() && (result.misspellCorrected || !it.equals(query, ignoreCase = true))
@@ -75,14 +81,19 @@ class SearchRepository @Inject constructor(
         )
     }
 
-    /** The best result as the app plays it; anything else (a playlist, a podcast) is not one. */
+    private fun List<AlbumDto>.validAlbums() =
+        filterNot { it.idString.isNullOrBlank() }.distinctBy { it.idString }.take(MAX_ROW)
+
+    /** Shows and books open their episode or chapter list, just like an album. */
     private fun bestOf(best: SearchBestDto): Best? {
         val result = best.result ?: return null
         return runCatching {
             when (best.type) {
                 "track" -> json.decodeFromJsonElement(TrackDetailsDto.serializer(), result).takeIf { it.idString.isNotEmpty() }?.let(Best::Track)
                 "artist" -> json.decodeFromJsonElement(ArtistDto.serializer(), result).takeIf { it.idString != null }?.let(Best::Artist)
-                "album" -> json.decodeFromJsonElement(AlbumDto.serializer(), result).takeIf { it.idString != null }?.let(Best::Album)
+                "album", "podcast", "audiobook" -> json.decodeFromJsonElement(AlbumDto.serializer(), result)
+                    .takeUnless { it.idString.isNullOrBlank() }
+                    ?.let { album -> Best.Album(album.copy(type = album.type ?: best.type)) }
                 else -> null
             }
         }.getOrNull()

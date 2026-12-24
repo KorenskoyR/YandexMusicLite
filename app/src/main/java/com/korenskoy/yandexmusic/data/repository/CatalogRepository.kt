@@ -1,7 +1,11 @@
 package com.korenskoy.yandexmusic.data.repository
 
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
+import com.korenskoy.yandexmusic.data.dto.AlbumPositionDto
 import com.korenskoy.yandexmusic.data.dto.ArtistBriefDto
+import com.korenskoy.yandexmusic.data.dto.TrackAlbumDto
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,7 +34,12 @@ class CatalogRepository @Inject constructor(
         synchronized(albums) { albums[id] } ?: (api.getAlbumWithTracks(id).result ?: error("Empty album " + id))
             .let { album ->
                 val seen = HashSet<String>()
-                album.copy(volumes = album.volumes.map { vol -> vol.filter { seen.add(it.idString) } })
+                album.copy(volumes = album.volumes.mapIndexed { volume, vol ->
+                    vol.filter { seen.add(it.idString) }.mapIndexed { index, track ->
+                        if (album.kind == AlbumKind.MUSIC) track
+                        else track.withSpokenParent(album, AlbumPositionDto(volume + 1, index + 1))
+                    }
+                })
             }
             .also { synchronized(albums) { albums[id] = it } }
 
@@ -41,4 +50,18 @@ class CatalogRepository @Inject constructor(
     private companion object {
         const val CACHE_SIZE = 20
     }
+}
+
+/** Some chapters omit the embedded album. Keep the parent through queue and offline serialization. */
+internal fun TrackDetailsDto.withSpokenParent(album: AlbumDto, position: AlbumPositionDto? = null): TrackDetailsDto {
+    if (album.kind == AlbumKind.MUSIC || album.idString == null) return this
+    val parent = TrackAlbumDto(
+        album.id, album.title, album.type, album.metaType, album.coverUri,
+        album.trackCount.takeIf { it > 0 }, position ?: albums.firstOrNull()?.trackPosition
+    )
+    return copy(
+        albums = listOf(parent) + albums.filterNot { it.id == album.id },
+        coverUri = coverUri ?: album.coverUri,
+        artists = artists.ifEmpty { album.artists }
+    )
 }

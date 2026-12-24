@@ -18,6 +18,9 @@ object AudioHeaderValidator {
             prefix.startsWith("{\"mess")
     }
 
+    internal fun isMp4(bytes: ByteArray): Boolean = bytes.size >= 8 &&
+        bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() && bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+
     fun isValidAudio(bytes: ByteArray, size: Int, codecHint: String? = null): Boolean {
         val len = minOf(size, bytes.size)
         if (len < 4) return false
@@ -25,8 +28,7 @@ object AudioHeaderValidator {
 
         val isFlac = bytes[0] == 0x66.toByte() && bytes[1] == 0x4C.toByte() && bytes[2] == 0x61.toByte() && bytes[3] == 0x43.toByte()
         val isId3 = bytes[0] == 0x49.toByte() && bytes[1] == 0x44.toByte() && bytes[2] == 0x33.toByte()
-        val isFtyp = len >= 8 &&
-            bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() && bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+        val isFtyp = len >= 8 && isMp4(bytes)
         val isOgg = bytes[0] == 0x4F.toByte() && bytes[1] == 0x67.toByte() && bytes[2] == 0x67.toByte() && bytes[3] == 0x53.toByte()
         val isMpegOrAdtsSync = (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0
 

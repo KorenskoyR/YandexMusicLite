@@ -103,9 +103,8 @@ class AssistantMicDetector {
 }
 
 /**
- * Passive observer for phone call audio mode, HFP SCO state, playback usages, and recording sources.
- * Supplies diagnostic snapshots for [PlaybackJournal], call/cooldown gating for [BluetoothAutoplay],
- * and active SCO state for [AudioFocusBridge] without driving audio-focus policy decisions.
+ * Reports confirmed call routes and their stable end separately from assistant diagnostics.
+ * Neither playback usage nor a microphone alone can open the call gate.
  */
 class CallAndAssistantWatch(
     private val context: Context,
@@ -211,7 +210,7 @@ class CallAndAssistantWatch(
     fun start() {
         if (registered) return
         registered = true
-        updateAudioMode(audioManager?.mode ?: AudioManager.MODE_NORMAL)
+        refreshAudioMode()
 
         runCatching {
             ContextCompat.registerReceiver(
@@ -222,15 +221,17 @@ class CallAndAssistantWatch(
             )
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val manager = audioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager != null) {
             val listener = AudioManager.OnModeChangedListener { mode -> updateAudioMode(mode) }
-            modeListener = listener
-            runCatching { audioManager?.addOnModeChangedListener(context.mainExecutor, listener) }
-        } else {
+            runCatching { manager.addOnModeChangedListener(context.mainExecutor, listener) }
+                .onSuccess { modeListener = listener }
+        }
+        if (modeListener == null && manager != null) {
             legacyModePollJob = scope.launch {
                 while (isActive) {
                     if (shouldWatch() || interruptActive || shouldWatchRecentlyPaused()) {
-                        updateAudioMode(audioManager?.mode ?: AudioManager.MODE_NORMAL)
+                        refreshAudioMode()
                     }
                     delay(LEGACY_MODE_POLL_MS)
                 }
@@ -272,6 +273,7 @@ class CallAndAssistantWatch(
             (modeListener as? AudioManager.OnModeChangedListener)?.let {
                 runCatching { audioManager?.removeOnModeChangedListener(it) }
             }
+            modeListener = null
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             (playbackCallback as? AudioManager.AudioPlaybackCallback)?.let {
@@ -335,6 +337,11 @@ class CallAndAssistantWatch(
 
     internal fun onAudioModeForTest(mode: Int) = updateAudioMode(mode)
 
+    internal fun refreshAudioMode() {
+        val mode = runCatching { audioManager?.mode }.getOrNull() ?: return
+        updateAudioMode(mode)
+    }
+
     internal fun onScoConnectedForTest(connected: Boolean) {
         if (connected != scoConnected) {
             scoConnected = connected
@@ -368,6 +375,8 @@ class CallAndAssistantWatch(
             endDebounceJob?.cancel()
             endDebounceJob = scope.launch {
                 delay(END_DEBOUNCE_MS)
+                // A new call may already block AudioFocusBridge before its mode callback arrives.
+                refreshAudioMode()
                 if (!isCallSignalOrHoldActive() && interruptActive) {
                     interruptActive = false
                     lastCallEndedAtMs = safeElapsedMs()

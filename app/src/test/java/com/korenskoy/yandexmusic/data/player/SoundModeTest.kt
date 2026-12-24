@@ -46,7 +46,11 @@ class SoundModeTest {
         requested += url.encodedPath
         val body = when {
             url.encodedPath.endsWith("/download-info") -> """{"result":[
-                {"codec":"mp3","bitrateInKbps":192,"downloadInfoUrl":"https://storage.example/info"}
+                {"codec":"mp3","bitrateInKbps":192,"downloadInfoUrl":"https://storage.example/info"},
+                {"codec":"mp3","bitrateInKbps":48,"preview":true,"downloadInfoUrl":"https://storage.example/preview"},
+                {"codec":"mp3","bitrateInKbps":96,"downloadInfoUrl":"https://storage.example/low"},
+                {"codec":"aac","bitrateInKbps":96,"downloadInfoUrl":"https://storage.example/aac"},
+                {"codec":"mp3","bitrateInKbps":0,"downloadInfoUrl":"https://storage.example/unknown"}
             ]}"""
             url.host == "storage.example" -> "<download-info><host>h.example</host><path>/p</path><ts>1</ts><s>s</s></download-info>"
             else -> """{"error":{"name":"unexpected","message":""}}"""
@@ -113,6 +117,33 @@ class SoundModeTest {
         withTimeout(2_000) { mode.choose(true) }
 
         assertTrue(mode.compatible.value)
+    }
+
+    @Test
+    fun lightStreamChosenForWeakNetworkWinsOverThePreloadedHighRate() = runBlocking {
+        val mgr = manager(mode(true).loaded(true))
+        mgr.seedForTest("42", "high", TrackPreloadManager.StreamQuality("mp3", 320))
+        assertEquals("high", mgr.playbackUrl("42", ""))
+        assertEquals("light", mgr.playbackUrl("42", "light"))
+    }
+
+    @Test
+    fun economySelectsLowestFullRateForStreamCacheAndDownload() = runBlocking {
+        val economy = MutableStateFlow(true)
+        val mode = SoundMode(flowOf(true), {}, economy) { true }
+        val mgr = manager(mode)
+        withTimeout(2000) { mode.economy.first { it } }
+        assertTrue(mgr.getOrFetchUrl("18") != null)
+        assertEquals(96, mgr.qualityOf("18")?.bitrateKbps)
+        assertEquals(96, mgr.resolveForCache("18")?.quality?.bitrateKbps)
+        assertEquals(96, mgr.resolveForDownload("19")?.quality?.bitrateKbps)
+        assertEquals(96, mgr.resolveLightStream("20", 192)?.quality?.bitrateKbps)
+        assertEquals(3, requested.count { it == "/aac" })
+        economy.value = false
+        withTimeout(2000) { mode.economy.first { !it } }
+        assertTrue(mgr.getResolvedUrl("18") == null)
+        assertTrue(mgr.getOrFetchUrl("18") != null)
+        assertEquals(192, mgr.qualityOf("18")?.bitrateKbps)
     }
 
     @Test

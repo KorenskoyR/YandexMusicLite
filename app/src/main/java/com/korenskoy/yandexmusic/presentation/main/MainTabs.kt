@@ -94,7 +94,7 @@ data class NowPlaying(
 /** The tracks after the current one (at most [limit]), without those [passOver] rejects. Pure; unit-tested. */
 fun upcomingOf(queue: List<TrackDetailsDto>, currentId: String?, limit: Int = 10, passOver: (TrackDetailsDto) -> Boolean = { false }): List<TrackDetailsDto> {
     val index = queue.indexOfFirst { it.idString == currentId }
-    return if (index < 0) emptyList() else queue.drop(index + 1).filterNot(passOver).take(limit)
+    return if (index < 0) emptyList() else queue.subList(index + 1, queue.size).asSequence().filterNot(passOver).take(limit).toList()
 }
 
 /**
@@ -124,7 +124,9 @@ internal fun HomeTab(
     val skipExplicit by viewModel.skipExplicit.collectAsStateWithLifecycle()
     val aiMarks by viewModel.aiMarks.collectAsStateWithLifecycle()
     val shouldSkip = { item: com.korenskoy.yandexmusic.data.dto.TrackDetailsDto -> (skipExplicit && item.isExplicit) || (skipAi && item.idString in aiMarks) }
-    val upcoming = remember(queue, now.trackId, skipAi, skipExplicit, aiMarks) { upcomingOf(queue, now.trackId, passOver = shouldSkip) }
+    val upcoming = remember(queue, now.waveActive, now.trackId, skipAi, skipExplicit, aiMarks) {
+        if (now.waveActive) upcomingOf(queue, now.trackId, passOver = shouldSkip) else emptyList()
+    }
     val preview = remember(wavePreview, skipAi, skipExplicit, aiMarks) { wavePreview.filterNot(shouldSkip) }
     val shelf = remember(now.waveActive, upcoming, preview) { waveShelfOf(now.waveActive, upcoming, preview) }
     val waveActive = now.waveActive
@@ -138,7 +140,7 @@ internal fun HomeTab(
         waveTrack = if (waveActive) now.track else null,
         isPlaying = now.isPlaying,
         isLoading = now.isBuffering && now.source == PlaylistSource.VIBE,
-        isLiked = now.trackId?.let { it in now.likedTrackIds } == true,
+        isLiked = now.track?.let { it.likeKey in now.likedTrackIds } == true,
         progress = progress,
         shelf = shelf,
         shimmer = isFetchingWave || now.isBuffering,
@@ -208,6 +210,7 @@ internal fun SearchTab(
         hasActiveTrack = now.hasTrack,
         artists = found.artists,
         albums = found.albums,
+        onToggleAlbumLike = catalogVm::toggleAlbumLike,
         history = history,
         onArtistClick = { artist ->
             val id = artist.idString ?: return@SearchScreen
@@ -262,6 +265,7 @@ internal fun LibraryTab(
     val userPlaylists by playlistsVm.playlists.collectAsStateWithLifecycle()
     val savedPlaylists by playlistsVm.saved.collectAsStateWithLifecycle()
     val likedAlbums by viewModel.likedAlbums.collectAsStateWithLifecycle()
+    val likedParts by viewModel.likedParts.collectAsStateWithLifecycle()
     val localLibrary by viewModel.localLibrary.collectAsStateWithLifecycle()
     val localSeen by viewModel.localSeen.collectAsStateWithLifecycle()
     val localMusic = remember(localLibrary, localSeen) {
@@ -328,12 +332,14 @@ internal fun LibraryTab(
         downloadedTracks = downloadedTracks,
         offlineCollections = offlineCollections,
         onDownloadedTrackClick = { id -> viewModel.playTrack(id, downloadedTracks, PlaylistSource.LIBRARY) },
+        onPlayDownloadedGroup = { id, parts -> viewModel.playTrack(id, parts, PlaylistSource.LIBRARY) },
         onOpenCollection = { kept ->
             if (kept.isAlbum) onOpenAlbum(kept.itemId, kept.title)
             else (userPlaylists + savedPlaylists).firstOrNull { OfflineCollection.keyOf(it) == kept.key }?.let { playlistsVm.open(it) }
         },
         savedPlaylists = savedPlaylists,
         albums = likedAlbums,
+        likedParts = likedParts,
         onOpenAlbum = { album -> album.idString?.let { onOpenAlbum(it, album.title.orEmpty()) } },
         onSectionShown = { viewModel.onLibraryShown() },
         localMusic = localMusic,
@@ -436,9 +442,12 @@ internal fun CarTab(
     val sessionRestored by viewModel.isSessionRestored.collectAsStateWithLifecycle()
     val track = now.track
     // What will really play next, by the player's own rule (explicit passed over, RepeatMode.OFF stops at end)
-    val upcoming = remember(queue, now.trackId, now.source, repeatMode, skipExplicit, skipAi, aiMarks, track?.isRadio) {
+    val currentIndex by viewModel.currentTrackIndex.collectAsStateWithLifecycle()
+    val upcoming = remember(queue, currentIndex, now.trackId, now.source, repeatMode, skipExplicit, skipAi, aiMarks, track?.isRadio) {
+        val index = currentIndex.takeIf { queue.getOrNull(it)?.idString == now.trackId }
+            ?: queue.indexOfFirst { it.idString == now.trackId }
         if (track == null || track.isRadio) emptyList()
-        else PlaybackQueue.upcoming(queue, queue.indexOfFirst { it.idString == now.trackId }, now.source, CAR_QUEUE_LIMIT, repeatMode) {
+        else PlaybackQueue.upcoming(queue, index, now.source, CAR_QUEUE_LIMIT, repeatMode) {
             (skipExplicit && it.isExplicit) || (skipAi && it.idString in aiMarks)
         }
     }
@@ -484,7 +493,7 @@ internal fun CarTab(
             onCycleRepeat = viewModel::cycleRepeatMode,
             radio = radio,
             // A station's heart is its place among the favourites, not a like
-            isLiked = if (onAir != null) onAir in favouriteStations else now.trackId?.let { it in now.likedTrackIds } == true,
+            isLiked = if (onAir != null) onAir in favouriteStations else now.track?.let { it.likeKey in now.likedTrackIds } == true,
             onOpenSettings = { showSettings = true },
             deviceMusic = deviceMusic,
             onPlayDevice = { key -> viewModel.playDevice(key) },
@@ -498,6 +507,7 @@ internal fun CarTab(
                 showLibrary = true
             },
             onQualityClick = onQualityClick,
+            readDelivery = viewModel::deliverySnapshot,
             onShareClick = onShare,
             sessionRestored = sessionRestored
         )
@@ -635,6 +645,7 @@ private fun CarSearchOverlay(
             hasActiveTrack = now.hasTrack,
             artists = found.artists,
             albums = found.albums,
+            onToggleAlbumLike = catalogVm::toggleAlbumLike,
             history = history,
             onArtistClick = { artist ->
                 val id = artist.idString ?: return@SearchScreen
@@ -689,6 +700,7 @@ private fun CarLibraryOverlay(
     val userPlaylists by playlistsVm.playlists.collectAsStateWithLifecycle()
     val savedPlaylists by playlistsVm.saved.collectAsStateWithLifecycle()
     val likedAlbums by viewModel.likedAlbums.collectAsStateWithLifecycle()
+    val likedParts by viewModel.likedParts.collectAsStateWithLifecycle()
     val localLibrary by viewModel.localLibrary.collectAsStateWithLifecycle()
     val localSeen by viewModel.localSeen.collectAsStateWithLifecycle()
     val localMusic = remember(localLibrary, localSeen) {
@@ -777,6 +789,10 @@ private fun CarLibraryOverlay(
                 viewModel.playTrack(id, downloadedTracks, PlaylistSource.LIBRARY, byUser = false)
                 onClose()
             },
+            onPlayDownloadedGroup = { id, parts ->
+                viewModel.playTrack(id, parts, PlaylistSource.LIBRARY, byUser = false)
+                onClose()
+            },
             onOpenCollection = { kept ->
                 if (kept.isAlbum) {
                     catalogVm.openAlbum(kept.itemId, kept.title)
@@ -787,6 +803,7 @@ private fun CarLibraryOverlay(
             },
             savedPlaylists = savedPlaylists,
             albums = likedAlbums,
+            likedParts = likedParts,
             onOpenAlbum = { album ->
                 album.idString?.let {
                     catalogVm.openAlbum(it, album.title.orEmpty())
@@ -839,6 +856,8 @@ internal fun settingsHost(
             onLogout = { accountVm.logoutCurrentAccount() },
             onCheckForUpdates = { updateVm.checkForUpdates(silent = false) },
             onOpenCrashLog = onOpenCrashLog,
+            onSoundQualityChange = settingsVm::setSoundQuality,
+            onHideCarTabChange = settingsVm::setHideCarTab,
             onCompatibleSoundChange = settingsVm::setCompatibleSound,
             onCrossfadeChange = settingsVm::setCrossfade,
             onNormalizeVolumeChange = settingsVm::setNormalizeVolume,

@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.download
 
 import android.content.Context
 import android.util.Log
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
@@ -76,6 +77,15 @@ sealed interface OfflineState {
     }
 }
 
+/** Only playable parts go into [tracks]. The catalogue total is unknown for some older singles. */
+data class SpokenDownload(
+    val key: String,
+    val title: String,
+    val kind: AlbumKind,
+    val tracks: List<TrackDetailsDto>,
+    val total: Int?
+)
+
 /** The rules of what stays on the device, kept pure so they are tested without Android. */
 object OfflineRules {
 
@@ -113,9 +123,53 @@ object OfflineRules {
     fun toDelete(candidates: Collection<String>, stillKept: Set<String>): List<String> =
         candidates.filter { it !in stillKept }.distinct()
 
-    /** "Скачанные": liked tracks first, in the library's order, then the playlists' — only what is on the device. */
-    fun downloadedTracks(liked: List<TrackDetailsDto>, collections: List<OfflineCollection>, downloaded: Set<String>): List<TrackDetailsDto> =
-        (liked + collections.flatMap { it.tracks }).distinctBy { it.idString }.filter { it.idString in downloaded }
+    /** A typed copy in any collection wins over legacy metadata for the same id. */
+    fun downloadedTracks(liked: List<TrackDetailsDto>, collections: List<OfflineCollection>, downloaded: Set<String>): List<TrackDetailsDto> {
+        if (downloaded.isEmpty()) return emptyList()
+        val entries = (liked.asSequence() + collections.asSequence().flatMap { it.tracks })
+            .filter { it.idString in downloaded }
+        val spoken = entries.filter { it.isSpoken }.map { it.idString }.toHashSet()
+        return entries.filterNot { it.isLocal || it.isRadio || it.idString in spoken }.distinctBy { it.idString }.toList()
+    }
+
+    fun musicCards(collections: List<OfflineCollection>, musicIds: Set<String>): List<OfflineCollection> =
+        collections.filterNot { it.isSingles }.mapNotNull { collection ->
+            val music = collection.tracks.filter { it.idString in musicIds && !it.isSpoken }.distinctBy { it.idString }
+            if (music.isEmpty()) null else collection.copy(tracks = music)
+        }
+
+    /** Derive shelves from the active account's saved metadata and actual downloads only. */
+    fun spokenDownloads(
+        liked: List<TrackDetailsDto>,
+        collections: List<OfflineCollection>,
+        downloaded: Set<String>
+    ): List<SpokenDownload> {
+        if (downloaded.isEmpty()) return emptyList()
+        val albums = collections.filter { it.isAlbum }.associateBy { it.key }
+        // A kept album already has the service's order. Singles are stored newest first.
+        val entries = collections.sortedBy { if (it.isAlbum) 0 else if (it.isSingles) 2 else 1 }
+            .asSequence().flatMap { if (it.isSingles) it.tracks.asReversed() else it.tracks } + liked.asSequence()
+        return entries.filter { it.idString in downloaded && it.isSpoken && !it.isLocal && !it.isRadio }
+            .distinctBy { it.idString }
+            .groupBy { it.albumKey ?: it.likeKey }
+            .map { (key, parts) ->
+                val parent = albums[key]
+                val first = parts.first()
+                val ordered = if (parent != null) parts else parts.sortedWith(
+                    compareBy({ it.albums.firstOrNull()?.trackPosition?.volume ?: Int.MAX_VALUE },
+                        { it.albums.firstOrNull()?.trackPosition?.index ?: Int.MAX_VALUE })
+                )
+                val declared = parts.mapNotNull { it.albums.firstOrNull()?.trackCount }.maxOrNull()
+                val total = maxOf(declared ?: 0, parent?.trackIds?.distinct()?.size ?: 0)
+                SpokenDownload(
+                    key = key,
+                    title = parent?.title ?: first.albums.firstOrNull()?.title ?: first.title.orEmpty(),
+                    kind = first.spokenKind,
+                    tracks = ordered,
+                    total = total.takeIf { it >= parts.size }
+                )
+            }
+    }
 
     /** The button's state: nothing kept, still fetching (running work), or done. */
     fun stateOf(collection: OfflineCollection?, running: Boolean, currentTrackId: String?, downloaded: Set<String>, bytes: Long): OfflineState {

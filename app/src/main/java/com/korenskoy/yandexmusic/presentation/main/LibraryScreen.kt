@@ -11,11 +11,15 @@ import com.korenskoy.yandexmusic.presentation.hifi.TrackTitleLine
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import com.korenskoy.yandexmusic.data.download.OfflineCollection
+import com.korenskoy.yandexmusic.data.download.OfflineRules
 import com.korenskoy.yandexmusic.data.download.OfflineState
+import com.korenskoy.yandexmusic.data.download.SpokenDownload
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsUiState
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsSheet
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsActions
@@ -103,6 +107,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
+import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.repository.UserPlaylistsRepository
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.ColumnScope
@@ -123,13 +128,50 @@ import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.presentation.main.components.DownloadProgressModal
 import com.korenskoy.yandexmusic.presentation.main.components.PlaylistNameDialog
 import com.korenskoy.yandexmusic.presentation.main.components.TrackItem
+import com.korenskoy.yandexmusic.presentation.main.components.heartLabel
 import com.korenskoy.yandexmusic.utils.russianQuantityString
 import com.korenskoy.yandexmusic.presentation.local.LocalFolderCard
 import com.korenskoy.yandexmusic.presentation.local.LocalMusicPage
 import com.korenskoy.yandexmusic.presentation.local.LocalMusicUi
 import com.korenskoy.yandexmusic.presentation.local.showsCard
 
-private enum class LibrarySection { LIKED, DOWNLOADED, PLAYLISTS, ALBUMS, LOCAL }
+private enum class LibrarySection {
+    LIKED, DOWNLOADED, PLAYLISTS, ALBUMS, PODCASTS, BOOKS, LOCAL,
+    DOWNLOADED_PODCASTS, DOWNLOADED_BOOKS, DOWNLOADED_COLLECTION, LIKED_EPISODES, LIKED_CHAPTERS;
+
+    val parent: LibrarySection?
+        get() = when (this) {
+            LOCAL, DOWNLOADED_COLLECTION -> DOWNLOADED
+            DOWNLOADED_PODCASTS, LIKED_EPISODES -> PODCASTS
+            DOWNLOADED_BOOKS, LIKED_CHAPTERS -> BOOKS
+            else -> null
+        }
+}
+
+private enum class AlbumShelf(
+    val section: LibrarySection,
+    val kind: AlbumKind,
+    val icon: ImageVector,
+    val title: Int,
+    val emptyTitle: Int,
+    val emptyMessage: Int,
+    val pageTitle: Int = title,
+    val downloads: LibrarySection? = null,
+    val downloadTitle: Int? = null,
+    val favorites: LibrarySection? = null,
+    val favoritesTitle: Int? = null
+) {
+    MUSIC(LibrarySection.ALBUMS, AlbumKind.MUSIC, Icons.Rounded.Album,
+        R.string.library_albums_row, R.string.library_albums_empty_title, R.string.library_albums_empty_message),
+    PODCASTS(LibrarySection.PODCASTS, AlbumKind.PODCAST, Icons.Rounded.Podcasts,
+        R.string.podcasts, R.string.library_podcasts_empty_title, R.string.library_podcasts_empty_message,
+        R.string.my_podcasts, LibrarySection.DOWNLOADED_PODCASTS, R.string.downloaded_podcasts,
+        LibrarySection.LIKED_EPISODES, R.string.liked_episodes),
+    BOOKS(LibrarySection.BOOKS, AlbumKind.BOOK, Icons.AutoMirrored.Rounded.MenuBook,
+        R.string.books, R.string.library_books_empty_title, R.string.library_books_empty_message,
+        R.string.my_books, LibrarySection.DOWNLOADED_BOOKS, R.string.downloaded_books,
+        LibrarySection.LIKED_CHAPTERS, R.string.liked_chapters)
+}
 
 /** The list starts to show under the header; below it, nothing is cut by a hard line. */
 private val LibraryFadeStart = 56.dp
@@ -188,20 +230,24 @@ fun LibraryScreen(
     onSectionShown: () -> Unit = {},
     /** "Музыка с устройства": a folder in "Скачанные"; null — none (screenshots of other pages). */
     localMusic: LocalMusicUi? = null,
-    /** A section open from the start (screenshots): LIKED, DOWNLOADED, PLAYLISTS, ALBUMS or LOCAL. */
+    /** A section open from the start (screenshots), by [LibrarySection] name. */
     initialSection: String? = null,
     /** The view "Музыка с устройства" opens on (screenshots). */
     initialLocalView: Int = 0,
     carModalMode: Boolean = false,
-    bottomPaddingOverride: Dp? = null
+    bottomPaddingOverride: Dp? = null,
+    onPlayDownloadedGroup: (String, List<TrackDetailsDto>) -> Unit = { id, _ -> onDownloadedTrackClick(id) },
+    likedParts: List<TrackDetailsDto> = emptyList()
 ) {
     var showSettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showProgressModal by remember { mutableStateOf(false) }
     var sectionName by rememberSaveable { mutableStateOf(initialSection) }
+    var collectionKey by rememberSaveable { mutableStateOf<String?>(null) }
     val section = sectionName?.let { LibrarySection.valueOf(it) }
-    // "Музыка с устройства" lies inside "Скачанные": back leads there
+    val partsByKind = remember(likedParts) { likedParts.distinctBy { it.likeKey }.groupBy { it.spokenKind } }
+    val shelves = remember(albums, likedParts) { libraryShelves(albums, likedParts) }
     val back = rememberPredictiveBack(enabled = section != null && openedPlaylist == null) {
-        sectionName = if (section == LibrarySection.LOCAL) LibrarySection.DOWNLOADED.name else null
+        sectionName = section?.parent?.name
     }
 
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
@@ -211,9 +257,11 @@ fun LibraryScreen(
     val contentBottom = (bottomPaddingOverride ?: if (singleRowDock) DockClearance else if (hasActiveTrack) 168.dp else 100.dp) + bottomSafe
     // One rule for phones, tablets and head units: as many columns as the width holds cards of a readable size
     val columns = com.korenskoy.yandexmusic.presentation.hifi.Adaptive.gridColumns(com.korenskoy.yandexmusic.utils.currentWindowSizeDp().widthDp - 2 * contentStart.value.toInt())
-    val downloaded = downloadedTracks ?: remember(tracks, downloadedTrackIds) { tracks.filter { downloadedTrackIds.contains(it.idString) } }
+    val downloaded = remember(downloadedTracks, tracks, offlineCollections, downloadedTrackIds) {
+        downloadedTracks?.filterNot { it.isSpoken } ?: OfflineRules.downloadedTracks(tracks, offlineCollections, downloadedTrackIds)
+    }
     val keptKeys = remember(offlineCollections) { offlineCollections.mapTo(mutableSetOf()) { it.key } }
-    LaunchedEffect(section) { if (section != null) onSectionShown() }
+    LaunchedEffect(section) { if (section != null && section.parent == null) onSectionShown() }
 
     if (openedPlaylist != null) {
         PlaylistScreen(
@@ -282,7 +330,11 @@ fun LibraryScreen(
                         SectionRow(Icons.Rounded.Favorite, stringResource(R.string.library_liked), tracks.size) { sectionName = LibrarySection.LIKED.name }
                         SectionRow(Icons.Rounded.DownloadDone, stringResource(R.string.library_downloaded), downloaded.size) { sectionName = LibrarySection.DOWNLOADED.name }
                         SectionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.library_playlists_row), playlists.size + savedPlaylists.size) { sectionName = LibrarySection.PLAYLISTS.name }
-                        SectionRow(Icons.Rounded.Album, stringResource(R.string.library_albums_row), albums.size) { sectionName = LibrarySection.ALBUMS.name }
+                        AlbumShelf.entries.forEach { shelf ->
+                            SectionRow(shelf.icon, stringResource(shelf.title), shelves[shelf.kind].orEmpty().size) {
+                                sectionName = shelf.section.name
+                            }
+                        }
                     }
                 }
                 when (LoadState.of(tracks, tracks.isEmpty(), isLoading, loadFailed)) {
@@ -327,29 +379,51 @@ fun LibraryScreen(
                 }
             }
             }
-            LibrarySection.LIKED, LibrarySection.DOWNLOADED -> {
-                val list = if (shown == LibrarySection.LIKED) tracks else downloaded
+            LibrarySection.LIKED, LibrarySection.DOWNLOADED, LibrarySection.DOWNLOADED_COLLECTION -> {
+                val musicIds = remember(downloaded) { downloaded.mapTo(hashSetOf()) { it.idString } }
+                val keptCards = remember(offlineCollections, musicIds) { OfflineRules.musicCards(offlineCollections, musicIds) }
+                val downloadedLikes = remember(tracks, musicIds) { tracks.filter { it.idString in musicIds } }
+                val card = keptCards.firstOrNull { it.key == collectionKey }
+                val isGroup = shown == LibrarySection.DOWNLOADED_COLLECTION
+                val list = when {
+                    shown == LibrarySection.LIKED -> tracks
+                    isGroup && collectionKey == null -> downloadedLikes
+                    isGroup -> card?.tracks.orEmpty()
+                    else -> downloaded
+                }
                 val appearance = rememberAppearance(shown)
                 LazyColumn(modifier = Modifier.fillMaxSize().predictiveBack(back).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = contentBottom)) {
                     item(key = "header") {
                         SectionHeader(
-                            title = stringResource(if (shown == LibrarySection.LIKED) R.string.library_liked else R.string.library_downloaded),
+                            title = when (shown) {
+                                LibrarySection.LIKED -> stringResource(R.string.library_liked)
+                                LibrarySection.DOWNLOADED_COLLECTION -> card?.title ?: stringResource(R.string.library_liked)
+                                else -> stringResource(R.string.library_downloaded)
+                            },
                             count = list.size,
-                            onBack = { sectionName = null }
+                            onBack = { sectionName = shown.parent?.name }
                         )
                     }
                     // Tracks downloaded one by one are in the list below, not a card of their own
-                    val keptCards = offlineCollections.filterNot { it.isSingles }
                     // The music already on the device: a folder first in the row
                     val local = localMusic?.takeIf { shown == LibrarySection.DOWNLOADED && it.library.showsCard }
                     if (shown == LibrarySection.DOWNLOADED && (keptCards.isNotEmpty() || local != null)) {
                         item(key = "kept") {
                             KeptRow(
-                                liked = tracks.filter { it.idString in downloadedTrackIds },
+                                liked = downloadedLikes,
                                 kept = keptCards,
                                 downloadedTrackIds = downloadedTrackIds,
-                                onOpenLiked = { sectionName = LibrarySection.LIKED.name },
-                                onOpen = onOpenCollection,
+                                onOpenLiked = {
+                                    collectionKey = null
+                                    sectionName = LibrarySection.DOWNLOADED_COLLECTION.name
+                                },
+                                onOpen = { kept ->
+                                    val original = offlineCollections.firstOrNull { it.key == kept.key }
+                                    if (original?.tracks?.any { it.isSpoken } == true) {
+                                        collectionKey = kept.key
+                                        sectionName = LibrarySection.DOWNLOADED_COLLECTION.name
+                                    } else onOpenCollection(kept)
+                                },
                                 local = local,
                                 onOpenLocal = { sectionName = LibrarySection.LOCAL.name }
                             )
@@ -358,7 +432,11 @@ fun LibraryScreen(
                             HiFiSectionHeader(stringResource(R.string.offline_all_downloaded), Modifier.padding(start = 12.dp, top = 22.dp, bottom = 6.dp))
                         }
                     }
-                    val onRowClick: (String) -> Unit = if (shown == LibrarySection.DOWNLOADED) onDownloadedTrackClick else onTrackClick
+                    val onRowClick: (String) -> Unit = when (shown) {
+                        LibrarySection.DOWNLOADED -> onDownloadedTrackClick
+                        LibrarySection.DOWNLOADED_COLLECTION -> { id -> onPlayDownloadedGroup(id, list) }
+                        else -> onTrackClick
+                    }
                     if (shown == LibrarySection.LIKED && list.isNotEmpty()) {
                         item(key = "buttons") {
                             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -414,15 +492,60 @@ fun LibraryScreen(
                     initialView = initialLocalView
                 )
             }
-            LibrarySection.ALBUMS -> AlbumsPage(
-                modifier = Modifier.predictiveBack(back),
-                albums = albums,
-                keptKeys = keptKeys,
-                columns = columns,
-                contentPadding = listPadding,
-                onBack = { sectionName = null },
-                onOpen = onOpenAlbum
-            )
+            LibrarySection.ALBUMS, LibrarySection.PODCASTS, LibrarySection.BOOKS,
+            LibrarySection.DOWNLOADED_BOOKS, LibrarySection.DOWNLOADED_PODCASTS,
+            LibrarySection.LIKED_CHAPTERS, LibrarySection.LIKED_EPISODES -> {
+                val shelf = AlbumShelf.entries.first { it.section == shown || it.downloads == shown || it.favorites == shown }
+                val favorites = partsByKind[shelf.kind].orEmpty()
+                val groups = remember(shelf, favorites, offlineCollections, downloadedTrackIds) {
+                    if (shelf == AlbumShelf.MUSIC) emptyList()
+                    else OfflineRules.spokenDownloads(favorites, offlineCollections, downloadedTrackIds).filter { it.kind == shelf.kind }
+                }
+                if (shown == shelf.favorites) {
+                    val safeTop = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+                    LazyColumn(Modifier.fillMaxSize().predictiveBack(back).windowInsetsPadding(safeTop), contentPadding = listPadding) {
+                        item(key = "header") {
+                            PageHeader(stringResource(requireNotNull(shelf.favoritesTitle))) { sectionName = shelf.section.name }
+                        }
+                        if (favorites.isEmpty()) item(key = "empty") {
+                            HiFiEmptyState(
+                                icon = Icons.Rounded.FavoriteBorder,
+                                title = stringResource(if (shelf == AlbumShelf.BOOKS) R.string.liked_chapters_empty else R.string.liked_episodes_empty),
+                                message = stringResource(if (shelf == AlbumShelf.BOOKS) R.string.liked_chapters_hint else R.string.liked_episodes_hint)
+                            )
+                        }
+                        items(favorites, key = { it.likeKey }) { part ->
+                            LibraryTrack(part, currentTrackId, isPlaying, likedTrackIds, downloadedTrackIds, onToggleLike) {
+                                onPlayDownloadedGroup(it, favorites)
+                            }
+                        }
+                    }
+                } else if (shown == shelf.downloads) SpokenDownloadsPage(
+                    modifier = Modifier.predictiveBack(back),
+                    books = shelf == AlbumShelf.BOOKS,
+                    groups = groups,
+                    likedTrackIds = likedTrackIds,
+                    onToggleLike = onToggleLike,
+                    contentPadding = listPadding,
+                    currentTrackId = currentTrackId,
+                    isPlaying = isPlaying,
+                    onBack = { sectionName = shelf.section.name },
+                    onPlay = onPlayDownloadedGroup
+                ) else AlbumsPage(
+                    modifier = Modifier.predictiveBack(back),
+                    shelf = shelf,
+                    albums = shelves[shelf.kind].orEmpty(),
+                    keptKeys = if (shelf == AlbumShelf.MUSIC) keptKeys else groups.mapTo(hashSetOf()) { it.key },
+                    downloadedCount = groups.size,
+                    onDownloads = { sectionName = shelf.downloads?.name },
+                    favoriteCount = favorites.size,
+                    onFavorites = { sectionName = shelf.favorites?.name },
+                    columns = columns,
+                    contentPadding = listPadding,
+                    onBack = { sectionName = null },
+                    onOpen = onOpenAlbum
+                )
+            }
         }
     }
 
@@ -463,7 +586,7 @@ private fun LibraryTrack(
     TrackItem(
         track = track,
         isPlaying = isPlaying && track.idString == currentTrackId,
-        isLiked = likedTrackIds.contains(track.idString),
+        isLiked = track.likeKey in likedTrackIds,
         isDownloaded = downloadedTrackIds.contains(track.idString),
         onToggleLike = { onToggleLike(track) },
         onClick = { onTrackClick(track.idString) }
@@ -750,12 +873,111 @@ private fun KeptBadge(modifier: Modifier) {
     }
 }
 
+/** The parent of a favorite part is visible without implying a heart on the whole album. */
+internal fun libraryShelves(albums: List<AlbumDto>, parts: List<TrackDetailsDto>): Map<AlbumKind, List<AlbumDto>> {
+    val parents = parts.mapNotNull { it.spokenAlbum() }
+    val typed = parents.mapNotNullTo(hashSetOf()) { it.idString }
+    val explicit = albums.filterNot { it.kind == AlbumKind.MUSIC && it.idString in typed }
+    return (explicit + parents).distinctBy { it.idString }.groupBy { it.kind }
+}
+
+/** Keep individual parts lazy even for a podcast with hundreds of episodes. */
+@Composable
+private fun SpokenDownloadsPage(
+    modifier: Modifier,
+    books: Boolean,
+    groups: List<SpokenDownload>,
+    likedTrackIds: Set<String>,
+    onToggleLike: (TrackDetailsDto) -> Unit,
+    contentPadding: PaddingValues,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    onBack: () -> Unit,
+    onPlay: (String, List<TrackDetailsDto>) -> Unit
+) {
+    val palette = HiFi.palette
+    val safeTop = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+    LazyColumn(modifier.fillMaxSize().windowInsetsPadding(safeTop), contentPadding = contentPadding) {
+        item(key = "header") {
+            PageHeader(stringResource(if (books) R.string.downloaded_books else R.string.downloaded_podcasts), onBack)
+        }
+        if (groups.isEmpty()) item(key = "empty") {
+            HiFiEmptyState(
+                icon = Icons.Rounded.DownloadDone,
+                title = stringResource(if (books) R.string.downloaded_books_empty else R.string.downloaded_podcasts_empty),
+                message = stringResource(if (books) R.string.downloaded_books_hint else R.string.downloaded_podcasts_hint)
+            )
+        }
+        groups.forEach { group ->
+            item(key = "header:${group.key}") {
+                Column(
+                    Modifier.fillMaxWidth().background(palette.cardFill, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Text(group.title, style = HiFiType.RowTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(6.dp))
+                    val caption = if (group.total != null) {
+                        stringResource(
+                            if (books) R.string.downloaded_chapters_fraction else R.string.downloaded_episodes_fraction,
+                            group.tracks.size, group.total
+                        )
+                    } else {
+                        stringResource(
+                            if (books) R.string.downloaded_chapters_count else R.string.downloaded_episodes_count,
+                            group.tracks.size
+                        )
+                    }
+                    Text(caption, style = HiFiType.Caption)
+                }
+            }
+            itemsIndexed(group.tracks, key = { _, part -> "part:${part.idString}" }) { index, part ->
+                val last = index == group.tracks.lastIndex
+                val radius = if (last) 20.dp else 0.dp
+                val playing = part.idString == currentTrackId && isPlaying
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = if (last) 16.dp else 0.dp)
+                        .background(palette.cardFill, RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
+                ) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(palette.hairline))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                            .hifiPress({ onPlay(part.idString, group.tracks) })
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (playing) Icons.Rounded.PlayArrow else Icons.Rounded.DownloadDone,
+                            contentDescription = stringResource(R.string.cd_skachan),
+                            tint = palette.textPrimary, modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(part.title ?: group.title, Modifier.weight(1f), style = HiFiType.Body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val liked = part.likeKey in likedTrackIds
+                        HiFiWellButton(onClick = { onToggleLike(part) }, contentDescription = stringResource(part.heartLabel(liked))) {
+                            Icon(
+                                if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = if (liked) palette.love else palette.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Albums in the collection: marked in the official app or with the heart on an album page. */
 @Composable
 private fun AlbumsPage(
     modifier: Modifier,
+    shelf: AlbumShelf,
     albums: List<AlbumDto>,
     keptKeys: Set<String>,
+    downloadedCount: Int,
+    onDownloads: () -> Unit,
+    favoriteCount: Int,
+    onFavorites: () -> Unit,
     columns: Int,
     contentPadding: PaddingValues,
     onBack: () -> Unit,
@@ -763,10 +985,20 @@ private fun AlbumsPage(
 ) {
     val context = LocalContext.current
     LazyColumn(modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)), contentPadding = contentPadding) {
-        item(key = "header") { PageHeader(stringResource(R.string.library_albums_row), onBack) }
+        item(key = "header") { PageHeader(stringResource(shelf.pageTitle), onBack) }
+        shelf.downloadTitle?.let { label ->
+            item(key = "downloads") {
+                Column(Modifier.padding(bottom = 16.dp)) {
+                    SectionRow(Icons.Rounded.DownloadDone, stringResource(label), downloadedCount, onDownloads)
+                    shelf.favoritesTitle?.let { favorites ->
+                        SectionRow(Icons.Rounded.Favorite, stringResource(favorites), favoriteCount, onFavorites)
+                    }
+                }
+            }
+        }
         if (albums.isEmpty()) {
             item(key = "empty") {
-                HiFiEmptyState(icon = Icons.Rounded.Album, title = stringResource(R.string.library_albums_empty_title), message = stringResource(R.string.library_albums_empty_message))
+                HiFiEmptyState(icon = shelf.icon, title = stringResource(shelf.emptyTitle), message = stringResource(shelf.emptyMessage))
             }
         }
         items(albums.chunked(columns), key = { row -> "al_" + row.joinToString("|") { it.idString.orEmpty() } }, contentType = { "album_row" }) { row ->
@@ -784,7 +1016,7 @@ private fun AlbumsPage(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
-                                Icon(Icons.Rounded.Album, contentDescription = null, tint = palette.textTertiary, modifier = Modifier.align(Alignment.Center).size(40.dp))
+                                Icon(shelf.icon, contentDescription = null, tint = palette.textTertiary, modifier = Modifier.align(Alignment.Center).size(40.dp))
                             }
                             if (album.idString?.let(OfflineCollection::albumKey) in keptKeys) KeptBadge(Modifier.align(Alignment.BottomEnd))
                         }
