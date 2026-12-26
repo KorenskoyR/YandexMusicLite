@@ -346,11 +346,9 @@ class MusicService : MediaLibraryService() {
         // event when the virtual playing state ends, so refresh the existing session.
         serviceScope.launch {
             playerRepository.pausedHandoffs.collect { slot ->
-                if (slot === playerRepository.activePlayerState.value && !slot.playWhenReady &&
-                    !playerRepository.isPlaying.value && !playbackController.isStarting.value
-                ) {
-                    mediaLibrarySession?.player = transport.createForwardingPlayer(slot)
-                }
+                if (slot !== playerRepository.activePlayerState.value) return@collect
+                if (slot.playWhenReady || playerRepository.isPlaying.value || playbackController.isStarting.value) return@collect
+                mediaLibrarySession?.player = transport.createForwardingPlayer(slot)
             }
         }
 
