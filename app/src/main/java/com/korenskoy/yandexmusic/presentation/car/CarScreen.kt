@@ -119,6 +119,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1466,35 +1471,37 @@ private fun DriverPanel(
             Column(Modifier.fillMaxWidth()) {
                 CarPlaybackInfo(u, sourceLabel, track != null && !isRadio, onQualityClick)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                AnimatedContent(
-                    targetState = track,
-                    contentKey = { it?.idString },
-                    transitionSpec = { (fadeIn(HiFiMotion.large()) + slideInVertically(HiFiMotion.large()) { it / 10 }) togetherWith fadeOut(HiFiMotion.quick()) },
-                    label = "car_title",
-                    modifier = Modifier.weight(1f)
-                ) { shown ->
-                    Column {
-                        // Calmer than before (56 → 46; compact split → 32): read at a glance, not shouted
-                        TrackHeadline(
-                            title = shown?.title ?: stringResource(R.string.car_source_wave),
-                            fontSize = u.sp(if (compactDock) 32f else 46f),
-                            explicit = shown?.showsExplicit == true,
-                            color = palette.textPrimary,
-                            // As in the player: the title leads to the album, the artist to the artist's page
-                            modifier = Modifier.padding(top = u(6f)).then(if (shown != null) Modifier.toAlbum(shown) else Modifier)
-                        )
-                        val aiMark = rememberAiMark(shown)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                if (shown?.isRadio == true) stringResource(R.string.mini_player_live) else shown?.artists?.joinToString { it.name ?: "" }.orEmpty(),
-                                color = palette.textSecondary,
-                                fontSize = u.sp(if (compactDock) 21f else 26f),
-                                lineHeight = u.sp(if (compactDock) 26f else 32f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false).then(if (shown != null) Modifier.toArtist(shown) else Modifier)
+                key(rememberCarPlaybackEpoch()) {
+                    AnimatedContent(
+                        targetState = track,
+                        contentKey = { it?.idString },
+                        transitionSpec = { (fadeIn(HiFiMotion.large()) + slideInVertically(HiFiMotion.large()) { it / 10 }) togetherWith fadeOut(HiFiMotion.quick()) },
+                        label = "car_title",
+                        modifier = Modifier.weight(1f)
+                    ) { shown ->
+                        Column {
+                            // Calmer than before (56 → 46; compact split → 32): read at a glance, not shouted
+                            TrackHeadline(
+                                title = shown?.title ?: stringResource(R.string.car_source_wave),
+                                fontSize = u.sp(if (compactDock) 32f else 46f),
+                                explicit = shown?.showsExplicit == true,
+                                color = palette.textPrimary,
+                                // As in the player: the title leads to the album, the artist to the artist's page
+                                modifier = Modifier.padding(top = u(6f)).then(if (shown != null) Modifier.toAlbum(shown) else Modifier)
                             )
-                            if (aiMark != null) AiChip(Modifier.padding(start = u(12f)), fontSize = u.sp(15f), height = u(28f), horizontal = u(10f))
+                            val aiMark = rememberAiMark(shown)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (shown?.isRadio == true) stringResource(R.string.mini_player_live) else shown?.artists?.joinToString { it.name ?: "" }.orEmpty(),
+                                    color = palette.textSecondary,
+                                    fontSize = u.sp(if (compactDock) 21f else 26f),
+                                    lineHeight = u.sp(if (compactDock) 26f else 32f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false).then(if (shown != null) Modifier.toArtist(shown) else Modifier)
+                                )
+                                if (aiMark != null) AiChip(Modifier.padding(start = u(12f)), fontSize = u.sp(15f), height = u(28f), horizontal = u(10f))
+                            }
                         }
                     }
                 }
@@ -2142,23 +2149,25 @@ private fun CarCover(u: Scale, track: TrackDetailsDto?, modifier: Modifier) {
             .clip(shape)
             .background(Brush.linearGradient(listOf(tint.primary, tint.secondary)))
     ) {
-        AnimatedContent(
-            targetState = track?.coverUri to (track?.isRadio == true),
-            transitionSpec = { fadeIn(HiFiMotion.large()) togetherWith fadeOut(HiFiMotion.large()) },
-            label = "car_cover"
-        ) { (uri, isRadioCover) ->
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .cover(uri, CoverSize.Large)
-                    .crossfade(true)
-                    .apply { if (isRadioCover) browserUserAgent() }
-                    .build(),
-                contentDescription = track?.title,
-                contentScale = if (isRadioCover) ContentScale.Fit else ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (isRadioCover) Modifier.background(Color.White).padding(u(60f)) else Modifier)
-            )
+        key(rememberCarPlaybackEpoch()) {
+            AnimatedContent(
+                targetState = track?.coverUri to (track?.isRadio == true),
+                transitionSpec = { fadeIn(HiFiMotion.large()) togetherWith fadeOut(HiFiMotion.large()) },
+                label = "car_cover"
+            ) { (uri, isRadioCover) ->
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .cover(uri, CoverSize.Large)
+                        .crossfade(true)
+                        .apply { if (isRadioCover) browserUserAgent() }
+                        .build(),
+                    contentDescription = track?.title,
+                    contentScale = if (isRadioCover) ContentScale.Fit else ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (isRadioCover) Modifier.background(Color.White).padding(u(60f)) else Modifier)
+                )
+            }
         }
         // Gloss
         Box(
@@ -2208,3 +2217,24 @@ internal val LocalCoverWords = compositionLocalOf { CoverWords(null) {} }
 
 /** Standing, a screen at least this wide (in the car's design units) keeps the icons on a row of three pills and more. */
 private const val WIDE_STANDING_ROW = 820f
+
+// A stopped dashboard may have missed several tracks. Start its animations at the
+// current item on return, keeping the queue, dialogs and ordinary live transitions.
+@Composable
+private fun rememberCarPlaybackEpoch(): Int {
+    val owner = LocalLifecycleOwner.current
+    var epoch by remember(owner) { mutableIntStateOf(0) }
+    DisposableEffect(owner) {
+        var stopped = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) stopped = true
+            if (event == Lifecycle.Event.ON_START && stopped) {
+                stopped = false
+                epoch++
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    return epoch
+}

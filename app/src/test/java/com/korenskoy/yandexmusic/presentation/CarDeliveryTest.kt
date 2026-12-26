@@ -1,11 +1,15 @@
 package com.korenskoy.yandexmusic.presentation
 
 import android.app.Application
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -45,6 +49,49 @@ class CarDeliveryTest {
     @Test
     @Config(qualifiers = "ru-w1280dp-h360dp-land-mdpi")
     fun lowStrip() = checkDelivery(landscape = true, dark = true)
+
+    @Test
+    @Config(qualifiers = "ru-w1920dp-h720dp-land-mdpi")
+    fun wideDashboardReturnsToCurrentTitle() = resumeTrack(dark = true)
+
+    @Test
+    @Config(qualifiers = "ru-w960dp-h480dp-land-hdpi")
+    fun compactDashboardReturnsToCurrentTitle() = resumeTrack(dark = false)
+
+    private fun resumeTrack(dark: Boolean) {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry(this)
+        }
+        val old = TrackDetailsDto(id = JsonPrimitive("1"), title = "Старый", durationMs = 214_000)
+        val current = TrackDetailsDto(id = JsonPrimitive("2"), title = "Новый трек с длинным названием", durationMs = 254_000)
+        val music = MutableStateFlow(old)
+        compose.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        compose.setContent {
+            YandexMusicTheme(darkTheme = dark) {
+                CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                    val playing = music.collectAsStateWithLifecycle()
+                    CarScreen(
+                        currentTrack = playing.value,
+                        isPlaying = true, likedTrackIds = emptySet(), isLandscape = true,
+                        onPlayPauseClick = {}, onNextClick = {}, onPrevClick = {}, onToggleLike = {},
+                        onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayRadio = {}, onExit = {},
+                        onOpenSettings = {}, onVoiceSearch = {}
+                    )
+                }
+            }
+        }
+        compose.onAllNodesWithText("Старый").onFirst().assertExists()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+        compose.mainClock.advanceTimeBy(80)
+        compose.runOnIdle { music.value = current }
+        compose.mainClock.advanceTimeBy(80)
+        compose.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        compose.mainClock.advanceTimeBy(64)
+        compose.onNodeWithText("Старый").assertDoesNotExist()
+        compose.onAllNodesWithText(current.title!!).onFirst().assertExists()
+        compose.mainClock.autoAdvance = true
+    }
 
     private fun checkDelivery(landscape: Boolean, dark: Boolean) {
         var qualityClicks = 0
