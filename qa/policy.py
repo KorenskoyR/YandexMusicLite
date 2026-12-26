@@ -125,7 +125,7 @@ def check_receipt(data, expected):
     require(data["level"] in LEVELS and LEVELS.index(data["level"]) >= LEVELS.index(expected["level"]),
             "Insufficient endurance")
     checks = data["checks"]
-    required = dict(playback=23 if expected["suite"] == "All" else len(SMOKE),
+    required = dict(playback=24 if expected["suite"] == "All" else len(SMOKE),
                     upgrades=expected["upgrades"], endurance=0 if data["level"] == "none" else 10,
                     manual=len(reviews(expected)), smoke=len(expected["apis"]))
     require(set(checks) == set(required) | {"host"} and all(type(n) is int for n in checks.values())

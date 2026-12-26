@@ -35,7 +35,7 @@ class GateTests(unittest.TestCase):
 
     def test_receipt_requires_complete_matching_checks(self):
         profile = dict(policy.scope("large", 0), bases=["1.17.6", "1.17.5", "1.17.0"])
-        counts = dict(host=117050, playback=23, endurance=10, upgrades=3,
+        counts = dict(host=117050, playback=24, endurance=10, upgrades=3,
                       manual=len(policy.reviews(profile)), smoke=13)
         def annotation():
             receipt = json.dumps(dict(commit=SHA, apk=HASH, run="42", report=HASH, level="standard", checks=counts,
@@ -46,6 +46,10 @@ class GateTests(unittest.TestCase):
         for body, commit in ((good, "f"*40), (good + "1", SHA), (TAG, SHA)):
             with self.assertRaises(ValueError):
                 validate_approval(body, commit, profile)
+        counts["playback"] = 23
+        with self.assertRaises(ValueError):
+            validate_approval(annotation(), SHA, profile)
+        counts["playback"] = 24
         for key in counts:
             previous = counts[key]
             counts[key] = 0
