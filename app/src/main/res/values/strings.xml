@@ -398,7 +398,7 @@
     <string name="update_err_apk_check">Не удалось проверить файл обновления</string>
     <string name="update_share_title">Сохранить или отправить файл обновления</string>
     <string name="update_err_allow_install">Разрешите установку приложений для Yandex Music Lite в открывшихся настройках</string>
-    <string name="update_notes_default">Небольшие технические правки</string>
+    <string name="update_notes_default">Фикс багов</string>
     <string name="update_status_checking">Проверяем обновления…</string>
     <string name="update_status_latest">Установлена последняя версия</string>
     <string name="update_status_check_failed">Не удалось проверить: %1$s</string>
