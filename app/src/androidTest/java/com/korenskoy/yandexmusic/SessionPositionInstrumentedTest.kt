@@ -41,7 +41,54 @@ class SessionPositionInstrumentedTest {
     private val context = instrumentation.targetContext
 
     @Test
-    fun lastFiniteTrackKeepsItsPositionWithoutAContentLength() {
+    fun lastFiniteTrackKeepsItsPositionWithoutAContentLength() = withLocalSession { platform, vm, repository, queue, bytes ->
+        assertPosition(platform, vm, "known length")
+        // Same player, identity, queue and bytes, now with no length at open().
+        val source = ProgressiveMediaSource.Factory(DataSource.Factory { WithoutLength(ByteArrayDataSource(bytes)) })
+        instrumentation.runOnMainSync {
+            val player = repository.activePlayerState.value
+            player.setMediaSource(source.createMediaSource(checkNotNull(player.currentMediaItem)))
+            player.prepare()
+            player.play()
+        }
+        waitFor {
+            val player = repository.activePlayerState.value
+            player.isPlaying && player.isCurrentMediaItemLive && player.currentPosition > 1_500
+        }
+        check(vm.currentTrack.value?.idString == queue.last().idString)
+        check(vm.currentTrackIndex.value == queue.lastIndex)
+        assertPosition(platform, vm, "unknown length")
+    }
+
+    @Test
+    fun systemControllerCanPauseAndResumeAfterSkippingTracks() = withLocalSession { platform, vm, repo, queue, _ ->
+        val controls = platform.transportControls
+        val token = platform.sessionToken
+        fun pauseAndResume(index: Int) {
+            controls.pause()
+            waitFor { !repo.isPlaying.value && platform.playbackState?.state == PlaybackState.STATE_PAUSED }
+            check(platformController().sessionToken == token)
+            controls.play()
+            waitFor {
+                repo.isPlaying.value && vm.currentTrack.value?.idString == queue[index].idString &&
+                    platform.playbackState?.state == PlaybackState.STATE_PLAYING
+            }
+        }
+        check(platform.sessionActivity != null)
+        pauseAndResume(queue.lastIndex)
+        controls.seekTo(0)
+        waitFor { vm.progress.value < 2_000 }
+        controls.skipToPrevious()
+        waitFor { vm.currentTrack.value?.idString == queue.first().idString && repo.isPlaying.value }
+        pauseAndResume(0)
+        controls.skipToNext()
+        waitFor { vm.currentTrack.value?.idString == queue.last().idString && repo.isPlaying.value }
+        pauseAndResume(queue.lastIndex)
+    }
+
+    private fun withLocalSession(
+        probe: (MediaController, MainViewModel, PlayerRepository, List<TrackDetailsDto>, ByteArray) -> Unit
+    ) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("ymlLab") == "disposable")
         check(listOf("ro.kernel.qemu", "ro.boot.qemu").any { key ->
             val shell = instrumentation.uiAutomation.executeShellCommand("getprop $key")
@@ -73,22 +120,7 @@ class SessionPositionInstrumentedTest {
                 try {
                     waitFor { vm.progress.value > 500 && repository.isPlaying.value }
                     val platform = platformController()
-                    assertPosition(platform, vm, "known length")
-                    // Same player, identity, queue and bytes, now with no length at open().
-                    val source = ProgressiveMediaSource.Factory(DataSource.Factory { WithoutLength(ByteArrayDataSource(bytes)) })
-                    instrumentation.runOnMainSync {
-                        val player = repository.activePlayerState.value
-                        player.setMediaSource(source.createMediaSource(checkNotNull(player.currentMediaItem)))
-                        player.prepare()
-                        player.play()
-                    }
-                    waitFor {
-                        val player = repository.activePlayerState.value
-                        player.isPlaying && player.isCurrentMediaItemLive && player.currentPosition > 1_500
-                    }
-                    check(vm.currentTrack.value?.idString == queue.last().idString)
-                    check(vm.currentTrackIndex.value == queue.lastIndex)
-                    assertPosition(platform, vm, "unknown length")
+                    probe(platform, vm, repository, queue, bytes)
                 } finally {
                     instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
                 }

@@ -1,11 +1,14 @@
 package com.korenskoy.yandexmusic.widget
 
 import android.app.Application
+import android.content.Intent
+import android.view.KeyEvent
 import androidx.glance.appwidget.testing.unit.runGlanceAppWidgetUnitTest
 import androidx.glance.testing.unit.hasContentDescription
 import androidx.glance.testing.unit.hasText
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,6 +19,20 @@ import org.robolectric.annotation.Config
 class NowPlayingWidgetTest {
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
+
+    @Test
+    fun playbackTapsUseTheForegroundBroadcastQueue() {
+        val toggle = mediaButtonIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        val next = skipIntent(context, next = true)
+        val previous = skipIntent(context, next = false)
+        for (intent in listOf(toggle, next, previous)) {
+            assertEquals(context.packageName, intent.component?.packageName)
+            assertEquals(intent.action, Intent.FLAG_RECEIVER_FOREGROUND, intent.flags and Intent.FLAG_RECEIVER_FOREGROUND)
+        }
+        assertEquals(Intent.ACTION_MEDIA_BUTTON, toggle.action)
+        assertEquals(WidgetSkipReceiver.ACTION_NEXT, next.action)
+        assertEquals(WidgetSkipReceiver.ACTION_PREVIOUS, previous.action)
+    }
 
     private val playing = WidgetNow(
         title = "Группа крови", artist = "Кино", isPlaying = true, isLiked = true, isRadio = false, canReact = true,

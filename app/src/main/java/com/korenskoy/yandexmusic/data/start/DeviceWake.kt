@@ -10,6 +10,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -100,6 +101,7 @@ class DeviceWake internal constructor(
                 }
             }
             Intent.ACTION_SCREEN_ON -> {
+                audioFocusBridge.onHeadUnitAwake()
                 val now = clockMs()
                 val prevOff = screenOffAt
                 screenOffAt = 0L
@@ -108,6 +110,7 @@ class DeviceWake internal constructor(
                 if (slept && isHeadUnitEnvironment(context)) onWakeSignal(context, "SCREEN_ON")
             }
             Intent.ACTION_USER_PRESENT -> {
+                audioFocusBridge.onHeadUnitAwake()
                 val now = clockMs()
                 val prevOff = screenOffAt
                 val slept = (prevOff > 0 && now - prevOff >= WakeRules.LONG_SLEEP_MS) ||
@@ -124,9 +127,19 @@ class DeviceWake internal constructor(
                     launchSleepPause(action.orEmpty(), startAsync)
                 }
             } else if (WakeRules.isStart(action)) {
-                onWakeSignal(context, action.orEmpty())
+                handleVendorWake(context, action.orEmpty())
             }
         }
+    }
+
+    private fun handleVendorWake(context: Context, action: String) {
+        // Some units power accessories back on while the display stays asleep.
+        if (audioFocusBridge.headUnitAsleep) {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (power?.isInteractive != true) return
+            audioFocusBridge.onHeadUnitAwake()
+        }
+        onWakeSignal(context, action)
     }
 
     private fun launchSleepPause(detail: String, startAsync: (() -> BroadcastReceiver.PendingResult)?) {

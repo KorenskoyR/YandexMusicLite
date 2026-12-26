@@ -218,6 +218,24 @@ class DeviceWakeTest {
     }
 
     @Test
+    fun accessoryPowerWhileScreenIsOffDoesNotUnlockPlayback() {
+        val bridge = AudioFocusBridge(app)
+        val power = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        val wakes = mutableListOf<String>()
+        val wake = DeviceWake(app, Provider { error("no player needed") }, StubSettings(AutoStartMode.OFF),
+            bridge, { 5000L }, { _, signal -> wakes += signal })
+        shadowOf(power).setIsInteractive(false)
+        bridge.releaseFocusAndSessionNow()
+        wake.dispatchForTest(Intent("com.dudu.acc.on"))
+        assertTrue(bridge.headUnitAsleep)
+        assertTrue(wakes.isEmpty())
+        shadowOf(power).setIsInteractive(true)
+        wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_ON))
+        assertFalse(bridge.headUnitAsleep)
+        assertTrue(wakes.isEmpty())
+    }
+
+    @Test
     fun fakeHalHeadUnitTriggersAfterOneMinuteSleepOnScreenOnAndUserPresent() {
         setStickyBattery(present = true, voltage = 4200, tech = "Li-ion", level = 100, plugged = BatteryManager.BATTERY_PLUGGED_AC, telephony = false)
         val settings = StubSettings(AutoStartMode.OFF)

@@ -76,10 +76,10 @@ class FocusPolicyTest {
     fun aTrackThatCameToStartDuringTheCallWaitsForItsEnd() {
         start()
         changed(AUDIOFOCUS_LOSS_TRANSIENT)
-        // The next track's start lands while the call is on: Android says no, the music does not play over it
-        world.answer = AUDIOFOCUS_REQUEST_FAILED
+        // A delayed track must not ask Android to interrupt the call in the first place.
+        world.done.clear()
         start()
-        assertEquals("pause FOCUS_DENIED", world.done.last())
+        assertEquals(listOf("pause FOCUS_TRANSIENT"), world.done)
         assertFalse(world.playing)
         changed(AUDIOFOCUS_GAIN)
         assertTrue("after the call", world.playing)
@@ -117,6 +117,104 @@ class FocusPolicyTest {
     }
 
     @Test
+    fun repeatedPlayWhileFocusIsDelayedWaitsForOneGrant() {
+        world.answer = AUDIOFOCUS_REQUEST_DELAYED
+        assertFalse(focus.requestBeforePlay())
+        world.answer = AUDIOFOCUS_REQUEST_GRANTED
+
+        assertFalse(focus.requestBeforePlay())
+        start() // A queued playback event can arrive before Android grants focus.
+        assertFalse(world.playing)
+        assertFalse(focus.hasFocus)
+        assertTrue(focus.resumeOnGain)
+        assertEquals(1, world.done.count { it == "request" })
+
+        changed(AUDIOFOCUS_GAIN)
+        changed(AUDIOFOCUS_GAIN)
+        assertTrue(world.playing)
+        assertEquals(1, world.done.count { it == "resume" })
+    }
+
+    @Test
+    fun delayedStartEventCannotReclaimFocusDuringACallHandover() {
+        world.answer = AUDIOFOCUS_REQUEST_DELAYED
+        start()
+        world.answer = AUDIOFOCUS_REQUEST_GRANTED
+        start()
+        assertFalse(world.playing)
+        assertEquals(1, world.done.count { it == "request" })
+
+        focus.onCallRouteChanged(true)
+        changed(AUDIOFOCUS_GAIN)
+        assertFalse(world.playing)
+        focus.onCallRouteChanged(false)
+        assertTrue(world.playing)
+        assertEquals(1, world.done.count { it == "resume" })
+    }
+
+    @Test
+    fun lateTransientAfterExplicitPauseDoesNotBlockTheNextPlay() {
+        start()
+        world.playing = false
+        focus.onListenerPause()
+        changed(AUDIOFOCUS_LOSS_TRANSIENT)
+
+        assertFalse(focus.resumeOnGain)
+        assertFalse(focus.lostForAWhile)
+        assertTrue(focus.requestBeforePlay())
+        assertEquals(2, world.done.count { it == "request" })
+        assertFalse("resume" in world.done)
+    }
+
+    @Test
+    fun cancellationOfDelayedFocusRequiresNewPlayEvenIfGrantArrivesLate() {
+        world.answer = AUDIOFOCUS_REQUEST_DELAYED
+        start()
+        focus.onListenerPause()
+        changed(AUDIOFOCUS_GAIN)
+        assertFalse(world.playing)
+        assertFalse(focus.hasFocus)
+        assertFalse(focus.resumeOnGain)
+
+        world.answer = AUDIOFOCUS_REQUEST_GRANTED
+        assertTrue(focus.requestBeforePlay())
+        assertEquals(2, world.done.count { it == "request" })
+    }
+
+    @Test
+    fun permanentLossCancelsADelayedRequestEvenWhenTheCallEnds() {
+        world.answer = AUDIOFOCUS_REQUEST_DELAYED
+        start()
+        focus.onWantsToPlay(false)
+        assertFalse("abandon" in world.done)
+        focus.onCallRouteChanged(true)
+        changed(AUDIOFOCUS_LOSS)
+        assertFalse(focus.resumeOnGain)
+        assertFalse("abandon" in world.done)
+
+        focus.onCallRouteChanged(false)
+        changed(AUDIOFOCUS_GAIN)
+        assertFalse(world.playing)
+        assertFalse("resume" in world.done)
+        world.answer = AUDIOFOCUS_REQUEST_GRANTED
+        assertTrue(focus.requestBeforePlay())
+        assertEquals(2, world.done.count { it == "request" })
+    }
+
+    @Test
+    fun aCallWithoutAnOutstandingRequestRequiresPlayAfterTheCall() {
+        focus.onCallRouteChanged(true)
+        assertFalse(focus.requestBeforePlay())
+        start()
+        assertFalse(world.playing)
+        focus.onCallRouteChanged(false)
+        assertFalse("request" in world.done)
+        assertFalse("resume" in world.done)
+        assertTrue(focus.requestBeforePlay())
+        assertEquals(1, world.done.count { it == "request" })
+    }
+
+    @Test
     fun aLateAnswerPausesTheMusicUntilTheSoundComes() {
         world.answer = AUDIOFOCUS_REQUEST_DELAYED
         start()
@@ -146,11 +244,16 @@ class FocusPolicyTest {
     }
 
     @Test
-    fun aPlayDuringAnAssistantTakesTheSoundBack() {
+    fun aPlayDuringAnAssistantWaitsForGainWithoutRequestingFocusAgain() {
         start()
         changed(AUDIOFOCUS_LOSS_TRANSIENT)
-        // The listener presses Play while the assistant still holds the sound: Android gives it
+        world.done.clear()
         start()
+        assertFalse(world.playing)
+        assertFalse(focus.hasFocus)
+        assertTrue(focus.lostForAWhile)
+        assertFalse("request" in world.done)
+        changed(AUDIOFOCUS_GAIN)
         assertTrue(world.playing)
         assertTrue(focus.hasFocus)
         assertFalse(focus.lostForAWhile)

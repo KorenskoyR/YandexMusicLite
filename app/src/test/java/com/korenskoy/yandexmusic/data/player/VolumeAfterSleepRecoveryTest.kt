@@ -21,6 +21,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +32,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.File
 import java.lang.reflect.Proxy
+import java.util.concurrent.TimeUnit
 
 /**
  * TDD regressions for Comment 2 (minimum volume / silence after head-unit sleep):
@@ -188,6 +190,73 @@ class VolumeAfterSleepRecoveryTest {
         policy.onWantsToPlay(true)
         assertTrue("Active navigator duck must stay ducked on redundant onWantsToPlay(true)", policy.isDucked)
         assertTrue(world.ducked)
+    }
+
+    private fun withTransition(block: (PlayerRepositoryImpl, FakeExoState, FakeExoState) -> Unit) {
+        val current = FakeExoState().apply {
+            mediaItem = MediaItem.Builder().setMediaId("local_1").setUri("file:///a.mp3").build()
+            playWhenReady = true
+            isPlaying = true
+        }
+        val next = FakeExoState()
+        val repo = PlayerRepositoryImpl(
+            fakeExoPlayer(current), fakeExoPlayer(next), newPreload(), PlaybackWakeLockHelper(app)
+        )
+        try {
+            block(repo, current, next)
+        } finally {
+            repo.release()
+        }
+    }
+
+    @Test
+    fun endedStandbyIsPreparedAgainWithAndWithoutCrossfade() {
+        for (fade in listOf(0L, 3_000L)) withTransition { repo, _, next ->
+            repo.setCrossfadeDuration(fade)
+            repo.prepareNextTrack("local_2", "file:///b.mp3", "Next", null, null)
+            shadowOf(app.mainLooper).idle()
+            assertEquals("local_2", next.mediaItem?.mediaId)
+            // End arrived before the standby was made active. It cannot deliver that event twice.
+            next.playbackState = Player.STATE_ENDED
+            next.listeners.forEach { it.onPlaybackStateChanged(Player.STATE_ENDED) }
+            repo.playTrack("local_2", "file:///b.mp3", "Next", null, null, crossfade = true)
+            shadowOf(app.mainLooper).idle()
+            assertEquals("fade=$fade", Player.STATE_READY, next.playbackState)
+            assertTrue(next.playWhenReady)
+        }
+    }
+
+    @Test
+    fun readyStandbyIsReusedWithoutResettingItsBuffer() = withTransition { repo, _, next ->
+        repo.prepareNextTrack("local_2", "file:///b.mp3", "Next", null, null)
+        shadowOf(app.mainLooper).idle()
+        val prepared = checkNotNull(next.mediaItem)
+        repo.playTrack("local_2", "file:///b.mp3", "Next", null, null, crossfade = true)
+        shadowOf(app.mainLooper).idle()
+        assertSame(prepared, next.mediaItem)
+        assertTrue(next.playWhenReady)
+    }
+
+    @Test
+    fun pauseWhileFreeingOutgoingPlayerCannotStartThePendingTrack() {
+        for (reason in listOf("manual", "focus", "timer")) withTransition { repo, current, next ->
+            repo.playTrack("local_2", "file:///b.mp3", "Next", null, null, crossfade = true)
+            shadowOf(app.mainLooper).idle()
+            assertTrue(repo.inTransition)
+            // A second transition yields while the outgoing slot is being faded out.
+            repo.playTrack("local_3", "file:///c.mp3", "Third", null, null, crossfade = true)
+            shadowOf(app.mainLooper).idle()
+            assertEquals("local_2", repo.currentTrackId.value)
+            when (reason) {
+                "manual" -> repo.pause()
+                "focus" -> repo.pauseImmediatelySilent()
+                "timer" -> repo.fadeOutAndPause(80L)
+            }
+            shadowOf(app.mainLooper).idleFor(500L, TimeUnit.MILLISECONDS)
+            assertFalse("pending track took over after $reason pause", current.playWhenReady)
+            assertFalse(next.playWhenReady)
+            assertFalse(repo.isPlaying.value)
+        }
     }
 
     @Test

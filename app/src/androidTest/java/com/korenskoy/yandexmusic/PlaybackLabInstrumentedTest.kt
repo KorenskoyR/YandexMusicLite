@@ -137,9 +137,29 @@ class PlaybackLabInstrumentedTest {
         }
     }
 
+    // Wait for the backup transport to go away while the primary is still usable.
+    // Otherwise failover can produce a brief null default before cellular takes over.
+    @Suppress("DEPRECATION") // A bounded snapshot poll on the disposable AVD, not a network monitor.
+    private fun disableBackupNetwork(): String {
+        val primary = checkNotNull(connectivity.activeNetwork) { "No network before outage" }
+        val onWifi = hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        check(onWifi || hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) { "Unexpected transport" }
+        val backup = if (onWifi) "data" else "wifi"
+        val setting = if (onWifi) "mobile_data" else "wifi_on"
+        shell("svc $backup disable")
+        waitFor("backup transport disabled", 20_000) {
+            shell("settings get global $setting") == "0" && connectivity.allNetworks.none { network ->
+                network != primary &&
+                    connectivity.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            }
+        }
+        check(connectivity.activeNetwork == primary) { "Default network changed during outage setup" }
+        return if (onWifi) "wifi" else "data"
+    }
+
     private fun outage(seconds: Int, during: (() -> Unit)? = null) {
-        shell("svc wifi disable")
-        shell("svc data disable")
+        val primary = disableBackupNetwork()
+        shell("svc $primary disable")
         waitFor("no default network", 20_000) { connectivity.activeNetwork == null }
         val start = SystemClock.elapsedRealtime()
         val before = vm.progress.value
@@ -155,6 +175,7 @@ class PlaybackLabInstrumentedTest {
             }
             Thread.sleep(100)
         }
+        check(connectivity.activeNetwork == null) { "Network returned early" }
         val elapsed = SystemClock.elapsedRealtime() - start
         val delta = vm.progress.value - before
         Log.i("YmlLab", "offlineMs=$elapsed positionDelta=$delta")

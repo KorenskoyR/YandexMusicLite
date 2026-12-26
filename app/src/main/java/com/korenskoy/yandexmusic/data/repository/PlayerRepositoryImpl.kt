@@ -521,11 +521,13 @@ class PlayerRepositoryImpl(
 
         val current = activePlayer
         val incoming = standbyPlayer
+        // An end reported while this slot was on standby was intentionally ignored. Setting
+        // playWhenReady on that ended item would neither start playback nor deliver a new end.
         val reusePreloaded = preloadedTrackId == trackId &&
             incoming.currentMediaItem?.mediaId == trackId &&
             incoming.currentMediaItem?.localConfiguration?.uri == item.localConfiguration?.uri &&
             incoming.playerError == null &&
-            incoming.playbackState != Player.STATE_IDLE
+            incoming.playbackState != Player.STATE_IDLE && incoming.playbackState != Player.STATE_ENDED
         preloadedTrackId = null
 
         if (reusePreloaded) {
@@ -753,7 +755,14 @@ class PlayerRepositoryImpl(
         if (restoreActiveVolume) setVolume(activePlayer, 1f)
     }
 
+    /** A pending URI lookup or outgoing fade must not hand off to another player after a pause. */
+    private fun cancelPendingPlay() {
+        playJob?.cancel()
+        playJob = null
+    }
+
     override fun pause() {
+        cancelPendingPlay()
         fadeJob?.cancel()
         fadeJob = null
         outputMonitor.flushAndReset(activePlayer)
@@ -763,6 +772,7 @@ class PlayerRepositoryImpl(
     }
 
     override fun pauseImmediatelySilent() {
+        cancelPendingPlay()
         fadeJob?.cancel()
         fadeJob = null
         outputMonitor.flushAndReset(activePlayer)
@@ -778,6 +788,7 @@ class PlayerRepositoryImpl(
     private var fadeJob: Job? = null
 
     override fun fadeOutAndPause(durationMs: Long) {
+        cancelPendingPlay()
         fadeJob?.cancel()
         fadeJob = scope.launch {
             val outgoing = outgoingPlayer

@@ -302,7 +302,9 @@ class CallAndAssistantWatch(
         activeUsagesSnapshot = usages
         hasNavigationPlayback = AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE in usages
         playbackAssistantActive = shouldTreatPlaybackAsAssistant(usages, ownSession)
-        hasCallPlayback = hasActiveCallPlayback(usages, hasNavigationPlayback)
+        // Navigation alone must never arm call interruption. A concurrent prompt must not
+        // hide the continuing voice route of an already confirmed call either.
+        hasCallPlayback = hasActiveCallPlayback(usages, hasNavigationPlayback && !interruptActive)
         if (interruptActive && hasCallPlayback != prevCallPlayback) {
             evaluateCallState()
         }
@@ -363,6 +365,7 @@ class CallAndAssistantWatch(
             endDebounceJob?.cancel()
             if (!interruptActive) {
                 interruptActive = true
+                hasCallPlayback = hasActiveCallPlayback(activeUsagesSnapshot, hasNavigationPlayback = false)
                 onInterruptStarted(false)
             }
         } else if (interruptActive) {

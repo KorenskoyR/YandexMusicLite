@@ -26,6 +26,14 @@ class AudioFocusBridge @Inject constructor(
     @Volatile
     private var scoActiveHook: (() -> Boolean)? = null
 
+    @Volatile
+    var headUnitAsleep = false
+        private set
+
+    fun onHeadUnitAwake() {
+        headUnitAsleep = false
+    }
+
     fun attach(
         requestBeforePlay: () -> Boolean,
         releaseNow: () -> Unit,
@@ -60,13 +68,14 @@ class AudioFocusBridge @Inject constructor(
 
     /** Requests focus synchronously from the running service before audio starts, or blocks if a call is active. */
     fun ensureFocusBeforePlay(): Boolean {
-        if (isCallActive()) return false
+        if (headUnitAsleep || isCallActive()) return false
         val hook = requestBeforePlayHook ?: return true
         return hook.invoke()
     }
 
     /** Immediately drops standby, closes equalizer session and abandons system audio focus. */
     fun releaseFocusAndSessionNow() {
+        headUnitAsleep = true
         releaseNowHook?.invoke()
     }
 

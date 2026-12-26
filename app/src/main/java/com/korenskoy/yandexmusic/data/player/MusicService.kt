@@ -257,6 +257,8 @@ class MusicService : MediaLibraryService() {
         audioFocusBridge.attach(
             requestBeforePlay = { focus.requestBeforePlay() },
             releaseNow = {
+                transport.cancelButtonRestore()
+                transport.rememberSelection(null)
                 focusAbandonJob?.cancel()
                 playerRepository.dropStandby()
                 focus.abandon()
@@ -312,7 +314,7 @@ class MusicService : MediaLibraryService() {
                 .distinctUntilChanged()
                 .collect { wantsSound ->
                     focusAbandonJob?.cancel()
-                    if (wantsSound) {
+                    if (wantsSound && !audioFocusBridge.headUnitAsleep) {
                         callAndAssistantWatch?.captureMicBaseline()
                         focus.onWantsToPlay(true)
                     } else {
@@ -776,8 +778,7 @@ private class SessionTransport(
     private val equalizer get() = service.equalizer
     private val audioFocusBridge get() = service.audioFocusBridge
 
-    private var lastMediaKeyCode = KeyEvent.KEYCODE_UNKNOWN
-    private var lastMediaKeyAtMs = 0L
+    private val mediaKeys = MediaKeyHistory()
     private var buttonRestore: Job? = null
     private var buttonRevision: Long? = null
     val restoringFromButton: Boolean get() = buttonRestore?.isActive == true
@@ -814,7 +815,10 @@ private class SessionTransport(
             startPendingOrPlay = ::startPendingOrPlay,
             clearPendingStart = { pendingStart = null },
             currentControllerPackage = { currentSession()?.controllerForCurrentRequest?.packageName },
-            handlePauseCommand = ::handlePauseCommand,
+            handlePauseCommand = { source ->
+                mediaKeys.onSessionPause()
+                handlePauseCommand(source)
+            },
             logExternalVolumeChange = ::logExternalVolumeChange
         )
 
@@ -841,6 +845,7 @@ private class SessionTransport(
         val ageMs = SystemClock.elapsedRealtime() - pendingStartAtMs
         pendingStart = null
         pendingStartAtMs = 0L
+        if (audioFocusBridge.headUnitAsleep) return
         if (start != null && ageMs in 0L..PENDING_START_TTL_MS) start() else playbackController.play()
     }
 
@@ -852,6 +857,7 @@ private class SessionTransport(
 
     /** A cold key must not turn a queue that is still loading into an empty queue and start a different wave. */
     private fun resumeFromButton() {
+        if (audioFocusBridge.headUnitAsleep) return
         if (pendingStart != null) {
             startPendingOrPlay()
             return
@@ -885,11 +891,7 @@ private class SessionTransport(
         if (keyEvent.action != KeyEvent.ACTION_DOWN) return false
         if (keyEvent.repeatCount > 0 && MediaButtonRules.shouldWakeStoppedService(keyEvent.keyCode)) return true
         val nowMs = AppMediaButtonReceiver.nowMs()
-        if (MediaButtonRules.isDuplicatePress(keyEvent.keyCode, lastMediaKeyCode, nowMs, lastMediaKeyAtMs)) {
-            return true
-        }
-        lastMediaKeyCode = keyEvent.keyCode
-        lastMediaKeyAtMs = nowMs
+        if (!mediaKeys.accept(keyEvent.keyCode, nowMs)) return true
         val sourceLabel = callerPackage ?: "media_button"
         if (action == MediaButtonAction.PLAY_PAUSE && restoringFromButton) {
             handlePauseCommand(sourceLabel)

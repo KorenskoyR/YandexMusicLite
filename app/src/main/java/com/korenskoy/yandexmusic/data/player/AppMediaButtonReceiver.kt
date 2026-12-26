@@ -23,6 +23,23 @@ internal enum class MediaButtonAction {
  * Pure routing and debounce rules for steering-wheel / headset hardware media buttons.
  * Ensures PAUSE / STOP / NEXT / PREVIOUS are never silently dropped on Android 8+ when the service is alive.
  */
+internal class MediaKeyHistory {
+    private var code = KeyEvent.KEYCODE_UNKNOWN
+    private var atMs = 0L
+
+    fun accept(key: Int, nowMs: Long): Boolean {
+        if (MediaButtonRules.isDuplicatePress(key, code, nowMs, atMs)) return false
+        code = key
+        atMs = nowMs
+        return true
+    }
+
+    fun onSessionPause() {
+        // A separate transport pause ends the previous Play, even inside the debounce window.
+        if (code == KeyEvent.KEYCODE_MEDIA_PLAY) code = KeyEvent.KEYCODE_UNKNOWN
+    }
+}
+
 internal object MediaButtonRules {
     const val DEBOUNCE_MS = 180L
 

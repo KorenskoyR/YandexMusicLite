@@ -214,14 +214,17 @@ private fun LineButtons(context: Context, now: WidgetNow, spec: LineSpec, theme:
     }
 }
 
-// AppMediaButtonReceiver forwards all media keys (including PAUSE/STOP on API 26+) to MusicService
+// These broadcasts are direct user taps. Keep them out of the background broadcast queue,
+// where a slow receiver can delay a pause or deliver it after the next track starts.
 internal fun mediaButtonIntent(context: Context, keyCode: Int): Intent =
     Intent(Intent.ACTION_MEDIA_BUTTON)
+        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         .setComponent(ComponentName(context, com.korenskoy.yandexmusic.data.player.AppMediaButtonReceiver::class.java))
         .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
 
 internal fun skipIntent(context: Context, next: Boolean): Intent =
     Intent(context, WidgetSkipReceiver::class.java)
+        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         .setAction(if (next) WidgetSkipReceiver.ACTION_NEXT else WidgetSkipReceiver.ACTION_PREVIOUS)
 
 /** "Next" / "previous" from the widget: restores session via goAsync() and wakes MusicService when needed. */

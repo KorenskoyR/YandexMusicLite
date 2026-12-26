@@ -104,6 +104,8 @@ class FocusPolicy(private val actions: Actions) {
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> handlePermanentFocusLoss()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // A callback queued before abandon() cannot promise a matching GAIN.
+                if (!focusRegisteredInSystem && !hasFocus) return
                 val wasDucked = isDucked
                 hasFocus = false
                 lostForAWhile = true
@@ -154,10 +156,14 @@ class FocusPolicy(private val actions: Actions) {
         if (interrupted || actions.wantsToPlay()) actions.pause(StopCause.FOCUS_LOST)
     }
 
+    // A DELAYED request already has a place in the focus queue, just like a transient loss.
+    private fun mustWaitBeforePlay(): Boolean =
+        callRouteBusy || lostForAWhile || (focusRegisteredInSystem && !hasFocus)
+
     /** Asks for focus synchronously before starting playback; returns true when sound may play now. */
     @Synchronized
     fun requestBeforePlay(): Boolean {
-        if (callRouteBusy) return false
+        if (mustWaitBeforePlay()) return false
         onWantsToPlay(true, clearStuckDuck = true)
         return hasFocus
     }
@@ -173,8 +179,8 @@ class FocusPolicy(private val actions: Actions) {
             if (!resumeOnGain && !lostForAWhile) abandon()
             return
         }
-        if (callRouteBusy) {
-            // A pending track or external Play may race the service's call pause.
+        if (mustWaitBeforePlay()) {
+            // A pending start may race a call or the assistant. Wait for the existing GAIN.
             if (actions.wantsToPlay()) actions.pause(StopCause.FOCUS_TRANSIENT)
             return
         }
@@ -203,8 +209,6 @@ class FocusPolicy(private val actions: Actions) {
                 actions.pause(StopCause.FOCUS_DENIED)
             }
             AudioManager.AUDIOFOCUS_REQUEST_FAILED -> {
-                // A call is on: the music waits for it to end, when it was the music's sound that the call took
-                if (lostForAWhile) resumeOnGain = true
                 actions.pause(StopCause.FOCUS_DENIED)
             }
             else -> {

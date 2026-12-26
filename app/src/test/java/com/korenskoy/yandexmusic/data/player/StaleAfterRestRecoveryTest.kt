@@ -304,6 +304,22 @@ class StaleAfterRestRecoveryTest {
     }
 
     @Test
+    fun mediaSessionResumptionCannotUndoNewerPauseDuringIndexScan() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val h = coldQueueWithPendingCache(gate)
+        val resumption = async(start = CoroutineStart.UNDISPATCHED) {
+            h.controller.prepareResumption(startPlayback = true)
+        }
+        assertFalse(resumption.isCompleted)
+        h.controller.pause(StopCause.USER_DEVICE)
+        gate.complete(Unit)
+        assertTrue(awaitUntil { h.reserve.has("42") })
+        assertNull(resumption.await())
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(48_000L, savedPosition(h))
+    }
+
+    @Test
     fun pausingDuringOfflineScanCancelsThePendingPlay() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         val h = coldQueueWithPendingCache(gate)
@@ -540,6 +556,130 @@ class StaleAfterRestRecoveryTest {
         h.controller.seekTo(18_000L)
         h.controller.play()
         assertEquals(18_000L, h.player.progress.value)
+    }
+
+    private fun mediaTrack() = TrackDetailsDto(
+        id = JsonPrimitive("local_77"), title = "Device", durationMs = 30_000,
+        localUri = "content://media/external_primary/audio/media/77"
+    )
+
+    @Test
+    fun deniedMediaAccessKeepsQueueAndPositionUntilExplicitPlay() = runBlocking {
+        shadowOf(context).denyPermissions(LocalMusicRepository.PERMISSION)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = mediaTrack()
+        val next = TrackDetailsDto(id = JsonPrimitive("local_next"), localUri = "file:///next.mp3")
+        setCurrentQueue(h.controller, listOf(track, next), track)
+        h.controller.field<MutableStateFlow<Long>>("restoredPositionMs").value = 6_374L
+        repeat(2) {
+            h.controller.play()
+            assertTrue(awaitUntil { !h.controller.isStarting.value || h.player.playCalls.isNotEmpty() })
+            assertTrue("No decoder start for inaccessible audio", h.player.playCalls.isEmpty())
+            assertFalse(h.controller.isPlaying.value)
+            assertEquals(track.idString, h.controller.currentTrack.value?.idString)
+        }
+        h.controller.persistNow()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(6_374L, savedPosition(h))
+        h.controller.field<CoroutineScope>("scope").cancel()
+        val cold = createHarness()
+        assertTrue(awaitUntil { cold.controller.isSessionRestored.value && cold.controller.progress.value == 6_374L })
+        assertEquals(listOf(track.idString, next.idString), cold.controller.currentPlaylist.value.map { it.idString })
+        shadowOf(context).grantPermissions(LocalMusicRepository.PERMISSION)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(cold.player.playCalls.isEmpty())
+        cold.controller.play()
+        assertTrue(awaitUntil { cold.player.playCalls.isNotEmpty() })
+        assertEquals(PlayCall(track.idString, track.localUri!!, 6_374L), cold.player.playCalls.single())
+    }
+
+    @Test
+    fun mediaPermissionLostDuringOpenDoesNotSkipIntoAnotherSource() = runBlocking {
+        shadowOf(context).grantPermissions(LocalMusicRepository.PERMISSION)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = mediaTrack()
+        val other = TrackDetailsDto(id = JsonPrimitive("42"))
+        setCurrentQueue(h.controller, listOf(track, other), track)
+        h.controller.field<MutableStateFlow<Long>>("restoredPositionMs").value = 6_374L
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        shadowOf(context).denyPermissions(LocalMusicRepository.PERMISSION)
+        h.player.progress.value = 0L
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 0L, "ERROR_CODE_IO_UNSPECIFIED"))
+        assertTrue(awaitUntil { h.player.currentTrackId.value == null || h.controller.currentTrack.value != track })
+        assertEquals(track.idString, h.controller.currentTrack.value?.idString)
+        assertTrue(awaitUntil { !h.controller.isPlaying.value && h.controller.progress.value == 6_374L })
+        assertEquals(6_374L, savedPosition(h))
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    @Test
+    fun missingFileWithLibraryAccessStillAdvancesToTheNextTrack() = runBlocking {
+        shadowOf(context).grantPermissions(LocalMusicRepository.PERMISSION)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = mediaTrack()
+        val next = TrackDetailsDto(id = JsonPrimitive("42"))
+        setCurrentQueue(h.controller, listOf(track, next), track)
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 0L, "ERROR_CODE_IO_FILE_NOT_FOUND"))
+        assertTrue(awaitUntil { h.controller.currentTrack.value?.idString == next.idString })
+    }
+
+    @Test
+    fun mediaAccessCheckCannotStopANewerDocumentSelection() = runBlocking {
+        shadowOf(context).denyPermissions(LocalMusicRepository.PERMISSION)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = mediaTrack()
+        val document = TrackDetailsDto(
+            id = JsonPrimitive("local_doc"), title = "Folder", localUri = "content://com.android.externalstorage.documents/document/primary%3AMusic"
+        )
+        val queue = listOf(track, document)
+        setCurrentQueue(h.controller, queue, track)
+        h.controller.play()
+        h.controller.playTrack(document.idString, queue, crossfade = false)
+        assertTrue(awaitUntil { h.player.currentTrackId.value == document.idString })
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 0L, "ERROR_CODE_IO_UNSPECIFIED"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(document.idString, h.controller.currentTrack.value?.idString)
+        assertEquals(document.idString, h.player.currentTrackId.value)
+        assertTrue(h.player.isPlaying.value)
+    }
+
+    @Test
+    fun deniedMediaCheckHonoursASeekToZeroWhileOpening() = runBlocking {
+        shadowOf(context).denyPermissions(LocalMusicRepository.PERMISSION)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = mediaTrack()
+        setCurrentQueue(h.controller, listOf(track), track)
+        h.controller.field<MutableStateFlow<Long>>("restoredPositionMs").value = 6_374L
+        h.controller.play()
+        h.controller.seekTo(0L)
+        assertTrue(awaitUntil { !h.controller.isStarting.value })
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(0L, savedPosition(h))
+    }
+
+    @Test
+    fun revokedMediaAccessDoesNotUndoAnExplicitSeekToZero() = runBlocking {
+        shadowOf(context).grantPermissions(LocalMusicRepository.PERMISSION)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = mediaTrack()
+        setCurrentQueue(h.controller, listOf(track), track)
+        h.controller.field<MutableStateFlow<Long>>("restoredPositionMs").value = 6_374L
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.currentTrackId.value == track.idString })
+        h.controller.seekTo(0L)
+        shadowOf(context).denyPermissions(LocalMusicRepository.PERMISSION)
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 0L, "ERROR_CODE_IO_NO_PERMISSION"))
+        assertTrue(awaitUntil { h.player.currentTrackId.value == null })
+        assertEquals(0L, savedPosition(h))
     }
 
     @Test

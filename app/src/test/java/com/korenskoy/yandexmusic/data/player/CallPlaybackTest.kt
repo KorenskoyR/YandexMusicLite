@@ -73,6 +73,39 @@ class CallPlaybackTest {
         scope.runCurrent()
     }
 
+    @Test fun delayedPlayCannotRestartMusicAfterHeadUnitRest() {
+        bridge.releaseFocusAndSessionNow()
+        assertFalse(bridge.ensureFocusBeforePlay())
+        bridge.onHeadUnitAwake()
+        assertTrue(bridge.ensureFocusBeforePlay())
+    }
+
+    @Test fun delayedStartCannotTakeBackTransientFocusFromAssistant() {
+        focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)
+        focus.onWantsToPlay(true)
+        assertFalse(bridge.ensureFocusBeforePlay())
+        assertFalse(playing)
+        assertEquals(1, requests)
+        focus.onFocusChange(AUDIOFOCUS_GAIN)
+        assertTrue(playing)
+        assertEquals(1, resumes)
+    }
+
+    @Test fun navigationCannotEndConfirmedCallDuringScoHandover() {
+        watch.onScoConnectedForTest(true)
+        watch.onPlaybackUsagesForTest(listOf(
+            AudioAttributes.USAGE_VOICE_COMMUNICATION, AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        ))
+        watch.onScoConnectedForTest(false)
+        scope.advanceTimeBy(3_000)
+        assertFalse(playing)
+        watch.onPlaybackUsagesForTest(listOf(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE))
+        scope.advanceTimeBy(CallAndAssistantWatch.END_DEBOUNCE_MS)
+        scope.runCurrent()
+        assertTrue(playing)
+        assertEquals(1, resumes)
+    }
+
     @Test
     fun gainBeforeScoDisconnectDoesNotConsumeResumeWhileBridgeStillBlocksIt() {
         focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)

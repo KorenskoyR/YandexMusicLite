@@ -233,6 +233,15 @@ class AudioSessionAndFocusChaosTest {
     }
 
     @Test
+    fun hardwarePlayAfterSeparateSessionPauseIsANewCommand() {
+        val history = MediaKeyHistory()
+        assertTrue(history.accept(KeyEvent.KEYCODE_MEDIA_PLAY, 1000))
+        assertFalse(history.accept(KeyEvent.KEYCODE_MEDIA_PLAY, 1050))
+        history.onSessionPause()
+        assertTrue(history.accept(KeyEvent.KEYCODE_MEDIA_PLAY, 1150))
+    }
+
+    @Test
     fun mediaButtonRulesRoutePauseStopAndDebounceDuplicates() {
         assertEquals(MediaButtonAction.PAUSE, MediaButtonRules.routeAction(KeyEvent.KEYCODE_MEDIA_PAUSE))
         assertEquals(MediaButtonAction.STOP, MediaButtonRules.routeAction(KeyEvent.KEYCODE_MEDIA_STOP))

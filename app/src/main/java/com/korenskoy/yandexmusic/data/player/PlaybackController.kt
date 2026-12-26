@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.player
 
+import android.provider.MediaStore
 import com.korenskoy.yandexmusic.data.dto.R128Dto
 import kotlinx.coroutines.channels.Channel
 import com.korenskoy.yandexmusic.data.repository.RadioRules
@@ -1230,8 +1231,10 @@ class PlaybackController @Inject constructor(
         restartOnPlay = false
         val resume = resumeAfterSeek
         cancelReplaySeek()
-        if (playerRepository.currentTrackId.value == null) {
-            restoredPositionMs.value = positionMs
+        // A pending MediaStore open can fail after the user has already moved the playhead.
+        val loaded = playerRepository.currentTrackId.value
+        if (loaded == null || _currentTrack.value?.isLocal == true) restoredPositionMs.value = positionMs
+        if (loaded == null) {
             launchPersist()
         } else {
             delivery.suspendMeasurement(true)
@@ -1819,7 +1822,9 @@ class PlaybackController @Inject constructor(
      * waits for the saved session, optionally starts it, and returns its metadata for the system UI.
      */
     suspend fun prepareResumption(startPlayback: Boolean): Pair<MediaItem, Long>? {
+        val revision = playbackRequestRevision
         awaitRestoredSession()
+        if (startPlayback && (revision != playbackRequestRevision || audioFocusBridge.headUnitAsleep)) return null
         if (blocked()) return null
         val track = _currentTrack.value ?: return null
         if (startPlayback) {
@@ -1966,6 +1971,36 @@ class PlaybackController @Inject constructor(
             skipToNextLocal(track)
             return
         }
+        restoredPositionMs.value = startPositionMs
+        if (needsMediaAccessCheck(uri)) {
+            // A scoped grant or an app-owned recording can still be readable without library access.
+            val request = startRequestId
+            currentPlayJob = scope.launch {
+                val readable = localMusic.isReachable(uri)
+                if (request != startRequestId || _currentTrack.value?.idString != track.idString) return@launch
+                val position = restoredPositionMs.value
+                if (readable) startLocalFile(track, uri, crossfade, position)
+                else stopForMissingMediaAccess(position)
+            }
+            return
+        }
+        startLocalFile(track, uri, crossfade, startPositionMs)
+    }
+
+    private fun needsMediaAccessCheck(uri: String): Boolean =
+        uri.toUri().authority == MediaStore.AUTHORITY && !LocalMusicRepository.hasPermission(context)
+
+    private fun stopForMissingMediaAccess(positionMs: Long) {
+        // An unreadable library is not a queue of deleted files. Keep the selection for explicit Play.
+        restoredPositionMs.value = positionMs
+        _isStarting.value = false
+        consecutiveFailedTracks = 0
+        playerRepository.stop()
+        launchPersist()
+        showMessage(context.getString(R.string.local_access_denied))
+    }
+
+    private fun startLocalFile(track: TrackDetailsDto, uri: String, crossfade: Boolean, startPositionMs: Long) {
         _streamQuality.value = localMusic.qualityOf(track.idString)
         streamingTrackId = null
         playingCopyId = null
@@ -2880,6 +2915,14 @@ class PlaybackController @Inject constructor(
         Log.w(TAG, "Local file ${failure.trackId} failed: ${failure.reason}")
         journal.record(PlaybackJournal.Kind.ERROR, current.title, failure.positionMs, ERROR_OF_A_FILE, failure.reason)
         retriedTrackId = null
+        // Permission may be revoked after the initial check but before the player opens the URI.
+        if (failure.reason.startsWith("ERROR_CODE_IO_") && current.localUri?.let(::needsMediaAccessCheck) == true) {
+            val position = failure.positionMs.takeIf { it > 0 }
+                ?: playerRepository.progress.value.takeIf { it > 0 && playerRepository.currentTrackId.value == failure.trackId }
+                ?: restoredPositionMs.value
+            stopForMissingMediaAccess(position)
+            return
+        }
         consecutiveFailedTracks++
         if (consecutiveFailedTracks >= PlaybackQueue.MAX_FAILED_TRACKS) {
             consecutiveFailedTracks = 0
