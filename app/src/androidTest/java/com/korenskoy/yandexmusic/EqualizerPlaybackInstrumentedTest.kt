@@ -131,6 +131,8 @@ class EqualizerPlaybackInstrumentedTest {
         // Warm up, then in buffers of 100 ms as the sink hands them over
         runner.process(samples.copyOf(rate / 5), rate / 10, rate)
         val chunk = rate / 10 * 2
+        val processStartMs = android.os.Process.getElapsedCpuTime()
+        val threadStartNs = android.os.Debug.threadCpuTimeNanos()
         val start = android.os.SystemClock.elapsedRealtimeNanos()
         var at = 0
         val buffer = FloatArray(chunk)
@@ -139,9 +141,14 @@ class EqualizerPlaybackInstrumentedTest {
             runner.process(buffer, chunk / 2, rate)
             at += chunk
         }
-        val share = (android.os.SystemClock.elapsedRealtimeNanos() - start) / 1e9 / 20.0
+        val wallNs = android.os.SystemClock.elapsedRealtimeNanos() - start
+        val threadNs = android.os.Debug.threadCpuTimeNanos() - threadStartNs
+        val processMs = android.os.Process.getElapsedCpuTime() - processStartMs
+        val share = wallNs / 1e9 / 20.0
+        val timing = "wallNs=$wallNs threadNs=$threadNs processMs=$processMs"
+        android.util.Log.i("EqualizerTiming", timing)
         android.util.Log.i("EqualizerCost", "%.2f%% of real time".format(share * 100))
-        assertTrue("the equalizer took ${"%.1f".format(share * 100)}% of real time", share < 0.10)
+        assertTrue("the equalizer took ${"%.1f".format(share * 100)}% of real time ($timing)", share < 0.10)
     }
 
     @Test

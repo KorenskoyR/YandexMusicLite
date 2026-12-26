@@ -276,38 +276,85 @@ class EqRunner(private val channels: Int) {
         mix = targetMix
     }
 
+    // Two independent channels can share a coefficient load. Keep the dry input intact
+    // for the wet/dry ramp, and avoid rounding between filters.
+    private val stereoBlock = if (channels == 2) DoubleArray(2 * BLOCK_FRAMES) else null
+
     /** Processes [frames] frames of [samples] in place, values in -1..1. */
     fun process(samples: FloatArray, frames: Int, sampleRate: Int) {
         if (frames <= 0 || sampleRate <= 0 || channels <= 0) return
-        val q = coefficients
-        val z1 = z1
-        val z2 = z2
-        val n = count
-        // About 20 ms to a new preamp or to on/off: no click
         val step = 1.0 / max(1, sampleRate / RAMPS_PER_SECOND)
+        val block = stereoBlock
         var i = 0
-        repeat(frames) {
-            if (gain != targetGain) gain = approach(gain, targetGain, step * 4)
-            if (mix != targetMix) mix = approach(mix, targetMix, step)
-            for (c in 0 until channels) {
-                val dry = samples[i].toDouble()
-                var y = dry
-                var k = 0
-                var s = c
-                while (k < n) {
-                    val o = k * 5
-                    val out = q[o] * y + z1[s]
-                    z1[s] = q[o + 1] * y - q[o + 3] * out + z2[s]
-                    z2[s] = q[o + 2] * y - q[o + 4] * out
-                    y = out
-                    k++
-                    s += channels
+        var remaining = frames
+        while (remaining > 0) {
+            val size = if (block != null) min(remaining, BLOCK_FRAMES) else remaining
+            val base = i
+            if (block != null) filterStereo(samples, base, size * 2, block)
+            repeat(size) {
+                // About 20 ms to a new preamp or to on/off: no click
+                if (gain != targetGain) gain = approach(gain, targetGain, step * 4)
+                if (mix != targetMix) mix = approach(mix, targetMix, step)
+                for (channel in 0 until channels) {
+                    val dry = samples[i].toDouble()
+                    val filtered = if (block != null) block[i - base] else filterSample(dry, channel)
+                    val wet = dry + (filtered * gain - dry) * mix
+                    samples[i] = (if (wet > KNEE || wet < -KNEE) softLimit(wet) else wet).toFloat()
+                    i++
                 }
-                y *= gain
-                val wet = dry + (y - dry) * mix
-                samples[i] = (if (wet > KNEE || wet < -KNEE) softLimit(wet) else wet).toFloat()
-                i++
             }
+            remaining -= size
+        }
+    }
+
+    private fun filterSample(input: Double, channel: Int): Double {
+        val q = coefficients
+        var y = input
+        var s = channel
+        for (k in 0 until count) {
+            val o = k * 5
+            val out = q[o] * y + z1[s]
+            z1[s] = q[o + 1] * y - q[o + 3] * out + z2[s]
+            z2[s] = q[o + 2] * y - q[o + 4] * out
+            y = out
+            s += channels
+        }
+        return y
+    }
+
+    private fun filterStereo(samples: FloatArray, base: Int, limit: Int, buffer: DoubleArray) {
+        for (i in 0 until limit) buffer[i] = samples[base + i].toDouble()
+        val q = coefficients
+        for (k in 0 until count) {
+            val offset = k * 5
+            val b0 = q[offset]
+            val b1 = q[offset + 1]
+            val b2 = q[offset + 2]
+            val a1 = q[offset + 3]
+            val a2 = q[offset + 4]
+            val state = k * 2
+            var l1 = z1[state]
+            var l2 = z2[state]
+            var r1 = z1[state + 1]
+            var r2 = z2[state + 1]
+            var i = 0
+            while (i < limit) {
+                val left = buffer[i]
+                val right = buffer[i + 1]
+                val outL = b0 * left + l1
+                val outR = b0 * right + r1
+                l1 = b1 * left - a1 * outL + l2
+                r1 = b1 * right - a1 * outR + r2
+                l2 = b2 * left - a2 * outL
+                r2 = b2 * right - a2 * outR
+                buffer[i] = outL
+                buffer[i + 1] = outR
+                i += 2
+            }
+            z1[state] = l1
+            z2[state] = l2
+            z1[state + 1] = r1
+            z2[state + 1] = r2
         }
     }
 
@@ -316,6 +363,7 @@ class EqRunner(private val channels: Int) {
 
     companion object {
         private const val RAMPS_PER_SECOND = 50
+        private const val BLOCK_FRAMES = 256
         private const val KNEE = 0.92
 
         /** Above the knee the peaks are bent smoothly towards full scale instead of being cut off. */

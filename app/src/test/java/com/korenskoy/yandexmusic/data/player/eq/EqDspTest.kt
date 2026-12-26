@@ -121,6 +121,34 @@ class EqDspTest {
     }
 
     @Test
+    fun stereoMatchesTwoIndependentChannelsAcrossBlocksAndSettingsChanges() {
+        val random = kotlin.random.Random(1177)
+        val stereo = EqRunner(2)
+        val left = EqRunner(1)
+        val right = EqRunner(1)
+        val first = EqChain.of(EqSettings(enabled = true, gains = gains(31 to 5f, 1000 to -6f)), rate)
+        val second = EqChain.of(EqSettings(enabled = true, bass = 4f, treble = -3f, noClipping = false), rate)
+        for (chain in listOf(first, second, null, first)) {
+            for (runner in listOf(stereo, left, right)) runner.use(chain, enabled = chain != null)
+            for (frames in listOf(1, 255, 256, 257, 513, 2048)) {
+                val input = FloatArray(frames * 2 + 2) { random.nextFloat() * 2 - 1 }
+                val a = FloatArray(frames) { input[it * 2] }
+                val b = FloatArray(frames) { input[it * 2 + 1] }
+                val expected = input.copyOf()
+                left.process(a, frames, rate)
+                right.process(b, frames, rate)
+                for (i in 0 until frames) {
+                    expected[i * 2] = a[i]
+                    expected[i * 2 + 1] = b[i]
+                }
+                stereo.process(input, frames, rate)
+                assertArrayEquals(expected, input, 0f)
+                assertEquals(left.idle, stereo.idle)
+            }
+        }
+    }
+
+    @Test
     fun offIsTheSoundAsItIs() {
         val runner = EqRunner(2).apply { use(EqChain.of(EqSettings(enabled = false, gains = gains(1000 to 6f)), rate), enabled = false); reset() }
         assertTrue(runner.idle)
