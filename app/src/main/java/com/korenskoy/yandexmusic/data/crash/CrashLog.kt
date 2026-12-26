@@ -25,6 +25,7 @@ object CrashLog {
 
     private const val DIR = "crashes"
     private const val MAX_REPORTS = 10
+    private const val REPORT_TTL_MS = 60 * 60 * 1000L
 
     data class Report(val file: File, val time: Date, val summary: String)
 
@@ -132,20 +133,24 @@ object CrashLog {
     }
 
     /** Newest first. */
-    fun reports(context: Context): List<Report> =
-        File(context.filesDir, DIR).listFiles { f -> f.name.startsWith("crash_") }.orEmpty()
+    fun reports(context: Context): List<Report> {
+        val cutoff = System.currentTimeMillis() - REPORT_TTL_MS
+        File(context.cacheDir, "reports").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        return File(context.filesDir, DIR).listFiles { f -> f.name.startsWith("crash_") }.orEmpty()
             .sortedByDescending(::reportTimestamp)
             .map { file ->
                 val time = Date(reportTimestamp(file))
                 val summary = file.useLines { lines -> lines.dropWhile { it.isNotBlank() }.firstOrNull { it.isNotBlank() } }.orEmpty()
-                Report(file, time, summary)
+                Report(file, time, redact(summary))
             }
+    }
 
     /** All reports as one text to send. */
     fun fullText(context: Context): String = reports(context).joinToString("\n\n———\n\n") { it.file.readText() }
 
     fun clear(context: Context) {
         File(context.filesDir, DIR).deleteRecursively()
+        File(context.cacheDir, "reports").deleteRecursively()
         File(File(context.cacheDir, "updates"), "crash_report.txt").delete()
     }
 

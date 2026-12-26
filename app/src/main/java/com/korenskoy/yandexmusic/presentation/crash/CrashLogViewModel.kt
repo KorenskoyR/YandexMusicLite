@@ -1,7 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.crash
 
 import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -65,17 +64,27 @@ class CrashLogViewModel @Inject constructor(
     /** The system share sheet with the reports as a file attachment + short summary (avoids Binder TransactionTooLarge). */
     fun send() {
         viewModelScope.launch {
-            val text = withContext(Dispatchers.IO) { CrashLog.fullText(context) }
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    CrashLog.redact(CrashLog.fullText(context))
+                } catch (_: java.io.IOException) {
+                    ""
+                }
+            }
             if (text.isBlank()) return@launch
             val summary = text.take(3_500)
-            val streamUri = withContext(Dispatchers.IO) {
+            val attachment = withContext(Dispatchers.IO) {
+                val dir = File(context.cacheDir, "reports")
+                var temp: File? = null
                 runCatching {
-                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                    val file = File(dir, "crash_report.txt")
+                    dir.mkdirs()
+                    val file = File.createTempFile("crash_", ".txt", dir)
+                    temp = file
                     file.writeText(text)
-                    FileProvider.getUriForFile(context, "${context.packageName}.update_provider", file)
-                }.getOrNull()
+                    FileProvider.getUriForFile(context, "${context.packageName}.update_provider", file) to file
+                }.onFailure { temp?.delete() }.getOrNull()
             }
+            val streamUri = attachment?.first
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.crash_log_subject, BuildConfig.VERSION_NAME))
@@ -94,12 +103,9 @@ class CrashLogViewModel @Inject constructor(
                     }
                 }
                 context.startActivity(chooser)
-            }.onFailure { err ->
-                Log.w("CrashLogViewModel", "Share sheet failed, copying summary", err)
-                runCatching {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Crash report", summary))
-                }
+            }.onFailure {
+                Log.w("CrashLogViewModel", "Share sheet unavailable")
+                withContext(Dispatchers.IO) { attachment?.second?.delete() }
             }
         }
     }
