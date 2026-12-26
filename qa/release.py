@@ -28,28 +28,24 @@ def digest(file):
 
 
 def parse_tag(body):
-    match = re.fullmatch(r"YML-QA-v1 ([1-9]\d{0,19}) ([a-f0-9]{64}) ([a-f0-9]{64})\n?", body)
+    match = re.fullmatch(r"YML-QA-v2 ([1-9]\d{0,19}) ([a-f0-9]{64}) ([a-f0-9]{64})\n?", body)
     require(match, "Missing or malformed release approval")
     return match.groups()
 
 
-def validate_approval(body, commit):
+def validate_approval(body, commit, expected):
     """Validate the compact public receipt. Private device logs stay with the owner."""
     header, separator, receipt = body.partition("\n\n")
     run, approved, checksum = parse_tag(header)
     require(separator and hashlib.sha256(receipt.encode()).hexdigest() == checksum,
             "Missing or changed QA receipt")
     data = json.loads(receipt)
-    require(set(data) == {"commit", "apk", "run", "level", "checks", "report"} and
+    require(set(data) == {"commit", "apk", "run", "level", "checks", "report",
+                          "profile", "status", "unavailable", "decision"} and
             data["commit"] == commit and data["apk"] == approved and data["run"] == run and
-            data["level"] in ("quick", "standard", "soak") and
             re.fullmatch("[0-9a-f]{64}", data["report"]), "Unbound QA receipt")
-    checks = data["checks"]
-    require(set(checks) == {"host", "playback", "endurance", "upgrades", "manual"} and
-            all(type(n) is int for n in checks.values()) and
-            checks["host"] >= 117000 and checks["playback"] >= 23 and
-            checks["endurance"] == 10 and checks["upgrades"] >= 3 and checks["manual"] >= 19,
-            "Missing required QA evidence")
+    from policy import check_receipt
+    check_receipt(data, expected)
     return run, approved, data["report"]
 
 
@@ -148,7 +144,11 @@ def github():
     require(command("git", "cat-file", "-t", ref) == "tag" and
             command("git", "rev-parse", ref + "^{commit}") == head, "Expected annotated tag on HEAD")
     body = command("git", "for-each-ref", "--format=%(contents)", ref)
-    run, approved, report = validate_approval(body, head)
+    from policy import plan
+    expected = plan(tag[1:], head)
+    latest = command("gh", "release", "view", "--json", "tagName", "--jq", ".tagName")
+    require(latest in (tag, "v" + expected["bases"][0]), "Unexpected prior stable release")
+    run, approved, report = validate_approval(body, head, expected)
     check_run(json.loads(command("gh", "api", f"repos/{repo}/actions/runs/{run}")), repo, head)
     print(f"candidate_run={run} apk_sha256={approved} report_sha256={report}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:

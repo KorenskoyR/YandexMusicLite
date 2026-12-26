@@ -1,4 +1,5 @@
 """Offline regression tests for publication controls."""
+import policy
 import hashlib
 import json
 import unittest
@@ -9,7 +10,7 @@ from release import check_archive, check_run, check_upgrade, parse_tag, require,
 
 SHA = "b" * 40
 HASH = "c" * 64
-TAG = f"YML-QA-v1 42 {HASH} {HASH}"
+TAG = f"YML-QA-v2 42 {HASH} {HASH}"
 
 
 class GateTests(unittest.TestCase):
@@ -33,20 +34,23 @@ class GateTests(unittest.TestCase):
                 signer_certificate(output)
 
     def test_receipt_requires_complete_matching_checks(self):
-        counts = dict(host=117050, playback=23, endurance=10, upgrades=3, manual=19)
+        profile = dict(policy.scope("large", 0), bases=["1.17.6", "1.17.5", "1.17.0"])
+        counts = dict(host=117050, playback=23, endurance=10, upgrades=3,
+                      manual=len(policy.reviews(profile)), smoke=13)
         def annotation():
-            receipt = json.dumps(dict(commit=SHA, apk=HASH, run="42", report=HASH, level="standard", checks=counts))
-            return f"YML-QA-v1 42 {HASH} {hashlib.sha256(receipt.encode()).hexdigest()}\n\n{receipt}"
+            receipt = json.dumps(dict(commit=SHA, apk=HASH, run="42", report=HASH, level="standard", checks=counts,
+                                      profile=profile, status="PASS", unavailable=[], decision=None))
+            return f"YML-QA-v2 42 {HASH} {hashlib.sha256(receipt.encode()).hexdigest()}\n\n{receipt}"
         good = annotation()
-        self.assertEqual(validate_approval(good, SHA), ("42", HASH, HASH))
+        self.assertEqual(validate_approval(good, SHA, profile), ("42", HASH, HASH))
         for body, commit in ((good, "f"*40), (good + "1", SHA), (TAG, SHA)):
             with self.assertRaises(ValueError):
-                validate_approval(body, commit)
+                validate_approval(body, commit, profile)
         for key in counts:
             previous = counts[key]
             counts[key] = 0
             with self.assertRaises(ValueError):
-                validate_approval(annotation(), SHA)
+                validate_approval(annotation(), SHA, profile)
             counts[key] = previous
 
     def test_strict_annotation(self):
@@ -85,7 +89,7 @@ class GateTests(unittest.TestCase):
 
     def test_release_never_rebuilds(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        require("  publish:\n" in workflow and "uses: ./.github/workflows/ci.yml" in workflow, "missing CI")
+        require("  publish:\n" in workflow and "python3 qa/ci_guard.py" in workflow and "needs: quality" in workflow, "missing CI")
         pub = workflow.split("  publish:\n")[1]
         self.assertNotIn("assembleRelease", pub)
         self.assertIn("gh run download", pub)

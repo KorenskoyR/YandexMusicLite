@@ -15,11 +15,10 @@ concurrency:
 jobs:
   quality:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
-
-  candidate:
-    needs: quality
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,6 +28,32 @@ jobs:
         with:
           java-version: '21'
           distribution: temurin
+      - run: python3 qa/ci_guard.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  candidate:
+    needs: quality
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Confirm the build runner matches CI
+        run: python3 qa/ci_guard.py
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Get previous stable APK for version and signing checks
         env:
           GH_TOKEN: ${{ github.token }}
@@ -89,7 +114,7 @@ jobs:
     env:
       RELEASE_APK: YandexMusicLite.${{ github.ref_name }}.apk
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read

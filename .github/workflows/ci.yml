@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_call:
 
 permissions:
   contents: read
@@ -12,7 +11,7 @@ permissions:
 jobs:
   secrets-scan:
     name: Secret scan (gitleaks)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,7 +22,18 @@ jobs:
 
   test:
     name: Unit tests, screenshots & lint
-    runs-on: ubuntu-latest
+    needs: [unit, lint]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "$UNIT" = success && test "$LINT" = success
+        env:
+          UNIT: ${{ needs.unit.result }}
+          LINT: ${{ needs.lint.result }}
+
+  unit:
+    name: Unit tests & screenshots
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -31,15 +41,20 @@ jobs:
           java-version: '21' # Robolectric screenshot tests for SDK 35 need Java 21
           distribution: 'temurin'
           cache: gradle
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
+        id: android
         with:
-          path: ~/.m2/repository/org/robolectric
-          key: robolectric-m2-${{ hashFiles('gradle/libs.versions.toml') }}
-          restore-keys: robolectric-m2-
-      - run: python3 qa/test_release.py
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-v2-${{ hashFiles('qa/robolectric.json', 'gradle/libs.versions.toml') }}
+          restore-keys: robolectric-v2-
+      - run: python3 qa/robolectric.py
+      - uses: actions/cache/save@v5
+        if: github.event_name == 'push' && steps.android.outputs.cache-hit != 'true'
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: ${{ steps.android.outputs.cache-primary-key }}
       - run: chmod +x gradlew
-      # verifyRoborazziDebug runs all unit tests and compares the screens with app/src/test/screenshots
-      - run: ./gradlew verifyRoborazziDebug lintDebug :app:assembleDebugAndroidTest --no-daemon
+      - run: ./gradlew verifyRoborazziDebug --no-daemon
       - name: Screenshot differences
         if: failure()
         uses: actions/upload-artifact@v7
@@ -47,10 +62,44 @@ jobs:
           name: screenshot-diffs
           path: app/build/outputs/roborazzi/
           if-no-files-found: ignore
+      - id: tools
+        if: github.event_name == 'push'
+        run: python3 qa/ci_guard.py stamp
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: env-Unit-${{ github.run_attempt }}-${{ steps.tools.outputs.id }}
+          path: gradle/libs.versions.toml
+          retention-days: 2
+          if-no-files-found: error
+
+  lint:
+    name: Lint & instrumentation APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: gradle
+      - run: python3 -m unittest discover -s qa
+      - run: chmod +x gradlew
+      - run: ./gradlew lintDebug :app:assembleDebugAndroidTest --no-daemon
+      - id: tools
+        if: github.event_name == 'push'
+        run: python3 qa/ci_guard.py stamp
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: env-Lint-${{ github.run_attempt }}-${{ steps.tools.outputs.id }}
+          path: gradle/libs.versions.toml
+          retention-days: 2
+          if-no-files-found: error
 
   detekt:
     name: Static analysis (detekt)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -64,3 +113,13 @@ jobs:
           echo "2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1  detekt.jar" | sha256sum -c -
       # New findings fail the build; what existed before is in the baseline
       - run: java -jar detekt.jar --input app/src/main/java --build-upon-default-config --config config/detekt.yml --baseline config/detekt-baseline.xml
+      - id: tools
+        if: github.event_name == 'push'
+        run: python3 qa/ci_guard.py stamp
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: env-Static-${{ github.run_attempt }}-${{ steps.tools.outputs.id }}
+          path: gradle/libs.versions.toml
+          retention-days: 2
+          if-no-files-found: error
