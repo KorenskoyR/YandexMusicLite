@@ -61,6 +61,10 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun loadLikedTracks(userFolder: String): List<TrackDetailsDto> =
         loadList(sanitizeUserFolder(userFolder), LIKED)
 
+    /** Unknown ownership must stop physical deletion, even if a normal cache read could return empty. */
+    internal suspend fun retainedLikes(folder: String): List<String> =
+        readIdsOrThrow(folder, LIKED)
+
     /** One row per chapter/episode, so an unrelated playlist cannot replace its parent metadata. */
     internal suspend fun loadPartHearts(folder: String): List<PartHeart>? = io {
         dao().partHearts(sanitizeUserFolder(folder)).mapNotNull { row ->
@@ -228,39 +232,70 @@ class PlaylistCacheManager @Inject constructor(
     suspend fun loadRecentTrackIds(userFolder: String): List<String> =
         io { dao().loadIds(sanitizeUserFolder(userFolder), RECENT) }.orEmpty()
 
-    /** Likes and dislikes that have not reached the server yet, in their saved form. */
-    suspend fun savePendingReactions(userFolder: String, reactions: List<String>) {
-        val owner = sanitizeUserFolder(userFolder)
-        io {
-            database.withTransaction {
-                dao().deleteList(owner, PENDING_REACTIONS)
-                dao().insertItems(reactions.mapIndexed { i, saved -> ListItemEntity(owner, PENDING_REACTIONS, i, saved) })
-            }
-        }
+    /** Never turn a failed read into an empty queue that the next edit would overwrite. */
+    private suspend fun readIdsOrThrow(folder: String, list: String): List<String> =
+        io { dao().loadIds(sanitizeUserFolder(folder), list) }
+            ?: throw java.io.IOException("Pending actions unavailable")
+
+    private suspend fun replacePending(owner: String, list: String, values: List<String>) {
+        dao().deleteList(owner, list)
+        dao().insertItems(values.mapIndexed { i, saved -> ListItemEntity(owner, list, i, saved) })
     }
 
-    suspend fun loadPendingReactions(userFolder: String): List<String> =
-        io { dao().loadIds(sanitizeUserFolder(userFolder), PENDING_REACTIONS) }.orEmpty()
-
-    /** Tracks added to playlists without a connection, in their saved form. */
-    suspend fun savePendingPlaylistAdds(userFolder: String, adds: List<String>) {
-        val owner = sanitizeUserFolder(userFolder)
-        io {
-            database.withTransaction {
-                dao().deleteList(owner, PENDING_PLAYLIST_ADDS)
-                dao().insertItems(adds.mapIndexed { i, saved -> ListItemEntity(owner, PENDING_PLAYLIST_ADDS, i, saved) })
+    /** Persist the local selection and its delivery together, including replacement of an older action. */
+    internal suspend fun saveReaction(
+        folder: String,
+        track: TrackDetailsDto,
+        liked: Boolean,
+        pending: List<String>,
+        current: () -> Boolean
+    ): Boolean = io {
+        val owner = sanitizeUserFolder(folder)
+        database.withTransaction {
+            if (!current()) return@withTransaction false
+            replacePending(owner, PENDING_REACTIONS, pending)
+            if (liked) {
+                check(dao().prependTrackToList(owner, LIKED, TrackEntity(track.idString, json.encodeToString(track))))
+            } else {
+                dao().deleteTrackFromList(owner, LIKED, track.idString)
             }
+            true
         }
-    }
+    } == true
 
-    suspend fun loadPendingPlaylistAdds(userFolder: String): List<String> =
-        io { dao().loadIds(sanitizeUserFolder(userFolder), PENDING_PLAYLIST_ADDS) }.orEmpty()
+    suspend fun savePendingReactions(
+        userFolder: String,
+        reactions: List<String>,
+        current: () -> Boolean = { true }
+    ): Boolean = io {
+        database.withTransaction {
+            if (!current()) return@withTransaction false
+            replacePending(sanitizeUserFolder(userFolder), PENDING_REACTIONS, reactions)
+            true
+        }
+    } == true
+
+    suspend fun loadPendingReactions(userFolder: String): List<String> = readIdsOrThrow(userFolder, PENDING_REACTIONS)
+
+    suspend fun savePendingPlaylistAdds(
+        userFolder: String,
+        adds: List<String>,
+        current: () -> Boolean = { true }
+    ): Boolean = io {
+        database.withTransaction {
+            if (!current()) return@withTransaction false
+            replacePending(sanitizeUserFolder(userFolder), PENDING_PLAYLIST_ADDS, adds)
+            true
+        }
+    } == true
+
+    suspend fun loadPendingPlaylistAdds(userFolder: String): List<String> = readIdsOrThrow(userFolder, PENDING_PLAYLIST_ADDS)
 
     suspend fun clearUserCache(userFolder: String, preservePartHearts: Boolean = false): Boolean {
         val owner = sanitizeUserFolder(userFolder)
         return io {
             if (preservePartHearts) database.withTransaction {
-                dao().deleteOwnerItems(owner)
+                dao().deleteCachedItems(owner, listOf(PENDING_REACTIONS, PENDING_PLAYLIST_ADDS))
                 dao().deleteCachedValues(owner)
                 dao().deleteOrphanTracks()
             } else dao().deleteOwner(owner)

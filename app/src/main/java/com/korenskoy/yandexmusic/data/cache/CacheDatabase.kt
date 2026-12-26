@@ -111,6 +111,9 @@ interface CacheDao {
     @Query("DELETE FROM cache_values WHERE owner = :owner AND `key` = :key")
     suspend fun deleteValue(owner: String, key: String)
 
+    @Query("DELETE FROM list_items WHERE owner = :owner AND list NOT IN (:preserve)")
+    suspend fun deleteCachedItems(owner: String, preserve: List<String>)
+
     @Query("DELETE FROM list_items WHERE owner = :owner")
     suspend fun deleteOwnerItems(owner: String)
 

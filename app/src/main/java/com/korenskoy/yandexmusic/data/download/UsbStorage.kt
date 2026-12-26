@@ -157,6 +157,11 @@ class UsbStorage(
                 }
             }
         }.onFailure { Log.w(TAG, "Flash drive not listed", it) }
+        // An unplug between the two renames may leave only the previous encrypted copy.
+        for (backup in found.keys.filter { it.endsWith(".enc$PREVIOUS") }) {
+            val previous = found.remove(backup) ?: continue
+            found.putIfAbsent(backup.removeSuffix(PREVIOUS), previous)
+        }
         cachedTree = tree
         cachedFiles = ConcurrentHashMap(found)
         return found
@@ -173,41 +178,52 @@ class UsbStorage(
      * pulled out half-way never leaves a broken track behind. On OEM head units whose DocumentProvider does not
      * support renameDocument, copies the already-written `.part` document into [name] so [write] is never called twice.
      */
-    fun put(name: String, write: (OutputStream) -> Unit): Boolean {
+    fun put(name: String, stillRequested: () -> Boolean = { true }, write: (OutputStream) -> Unit): Boolean {
         val tree = folder.value ?: return false
         val parent = folderDocument() ?: return false
-        val snapshot = if (cachedTree == tree) cachedFiles else null
-        val known = snapshot ?: files().also { cachedTree = tree; cachedFiles = ConcurrentHashMap(it) }
-        val existing = known[name]
-        var part: Uri? = null
-        var direct: Uri? = null
+        val current = { folder.value == tree && stillRequested() }
+        if (!current()) return false
+        val existing = ((if (cachedTree == tree) cachedFiles else null) ?: files())[name]
         return try {
-            part = DocumentsContract.createDocument(resolver, parent, MIME, "$name.$run$PART")
-            if (part != null) {
-                val createdPart = part
-                part = null
-                return commitPart(parent, createdPart, name, existing, write)
-            }
-            // No .part support: must delete the old document only right before direct create.
-            existing?.let {
-                delete(it.uri)
-                cachedFiles?.remove(name)
-            }
-            direct = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return false
-            val writtenBytes = writeAndCount(direct, write)
-            recordWritten(name, direct, writtenBytes)
-            true
+            // Some OEM providers reject the temporary extension instead of returning null.
+            val part = tryCreate(parent, "$name.$run$PART")
+            when {
+                part != null -> commitPart(parent, part, name, existing, current, write)
+                existing == null -> writeNew(parent, name, current, write)
+                else -> false // Cannot safely overwrite the only copy in place.
+            }.also { if (!it) invalidateCache() }
         } catch (e: CancellationException) {
-            part?.let(::delete)
-            direct?.let(::delete)
             invalidateCache()
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Not written to the flash drive: $name", e)
-            part?.let(::delete)
-            direct?.let(::delete)
+            Log.w(TAG, "Flash drive write failed: ${e.javaClass.simpleName}")
             invalidateCache()
             false
+        }
+    }
+
+    private fun tryCreate(parent: Uri, name: String): Uri? = try {
+        DocumentsContract.createDocument(resolver, parent, MIME, name)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: UnsupportedOperationException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun writeNew(parent: Uri, name: String, current: () -> Boolean, write: (OutputStream) -> Unit): Boolean {
+        if (!current()) return false
+        val direct = createExactDocument(parent, name) ?: return false
+        var committed = false
+        try {
+            val size = writeAndCount(direct, write)
+            if (!current() || size == 0L) return false
+            recordWritten(name, direct, size)
+            committed = true
+            return true
+        } finally {
+            if (!committed) delete(direct)
         }
     }
 
@@ -216,22 +232,51 @@ class UsbStorage(
         part: Uri,
         name: String,
         existing: Entry?,
+        current: () -> Boolean,
         write: (OutputStream) -> Unit
     ): Boolean {
-        var written = false
-        val writtenBytes = try {
-            writeAndCount(part, write).also { written = true }
+        var rollback: Uri? = null
+        var target: Uri? = null
+        var committed = false
+        try {
+            val size = writeAndCount(part, write)
+            if (size == 0L || !current()) return false
+            if (existing != null) {
+                // A failed or unsupported rename must leave the playable document intact.
+                rollback = if (queryDisplayName(existing.uri) == name + PREVIOUS) existing.uri
+                else rename(existing.uri, name + PREVIOUS) ?: return false
+                if (queryDisplayName(rollback) != name + PREVIOUS) return false
+            }
+            if (!current()) return false
+            // Some providers return the unchanged URI for an unsupported rename.
+            target = rename(part, name)?.takeUnless { it == part && queryDisplayName(it)?.endsWith(PART) == true }
+            if (target == null) {
+                if (existing != null) return false
+                return writeNew(parent, name, current) { out ->
+                    requireNotNull(resolver.openInputStream(part)).use { input -> check(input.copyTo(out) == size) }
+                }
+            }
+            if (queryDisplayName(target) != name || !current()) return false
+            recordWritten(name, target, size)
+            committed = true
+            return true
         } finally {
-            if (!written) delete(part)
+            if (committed) {
+                rollback?.let(::delete)
+            } else {
+                target?.let(::delete) ?: delete(part)
+                rollback?.let { rename(it, name) }
+            }
         }
-        // Only remove the old copy after the new .part finished writing cleanly.
-        existing?.let {
-            delete(it.uri)
-            cachedFiles?.remove(name)
-        }
-        val target = renamePartOrCopy(parent, part, name) ?: return false
-        recordWritten(name, target, writtenBytes)
-        return true
+    }
+
+    private fun rename(uri: Uri, name: String): Uri? = try {
+        DocumentsContract.renameDocument(resolver, uri, name)
+            ?.takeIf { DocumentsContract.getDocumentId(it)?.let { id -> id.isNotBlank() && id != "null" } == true }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     private fun recordWritten(name: String, uri: Uri, writtenBytes: Long) {
@@ -239,45 +284,12 @@ class UsbStorage(
         cachedFiles?.set(name, Entry(uri, writtenBytes))
     }
 
-    /** Renames [part] to [name] or copies it into a new document when OEM DocumentProvider forbids renameDocument. */
-    private fun renamePartOrCopy(parent: Uri, part: Uri, name: String): Uri? {
-        val renamed = runCatching { DocumentsContract.renameDocument(resolver, part, name) }.getOrNull()
-        if (renamed != null) {
-            val docId = runCatching { DocumentsContract.getDocumentId(renamed) }.getOrNull()
-            val actualName = queryDisplayName(renamed)
-            if (!docId.isNullOrBlank() && docId != "null" && actualName == name) return renamed
-            // Provider silently renamed to "<name> (1)" because of a lingering conflict; remove and fall through.
-            if (renamed != part) delete(renamed)
-        }
-
-        val direct = createExactDocument(parent, name)
-        if (direct == null) {
-            delete(part)
-            return null
-        }
-        val copied = runCatching {
-            requireNotNull(resolver.openInputStream(part)).use { input ->
-                requireNotNull(resolver.openOutputStream(direct, "w")).use { out -> input.copyTo(out) }
-            }
-            true
-        }.getOrDefault(false)
-        delete(part)
-        if (copied) return direct
-        delete(direct)
-        return null
-    }
-
     private fun createExactDocument(parent: Uri, name: String): Uri? {
-        val created = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return null
+        val created = tryCreate(parent, name) ?: return null
         val actual = queryDisplayName(created)
         if (actual == null || actual == name) return created
-        // Clean up the auto-suffixed duplicate (" (1)"), remove any stale conflict, and retry once.
+        // Never delete a conflicting document that was not created by this write.
         delete(created)
-        files()[name]?.let { delete(it.uri) }
-        val retried = DocumentsContract.createDocument(resolver, parent, MIME, name) ?: return null
-        val retriedName = queryDisplayName(retried)
-        if (retriedName == null || retriedName == name) return retried
-        delete(retried)
         return null
     }
 
@@ -356,6 +368,7 @@ class UsbStorage(
     }
 
     companion object {
+        private const val PREVIOUS = ".yml-previous"
         private const val TAG = "UsbStorage"
         private const val MIME = "application/octet-stream"
         private const val PART = ".part"

@@ -9,17 +9,13 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Dispatchers
 import android.content.Context
 import android.util.Log
-import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -44,19 +40,28 @@ class OfflineDownloads @Inject constructor(
     private val authRepository: AuthRepository,
     private val cacheManager: PlaylistCacheManager
 ) {
-    private val workManager get() = WorkManager.getInstance(context)
+    private val jobs = DownloadJobs(context, authRepository)
+
+    internal fun currentLogin() = jobs.capture() ?: AccountSession.local(authRepository)
+
+    internal fun clearProgress() {
+        downloads.setDownloadProgress(null)
+        downloads.reportError(null)
+    }
 
     val all: Flow<List<OfflineCollection>> = collections.all
 
     fun keptTrackIds(): Set<String> = collections.keptTrackIds()
 
-    /** True when the file of [trackId] must stay although it is no longer liked. */
-    fun keepsFile(trackId: String): Boolean = trackId in collections.keptTrackIds()
+    internal suspend fun afterUnlike(trackId: String, login: AccountSession) {
+        deleteUnkept(listOf(trackId), login)
+    }
 
     /** Keeps [collection] on the device: saves its list and downloads what is missing. */
     suspend fun download(collection: OfflineCollection) {
-        collections.save(collection)
-        enqueue(collection.key)
+        val login = currentLogin()
+        collections.save(collection, login::current)
+        enqueue(login, collection.key)
     }
 
     /**
@@ -64,29 +69,35 @@ class OfflineDownloads @Inject constructor(
      * from the network; its files go unless they are liked or in another kept playlist.
      */
     suspend fun remove(key: String) {
-        workManager.cancelUniqueWork(workName(key))
-        val removed = collections.remove(key) ?: return
-        deleteUnkept(removed.trackIds)
+        val login = AccountSession.local(authRepository)
+        jobs.cancel(login, workName(key))
+        val removed = collections.remove(key, login::current) ?: return
+        deleteUnkept(removed.trackIds, login)
     }
 
     /**
      * The playlist was loaded fresh: if it is kept, its list follows — new tracks are downloaded, removed ones
      * leave the device unless something else keeps them. Nothing happens for a playlist that is not kept.
      */
-    suspend fun sync(key: String, title: String, coverUri: String?, fresh: List<TrackDetailsDto>) {
+    suspend fun sync(
+        key: String, title: String, coverUri: String?, fresh: List<TrackDetailsDto>,
+        login: AccountSession = currentLogin()
+    ) {
+        login.checkCurrent()
         val saved = collections.get(key) ?: return
         if (fresh.isEmpty() && saved.tracks.isNotEmpty()) return // a failed or empty answer never wipes the copy
         val updated = saved.copy(title = title.ifBlank { saved.title }, coverUri = coverUri ?: saved.coverUri, tracks = fresh)
-        if (updated != saved) collections.save(updated)
+        if (updated != saved) collections.save(updated, login::current)
         val gone = saved.trackIds - fresh.map { it.idString }.toSet()
-        if (gone.isNotEmpty()) deleteUnkept(gone)
-        if (OfflineRules.missing(updated, downloads.downloadedTrackIds.value).isNotEmpty()) enqueue(key)
+        if (gone.isNotEmpty()) deleteUnkept(gone, login)
+        if (login.current() && OfflineRules.missing(updated, downloads.downloadedTrackIds.value).isNotEmpty()) enqueue(login, key)
     }
 
     /** Downloads what [key] still misses (a download cut short, tracks that could not be fetched before). */
-    fun resume(key: String) {
+    suspend fun resume(key: String, login: AccountSession = currentLogin()) {
+        login.checkCurrent()
         val kept = collections.get(key) ?: return
-        if (OfflineRules.missing(kept, downloads.downloadedTrackIds.value).isNotEmpty()) enqueue(key)
+        if (OfflineRules.missing(kept, downloads.downloadedTrackIds.value).isNotEmpty()) enqueue(login, key)
     }
 
     // region One track at a time
@@ -95,7 +106,7 @@ class OfflineDownloads @Inject constructor(
     fun trackState(trackId: String): Flow<TrackOfflineState> = combine(
         collections.all.map { list -> list.firstOrNull { it.isSingles } },
         downloads.downloadedTrackIds,
-        workManager.getWorkInfosForUniqueWorkFlow(workName(OfflineCollection.SINGLES_KEY))
+        jobs.infos(workName(OfflineCollection.SINGLES_KEY))
     ) { singles, onDevice, infos ->
         OfflineRules.trackState(trackId, onDevice, singles, singlesRunning = isWorkActive(infos))
     }.distinctUntilChanged()
@@ -106,10 +117,12 @@ class OfflineDownloads @Inject constructor(
      */
     suspend fun downloadTrack(track: TrackDetailsDto) {
         if (track.isRadio || track.isLocal || track.idString.isEmpty()) return
+        val login = currentLogin()
+        val replace = !jobs.running(login, workName(OfflineCollection.SINGLES_KEY))
+        login.checkCurrent()
         val singles = collections.get(OfflineCollection.SINGLES_KEY)
-        val replace = !isWorkRunning(OfflineCollection.SINGLES_KEY)
         if (singles?.trackIds?.contains(track.idString) == true) {
-            enqueue(OfflineCollection.SINGLES_KEY, replace = replace)
+            enqueue(login, OfflineCollection.SINGLES_KEY, replace = replace)
             return
         }
         // The newest first, as in "Скачанные"
@@ -118,9 +131,10 @@ class OfflineDownloads @Inject constructor(
                 OfflineCollection.SINGLES_KEY,
                 context.getString(R.string.offline_singles_title),
                 tracks = listOf(track) + singles?.tracks.orEmpty()
-            )
+            ),
+            login::current
         )
-        enqueue(OfflineCollection.SINGLES_KEY, replace = replace)
+        enqueue(login, OfflineCollection.SINGLES_KEY, replace = replace)
     }
 
     /**
@@ -128,94 +142,95 @@ class OfflineDownloads @Inject constructor(
      * its file goes unless something else keeps it — then [RemoveOutcome] says what.
      */
     suspend fun removeTrackFromDevice(trackId: String): RemoveOutcome {
+        val login = AccountSession.local(authRepository)
         val singles = collections.get(OfflineCollection.SINGLES_KEY)
         if (singles != null && trackId in singles.trackIds) {
             // The track may be the one downloading now: the work stops and goes on with the rest
-            workManager.cancelUniqueWork(workName(OfflineCollection.SINGLES_KEY))
+            jobs.cancel(login, workName(OfflineCollection.SINGLES_KEY))
             val rest = singles.tracks.filterNot { it.idString == trackId }
-            if (rest.isEmpty()) collections.remove(OfflineCollection.SINGLES_KEY)
+            if (rest.isEmpty()) collections.remove(OfflineCollection.SINGLES_KEY, login::current)
             else {
-                collections.save(singles.copy(tracks = rest))
+                collections.save(singles.copy(tracks = rest), login::current)
                 if (OfflineRules.missing(singles.copy(tracks = rest), downloads.downloadedTrackIds.value).isNotEmpty()) {
-                    enqueue(OfflineCollection.SINGLES_KEY, replace = true)
+                    enqueue(login, OfflineCollection.SINGLES_KEY, replace = true)
                 }
             }
         }
-        val outcome = OfflineRules.removeOutcome(
-            inKeptCollection = trackId in collections.keptTrackIds(),
-            // A like from before auto-download was on is not fetched again: it may go
-            liked = library.likedTracks.value.any { it.idString == trackId } &&
-                autoDownloadBaseline.get()?.contains(trackId) != true,
-            autoDownloadLiked = settings.autoDownloadLikedTracks.first()
-        )
-        if (outcome == RemoveOutcome.REMOVED) {
-            runCatching { downloads.removeTrack(trackId) }.onFailure { Log.w(TAG, "Not removed: $trackId", it) }
-        }
-        return outcome
+        val auto = settings.autoDownloadLikedTracks.first()
+        val liked = trackId in library.likedIds.value && autoDownloadBaseline.get()?.contains(trackId) != true
+        return deleteUnkept(listOf(trackId), login, keepLikes = auto && liked)
     }
 
     // endregion
 
     /** "Очистить": every download is gone, so no playlist is kept any more. */
-    suspend fun forgetAll() {
-        collections.all.value.forEach { workManager.cancelUniqueWork(workName(it.key)) }
-        collections.clear()
+    suspend fun clearMusic(login: AccountSession, candidates: Collection<String>) {
+        login.checkCurrent()
+        collections.ensureLoaded()
+        login.checkCurrent()
+        val ids = candidates + collections.keptTrackIds()
+        jobs.discard(login)
+        login.checkCurrent()
+        clearProgress()
+        collections.clear(login::current)
+        deleteUnkept(ids, login, keepLikes = false)
     }
 
     /** What the button of [key] shows: nothing, "3 из 34", or done with the size on the device. */
     fun state(key: String): Flow<OfflineState> = combine(
         collections.all.map { list -> list.firstOrNull { it.key == key } },
         downloads.downloadedTrackIds,
-        workManager.getWorkInfosForUniqueWorkFlow(workName(key))
+        jobs.infos(workName(key))
     ) { collection, downloaded, infos ->
         val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
         val bytes = collection?.let { downloads.sizeOf(it.trackIds) } ?: 0L
         OfflineRules.stateOf(collection, running != null, running?.progress?.getString(CollectionDownloadWorker.KEY_CURRENT), downloaded, bytes)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
-    private suspend fun deleteUnkept(candidates: Collection<String>) {
-        val active = authRepository.getActiveAccount()
-        val activeFolder = active?.folderName
-        val liked = library.likedTracks.value.mapTo(mutableSetOf()) { it.idString }
-        val otherAccountLikes = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            authRepository.getAllAccounts()
-                .filter { it.uid != active?.uid }
-                .flatMapTo(mutableSetOf()) { other -> cacheManager.loadLikedTracks(other.folderName).map { it.idString } }
-        }
-        val otherAccountKept = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            collections.allKeptTrackIdsExcept(activeFolder)
-        }
-        val stillKept = OfflineRules.kept(collections.all.value, liked) + otherAccountLikes + otherAccountKept
-        OfflineRules.toDelete(candidates, stillKept).forEach { id ->
-            runCatching { downloads.removeTrack(id) }.onFailure { Log.w(TAG, "Not removed: $id", it) }
+    /** All routes to physical removal consult the other profiles, including single-track downloads. */
+    private suspend fun deleteUnkept(
+        candidates: Collection<String>,
+        login: AccountSession,
+        keepLikes: Boolean = true
+    ): RemoveOutcome {
+        login.checkCurrent()
+        return try {
+            collections.withOwners(login.folder) { own, others ->
+                val otherLikes = authRepository.getAllAccounts().filter { it.folderName != login.folder }
+                    .flatMapTo(mutableSetOf()) { cacheManager.retainedLikes(it.folderName) }
+                var outcome = RemoveOutcome.REMOVED
+                for (id in candidates.distinct()) {
+                    login.checkCurrent()
+                    outcome = OfflineRules.removeOutcome(
+                        inKeptCollection = id in own || id in others,
+                        liked = id in otherLikes || (keepLikes && id in library.likedIds.value),
+                        autoDownloadLiked = true
+                    )
+                    if (outcome == RemoveOutcome.REMOVED) {
+                        downloads.removeTrack(id) { login.current() && (!keepLikes || id !in library.likedIds.value) }
+                    }
+                }
+                outcome
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Log.w(TAG, "Offline ownership unavailable, keeping files")
+            RemoveOutcome.KEPT_BY_COLLECTION
         }
     }
 
     private fun isWorkActive(infos: List<WorkInfo>): Boolean =
         infos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
 
-    private suspend fun isWorkRunning(key: String): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        runCatching {
-            isActivelyRunningWork(workManager.getWorkInfosForUniqueWork(workName(key)).get().map { it.state })
-        }.getOrDefault(false)
-    }
-
-    private fun enqueue(key: String, replace: Boolean = false) {
-        val request = OneTimeWorkRequestBuilder<CollectionDownloadWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
-            .setInputData(workDataOf(CollectionDownloadWorker.KEY_COLLECTION to key))
-            .build()
+    private suspend fun enqueue(login: AccountSession, key: String, replace: Boolean = false) {
         val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
-        workManager.enqueueUniqueWork(workName(key), policy, request)
+        jobs.enqueue(login, workName(key), policy)
     }
 
     companion object {
         private const val TAG = "OfflineDownloads"
-        fun workName(key: String) = "download_collection_$key"
+        fun workName(key: String) = DownloadJobs.COLLECTION + key
     }
 }
 
@@ -230,14 +245,16 @@ class OfflineSync @Inject constructor(
     private val playlists: UserPlaylistsRepository
 ) {
     suspend fun refreshAll() {
+        val login = offline.currentLogin()
         for (kept in collections.all.value) {
             try {
+                login.checkCurrent()
                 if (!kept.isAlbum) {
                     // The user's own playlists and the saved ones of other people
                     val playlist = (playlists.playlists.value + playlists.saved.value).firstOrNull { OfflineCollection.keyOf(it) == kept.key }
-                    if (playlist != null) offline.sync(kept.key, playlist.title.orEmpty(), playlist.coverUri, playlists.tracks(playlist))
+                    if (playlist != null) offline.sync(kept.key, playlist.title.orEmpty(), playlist.coverUri, playlists.tracks(playlist), login)
                 }
-                offline.resume(kept.key)
+                offline.resume(kept.key, login)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -116,6 +116,10 @@ class AuthRepositoryImpl @Inject constructor(
     private val _allAccounts = MutableStateFlow<List<UserAccount>>(emptyList())
     override val allAccounts: StateFlow<List<UserAccount>> = _allAccounts.asStateFlow()
 
+    @Volatile
+    override var sessionGeneration = 0L
+        private set
+
     private val _activeAccount = MutableStateFlow<UserAccount?>(null)
     override val activeAccount: StateFlow<UserAccount?> = _activeAccount.asStateFlow()
 
@@ -231,6 +235,7 @@ class AuthRepositoryImpl @Inject constructor(
         persistAccounts(currentAccounts)
 
         _allAccounts.value = currentAccounts.sortedByDescending { it.lastActiveTimestamp }
+        sessionGeneration++
         _activeAccount.value = active
         _isAuthorized.value = true
     }
@@ -285,6 +290,7 @@ class AuthRepositoryImpl @Inject constructor(
         persistAccounts(currentAccounts)
 
         _allAccounts.value = currentAccounts.sortedByDescending { it.lastActiveTimestamp }
+        if (_activeAccount.value?.uid != updated.uid || getToken() != updated.token) sessionGeneration++
         _activeAccount.value = updated
         _isAuthorized.value = true
     }
@@ -363,6 +369,7 @@ class AuthRepositoryImpl @Inject constructor(
         persistAccounts(currentAccounts)
 
         _allAccounts.value = currentAccounts.sortedByDescending { it.lastActiveTimestamp }
+        sessionGeneration++
         _activeAccount.value = target
         _isAuthorized.value = target.token.isNotEmpty()
         return true
@@ -396,6 +403,7 @@ class AuthRepositoryImpl @Inject constructor(
 
         persistAccounts(currentAccounts)
         _allAccounts.value = currentAccounts.sortedByDescending { it.lastActiveTimestamp }
+        if (_activeAccount.value?.uid == uid) sessionGeneration++
         _activeAccount.value = newActive
         _isAuthorized.value = newActive != null && newActive.token.isNotEmpty()
         return removed
@@ -412,6 +420,7 @@ class AuthRepositoryImpl @Inject constructor(
 
         _defaultAccountUid.value = null
         _allAccounts.value = emptyList()
+        sessionGeneration++
         _activeAccount.value = null
         _isAuthorized.value = false
     }

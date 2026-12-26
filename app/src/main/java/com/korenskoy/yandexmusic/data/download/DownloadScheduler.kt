@@ -1,22 +1,17 @@
 package com.korenskoy.yandexmusic.data.download
 
-import kotlinx.coroutines.Dispatchers
+import android.content.Context
+import androidx.work.ExistingWorkPolicy
+import androidx.work.WorkInfo
+import com.korenskoy.yandexmusic.data.network.NetworkMonitor
+import com.korenskoy.yandexmusic.domain.model.UserAccount
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
-import java.util.UUID
-import com.korenskoy.yandexmusic.data.network.NetworkMonitor
-import android.content.Context
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -68,14 +63,14 @@ fun queueStateOf(states: List<WorkInfo.State>, connected: Boolean = false): Down
 /** Schedules offline downloads in WorkManager (they survive the app being closed). */
 @Singleton
 class DownloadScheduler @Inject constructor(
-    @param:ApplicationContext private val context: Context,
-    private val network: NetworkMonitor
+    @ApplicationContext context: Context,
+    network: NetworkMonitor,
+    auth: AuthRepository
 ) {
-    private val workManager get() = WorkManager.getInstance(context)
+    private val jobs = DownloadJobs(context, auth)
 
     /** True while the "download all liked" job is queued or running. */
-    val isDownloadingAll: Flow<Boolean> = WorkManager.getInstance(context)
-        .getWorkInfosForUniqueWorkFlow(ALL_WORK)
+    val isDownloadingAll: Flow<Boolean> = jobs.infos(DownloadJobs.ALL)
         .map { infos -> infos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED } }
 
     /**
@@ -83,7 +78,7 @@ class DownloadScheduler @Inject constructor(
      * job that cannot start yet (no network) can still be dismissed.
      */
     val downloadAllState: Flow<DownloadQueueState> = combine(
-        WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(ALL_WORK),
+        jobs.infos(DownloadJobs.ALL),
         network.isConnectedFlow
     ) { infos, connected -> queueStateOf(infos.map { it.state }, connected) }
 
@@ -91,77 +86,39 @@ class DownloadScheduler @Inject constructor(
      * Each finished «Скачать всю коллекцию» with tracks that could not be downloaded: said once, so the listener
      * knows why the count stops short of the collection.
      */
-    val downloadAllOutcomes: Flow<DownloadOutcome> = WorkManager.getInstance(context)
-        .getWorkInfosForUniqueWorkFlow(ALL_WORK)
-        .newSucceededOutcomes()
+    val downloadAllOutcomes: Flow<DownloadOutcome> = jobs.observe(DownloadJobs.ALL) { it.newSucceededOutcomes() }
 
     /** True while saved tracks are being re-downloaded in a better quality. */
-    val isUpgradingQuality: Flow<Boolean> = WorkManager.getInstance(context)
-        .getWorkInfosForUniqueWorkFlow(UPGRADE_WORK)
+    val isUpgradingQuality: Flow<Boolean> = jobs.infos(DownloadJobs.UPGRADE)
         .map { infos -> infos.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED } }
 
-    suspend fun isDownloadAllActivelyRunning(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            isActivelyRunningWork(workManager.getWorkInfosForUniqueWork(ALL_WORK).get().map { it.state })
-        }.getOrDefault(false)
-    }
+    suspend fun isDownloadAllActivelyRunning(): Boolean =
+        jobs.capture()?.let { jobs.running(it, DownloadJobs.ALL) } ?: false
 
     suspend fun downloadAllLiked(replaceIfNotRunning: Boolean = true) {
-        val request = OneTimeWorkRequestBuilder<LikedTracksDownloadWorker>()
-            .setConstraints(constraints())
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
-        val isRunning = isDownloadAllActivelyRunning()
-        val policy = enqueuePolicyForAllWork(isRunning = isRunning, replaceIfNotRunning = replaceIfNotRunning)
-        workManager.enqueueUniqueWork(ALL_WORK, policy, request)
+        val login = jobs.capture() ?: return
+        val policy = enqueuePolicyForAllWork(jobs.running(login, DownloadJobs.ALL), replaceIfNotRunning)
+        jobs.enqueue(login, DownloadJobs.ALL, policy)
     }
 
-    /** Re-downloads saved liked tracks the server now offers in a better quality. */
-    /** "Скачивать избранное": the tracks liked after it was switched on, not yet on the device. */
-    fun downloadNewLikes() {
-        val request = OneTimeWorkRequestBuilder<LikedTracksDownloadWorker>()
-            .setConstraints(constraints())
-            .setInputData(workDataOf(LikedTracksDownloadWorker.KEY_NEW_LIKES to true))
-            .build()
-        // A like made while it runs is taken by the next run
-        workManager.enqueueUniqueWork(NEW_LIKES_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    /** A like made while the worker runs is taken by the next pass. */
+    suspend fun downloadNewLikes(login: AccountSession) {
+        jobs.enqueue(login, DownloadJobs.NEW, ExistingWorkPolicy.APPEND_OR_REPLACE)
     }
 
     suspend fun upgradeDownloadedQuality() {
-        val request = OneTimeWorkRequestBuilder<LikedTracksDownloadWorker>()
-            .setConstraints(constraints())
-            .setInputData(workDataOf(LikedTracksDownloadWorker.KEY_UPGRADE to true))
-            .build()
-        workManager.enqueueUniqueWork(UPGRADE_WORK, ExistingWorkPolicy.KEEP, request)
+        val login = jobs.capture() ?: return
+        jobs.enqueue(login, DownloadJobs.UPGRADE, ExistingWorkPolicy.KEEP)
     }
 
     suspend fun downloadTrack(trackId: String) {
-        val request = OneTimeWorkRequestBuilder<LikedTracksDownloadWorker>()
-            .setConstraints(constraints())
-            .setInputData(workDataOf(LikedTracksDownloadWorker.KEY_TRACK_ID to trackId))
-            .addTag(TRACK_WORK_TAG)
-            .build()
-        workManager.enqueueUniqueWork("$TRACK_WORK_PREFIX$trackId", ExistingWorkPolicy.KEEP, request)
+        val login = jobs.capture() ?: return
+        jobs.enqueue(login, DownloadJobs.TRACK + trackId, ExistingWorkPolicy.KEEP)
     }
 
-    fun cancelAll() {
-        workManager.cancelUniqueWork(ALL_WORK)
-        workManager.cancelUniqueWork(UPGRADE_WORK)
-        workManager.cancelUniqueWork(NEW_LIKES_WORK)
-        workManager.cancelAllWorkByTag(TRACK_WORK_TAG)
-    }
+    fun cancelAll() = jobs.cancelLikes()
 
-    // Free space is checked against the actual target drive (internal/SD/USB) inside the worker,
-    // because WorkManager's setRequiresStorageNotLow checks only /data and blocks USB downloads on full head units.
-    private fun constraints(): Constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.CONNECTED)
-        .build()
-
-    private companion object {
-        const val ALL_WORK = "download_liked_tracks"
-        const val TRACK_WORK_PREFIX = "download_track_"
-        const val TRACK_WORK_TAG = "download_track"
-        const val UPGRADE_WORK = "upgrade_downloaded_quality"
-        const val NEW_LIKES_WORK = "download_new_likes"
-    }
+    internal suspend fun pause(account: UserAccount?) = jobs.pause(account)
+    internal suspend fun resume() = jobs.resume()
+    internal suspend fun discard(account: UserAccount) = jobs.discard(account)
 }

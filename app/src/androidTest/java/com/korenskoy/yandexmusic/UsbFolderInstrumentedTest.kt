@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.korenskoy.yandexmusic.data.download.CardStorage
@@ -86,8 +87,13 @@ class UsbFolderInstrumentedTest {
         // The system window, opened on the drive: the folder, "use this folder", "allow". A folder kept from an
         // earlier run is used as it is, without the window: the app asks only once
         if (!storage.state.value.usbChosen || !storage.state.value.usbAvailable) {
-            assertNotNull("The folder picker did not open on the drive", device.wait(Until.findObject(By.text("YandexMusicLite")), 15_000))
-            device.findObject(By.text("YandexMusicLite")).click()
+            // DocumentsUI can put the folder below the fold on a compact display.
+            val target = Until.findObject(By.text("YandexMusicLite"))
+            val folder = device.wait(target, 3_000)
+                ?: device.wait(Until.findObject(By.scrollable(true)), 12_000)
+                    ?.scrollUntil(Direction.DOWN, target)
+            assertNotNull("The folder picker did not open on the drive", folder)
+            checkNotNull(folder).click()
             device.wait(Until.findObject(By.textContains("USE THIS FOLDER").clickable(true)), 10_000)?.click()
                 ?: device.wait(Until.findObject(By.textContains("Use this folder")), 5_000)!!.click()
             (device.wait(Until.findObject(By.text("ALLOW")), 10_000) ?: device.wait(Until.findObject(By.text("Allow")), 5_000))!!.click()

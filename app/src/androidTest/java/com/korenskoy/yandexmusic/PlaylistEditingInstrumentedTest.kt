@@ -207,16 +207,16 @@ class PlaylistEditingInstrumentedTest {
             } else emptyList()
         )
 
-        override suspend fun getUserPlaylists(userId: String) = ResponseWrapper(result = listOf(dto(false)))
+        override suspend fun getUserPlaylists(userId: String, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?) = ResponseWrapper(result = listOf(dto(false)))
 
-        override suspend fun getUserPlaylist(userId: String, kind: String): ResponseWrapper<UserPlaylistDto> {
+        override suspend fun getUserPlaylist(userId: String, kind: String, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<UserPlaylistDto> {
             playlistCalls++
             return ResponseWrapper(result = dto(true))
         }
 
         override suspend fun getTracksMetadata(trackIds: List<String>) = ResponseWrapper(result = trackIds.map { track(it) })
 
-        override suspend fun changePlaylist(userId: String, kind: String, diff: String, revision: Int): ResponseWrapper<UserPlaylistDto> {
+        override suspend fun changePlaylist(userId: String, kind: String, diff: String, revision: Int, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<UserPlaylistDto> {
             if (failChanges) throw IllegalStateException("HTTP 500")
             check(revision == this.revision) { "wrong revision" }
             diffs += diff to revision
@@ -235,24 +235,24 @@ class PlaylistEditingInstrumentedTest {
             return ResponseWrapper(result = dto(false))
         }
 
-        override suspend fun createPlaylist(userId: String, title: String, visibility: String): ResponseWrapper<UserPlaylistDto> {
+        override suspend fun createPlaylist(userId: String, title: String, visibility: String, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<UserPlaylistDto> {
             createdTitle = title
             return ResponseWrapper(result = UserPlaylistDto(kind = JsonPrimitive(1010), title = title, revision = 1))
         }
 
-        override suspend fun renamePlaylist(userId: String, kind: String, title: String): ResponseWrapper<UserPlaylistDto> {
+        override suspend fun renamePlaylist(userId: String, kind: String, title: String, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<UserPlaylistDto> {
             this.title = title
             revision++
             return ResponseWrapper(result = dto(false))
         }
 
-        override suspend fun setPlaylistVisibility(userId: String, kind: String, value: String): ResponseWrapper<UserPlaylistDto> {
+        override suspend fun setPlaylistVisibility(userId: String, kind: String, value: String, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<UserPlaylistDto> {
             visibility = value
             revision++
             return ResponseWrapper(result = dto(false).copy(visibility = value))
         }
 
-        override suspend fun deletePlaylist(userId: String, kind: String): ResponseWrapper<JsonElement> =
+        override suspend fun deletePlaylist(userId: String, kind: String, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<JsonElement> =
             ResponseWrapper(result = JsonPrimitive("ok"))
     }
 }

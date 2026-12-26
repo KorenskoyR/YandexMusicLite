@@ -6,6 +6,9 @@ import com.korenskoy.yandexmusic.data.cache.CacheDatabase
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.ArtistDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.repository.PendingPlaylistAdd
+import com.korenskoy.yandexmusic.data.repository.PendingPlaylistAdds
+import com.korenskoy.yandexmusic.data.repository.PendingReaction
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -46,6 +49,35 @@ class PlaylistCacheInstrumentedTest {
         db.query("SELECT COUNT(*) FROM tracks WHERE id IN (${ids.joinToString { "'$it'" }})").use {
             it.moveToFirst()
             return it.getInt(0)
+        }
+    }
+
+    @Test
+    fun clearingDownloadsPreservesBothOutboxesAndRollsBackOnFailure() = runBlocking {
+        val db = CacheDatabase.get(context).openHelper.writableDatabase
+        val owner = owners.first()
+        val add = PendingPlaylistAdds.save(PendingPlaylistAdd("1003", track("222")))
+        val reaction = PendingReaction("222", PendingReaction.Kind.LIKE).saved
+        for (profile in owners.take(2)) {
+            cache.saveRecentTrackIds(profile, listOf("222"))
+            cache.savePendingPlaylistAdds(profile, listOf(add))
+            cache.savePendingReactions(profile, listOf(reaction))
+        }
+        db.execSQL("CREATE TRIGGER reject_cleanup BEFORE DELETE ON list_items " +
+            "WHEN OLD.owner='cache_test_a' BEGIN SELECT RAISE(ABORT, 'test'); END")
+        try {
+            assertFalse(cache.clearUserCache(owner, preservePartHearts = true))
+            assertEquals(listOf("222"), cache.loadRecentTrackIds(owner))
+        } finally {
+            db.execSQL("DROP TRIGGER reject_cleanup")
+        }
+        assertTrue(cache.clearUserCache(owner, preservePartHearts = true))
+        val fresh = PlaylistCacheManager(context, json)
+        assertTrue(fresh.loadRecentTrackIds(owner).isEmpty())
+        assertEquals(listOf("222"), fresh.loadRecentTrackIds(owners[1]))
+        for (profile in owners.take(2)) {
+            assertEquals(listOf(add), fresh.loadPendingPlaylistAdds(profile))
+            assertEquals(listOf(reaction), fresh.loadPendingReactions(profile))
         }
     }
 

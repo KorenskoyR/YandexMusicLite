@@ -224,13 +224,16 @@ class TrackDownloadManager(
         url: String,
         quality: TrackPreloadManager.StreamQuality? = null,
         replace: Boolean = false,
+        stillRequested: () -> Boolean = { true },
         onTemporaryFailure: () -> Unit = {}
     ): Boolean {
         // One download per track: several jobs may want it at once (all liked, the like just given, a playlist,
         // the quality upgrade), and they would write the same temporary file together. The others wait and
         // find the finished file.
         // The locks stay in the map: dropping one while a job is about to take it would let two in again
-        return trackLocks.getOrPut(trackId) { Mutex() }.withLock { downloadNow(trackId, url, quality, replace, onTemporaryFailure) }
+        return trackLocks.getOrPut(trackId) { Mutex() }.withLock {
+            stillRequested() && downloadNow(trackId, url, quality, replace, stillRequested, onTemporaryFailure)
+        }
     }
 
     private val trackLocks = ConcurrentHashMap<String, Mutex>()
@@ -305,6 +308,7 @@ class TrackDownloadManager(
         url: String,
         quality: TrackPreloadManager.StreamQuality?,
         replace: Boolean,
+        stillRequested: () -> Boolean,
         onTemporaryFailure: () -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         if (!replace && isTrackDownloaded(trackId)) return@withContext true
@@ -319,9 +323,10 @@ class TrackDownloadManager(
         val tempFile = File(dir, "$trackId.tmp")
 
         fun failed(error: Exception, temporary: Boolean): Boolean {
+            tempFile.delete()
+            if (!stillRequested()) return false
             if (temporary) onTemporaryFailure()
             Log.w("TrackDownloadManager", "Download failed: ${error.javaClass.simpleName}")
-            tempFile.delete()
             _lastError.value = error.message
             return false
         }
@@ -332,6 +337,7 @@ class TrackDownloadManager(
         val cleanUrl = if (encrawKey != null) url.substringBefore("#encraw_key=") else url
 
         try {
+            if (!stillRequested()) return@withContext false
             val request = Request.Builder().url(cleanUrl).build()
             val ctx = currentCoroutineContext()
             val call = okHttpClient.newCall(request)
@@ -347,7 +353,8 @@ class TrackDownloadManager(
                         val expectedLength = body.contentLength()
                         val rawStream = body.byteStream()
                         val inputStream = if (encrawKey != null) EncrawDecryptor.wrapInputStream(rawStream, encrawKey) else rawStream
-                        usb?.put(usbName(trackId)) { out ->
+                        if (!stillRequested()) return@use false
+                        usb?.put(usbName(trackId), stillRequested = stillRequested) { out ->
                             inputStream.use { input ->
                                 BufferedOutputStream(
                                     CardStorage.encrypting(key, BufferedOutputStream(out, WRITE_BUFFER_BYTES)),
@@ -362,7 +369,7 @@ class TrackDownloadManager(
                 } finally {
                     cancelHandle?.dispose()
                 }
-                if (!written) return@withContext false
+                if (!written || !stillRequested()) return@withContext false
                 val qualityFile = File(tracksDir, "$trackId.quality")
                 if (quality != null) qualityFile.writeText("${quality.codec}:${quality.bitrateKbps}") else qualityFile.delete()
                 internalFile(trackId).delete()
@@ -399,7 +406,8 @@ class TrackDownloadManager(
                 cancelHandle?.dispose()
             }
 
-            if (!isSuccess) {
+            ctx.ensureActive()
+            if (!isSuccess || !stillRequested()) {
                 tempFile.delete()
                 return@withContext false
             }
@@ -430,8 +438,9 @@ class TrackDownloadManager(
         }
     }
 
-    suspend fun removeTrack(trackId: String) = withContext(Dispatchers.IO) {
+    suspend fun removeTrack(trackId: String, current: () -> Boolean = { true }) = withContext(Dispatchers.IO) {
         trackLocks.getOrPut(trackId) { Mutex() }.withLock {
+            if (!current()) return@withLock
             var removed = usbFiles[trackId]?.let { usb?.delete(it.uri) } == true
             for (dir in listOfNotNull(tracksDir, cardDir())) {
                 File(dir, "$trackId.quality").delete()

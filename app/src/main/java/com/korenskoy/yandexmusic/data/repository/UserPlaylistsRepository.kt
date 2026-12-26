@@ -7,12 +7,15 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
 import android.util.Log
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,29 +58,49 @@ class UserPlaylistsRepository @Inject constructor(
     val pendingAdds: StateFlow<List<PendingPlaylistAdd>> = _pendingAdds.asStateFlow()
     private var loadedFolder: String? = null
 
-    private val activeFolder: String
-        get() = authRepository.getActiveAccount()?.folderName ?: "default"
+    internal fun activeSession(): AccountSession? =
+        libraryRepository.session()?.takeIf { it.folder == authRepository.getActiveAccount()?.folderName }
 
-    /** Shows the cached list instantly; reloads only for a new account. */
+    internal fun canQueue(error: Exception): Boolean = error is IOException || (error is HttpException && retryLater(error))
+
+    private fun session(): AccountSession = activeSession() ?: throw CancellationException("No active account")
+
+    private suspend inline fun <T> edit(
+        login: AccountSession = session(),
+        action: (AccountSession) -> T
+    ): T = mutex.withLock {
+        login.checkCurrent()
+        try {
+            action(login)
+        } finally {
+            login.checkCurrent()
+        }
+    }
+
     suspend fun loadCached() {
-        val folder = activeFolder
+        val login = libraryRepository.session() ?: return
+        val folder = login.folder
         if (loadedFolder == folder) return
+        val own = cacheManager.loadUserPlaylists(folder)
+        val saved = cacheManager.loadSavedPlaylists(folder)
+        val pending = loadPending(folder) ?: return
+        if (!login.current() || loadedFolder == folder) return
+        _playlists.value = own
+        _saved.value = saved
+        _pendingAdds.value = pending
         loadedFolder = folder
-        _playlists.value = cacheManager.loadUserPlaylists(folder)
-        _saved.value = cacheManager.loadSavedPlaylists(folder)
-        _pendingAdds.value = loadPending(folder)
     }
 
     /**
      * Both lists from the server; one failing keeps its last copy and does not stop the other.
      * @return true when the user's own list was updated from the server.
      */
-    suspend fun refresh(): Boolean = mutex.withLock {
-        val folder = activeFolder
+    suspend fun refresh(): Boolean = edit { login ->
+        val folder = login.folder
         val own = try {
-            val list = api.getUserPlaylists(libraryRepository.resolveUid()).result.orEmpty()
+            val list = api.getUserPlaylists(login.uid, login).result.orEmpty()
                 .filter { it.kindString.isNotEmpty() && it.kindString != LIKED_KIND }
-            if (activeFolder != folder) return false // account switched meanwhile
+            if (!login.current()) return false // account switched meanwhile
             if (list != _playlists.value || loadedFolder != folder) {
                 _playlists.value = list
                 cacheManager.saveUserPlaylists(folder, list)
@@ -91,10 +114,10 @@ class UserPlaylistsRepository @Inject constructor(
             false
         }
         try {
-            val saved = api.getLikedPlaylists(libraryRepository.resolveUid()).result.orEmpty()
+            val saved = api.getLikedPlaylists(login.uid, login).result.orEmpty()
                 .mapNotNull { it.playlist?.takeIf { p -> p.kindString.isNotEmpty() && p.ownerUid != null }?.copy(tracks = emptyList()) }
                 .distinctBy { savedKey(it) }
-            if (activeFolder == folder && saved != _saved.value) {
+            if (login.current() && saved != _saved.value) {
                 _saved.value = saved
                 cacheManager.saveSavedPlaylists(folder, saved)
             }
@@ -122,15 +145,21 @@ class UserPlaylistsRepository @Inject constructor(
      * throws only when nothing was ever saved for this playlist.
      */
     suspend fun tracks(playlist: UserPlaylistDto): List<TrackDetailsDto> {
-        val folder = activeFolder
+        val origin = activeSession() ?: return emptyList()
         val kind = cacheKind(playlist)
-        cacheManager.loadPlaylistTracks(folder, kind, playlist.revision).takeIf { it.isNotEmpty() }?.let { return it }
+        val cached = cacheManager.loadPlaylistTracks(origin.folder, kind, playlist.revision)
+        origin.checkCurrent()
+        if (cached.isNotEmpty()) return cached
+        val owner = playlist.ownerUid ?: libraryRepository.resolveUid(origin)
+        val login = if (playlist.ownerUid == null) origin.resolved(owner) else origin
+        val folder = login.folder
 
         val key = "$folder|$kind"
         val existing = inFlightTracks[key]
         val deferred = existing ?: fetchScope.async {
             try {
-                val full = api.getUserPlaylist(playlist.ownerUid ?: libraryRepository.resolveUid(), playlist.kindString).result ?: return@async emptyList()
+                val full = api.getUserPlaylist(owner, playlist.kindString, login).result ?: return@async emptyList()
+                login.checkCurrent()
                 val tracks = resolveTracks(folder, full, kind)
                 if (tracks.isNotEmpty()) cacheManager.savePlaylistTracks(folder, kind, full.revision, tracks)
                 tracks
@@ -147,7 +176,7 @@ class UserPlaylistsRepository @Inject constructor(
         }.let { created ->
             inFlightTracks.putIfAbsent(key, created)?.also { created.cancel() } ?: created
         }
-        return deferred.await()
+        return deferred.await().also { login.checkCurrent() }
     }
 
     /** Track metadata of a playlist fetched with its track list: cached for that revision, else embedded + fetched. */
@@ -161,21 +190,20 @@ class UserPlaylistsRepository @Inject constructor(
 
     // region Editing. Each call needs the network and throws on failure; the cache changes only on success.
 
-    suspend fun create(title: String): UserPlaylistDto = mutex.withLock {
-        val folder = activeFolder
-        val created = api.createPlaylist(libraryRepository.resolveUid(), title.trim()).result
+    suspend fun create(title: String, login: AccountSession = session()): UserPlaylistDto = edit(login) {
+        val created = api.createPlaylist(login.uid, title.trim(), session = login).result
             ?: error("Empty create response")
-        if (activeFolder == folder) {
-            publish(folder, listOf(created.copy(tracks = emptyList())) + _playlists.value)
+        if (login.current()) {
+            publish(login, listOf(created.copy(tracks = emptyList())) + _playlists.value)
         }
         created
     }
 
-    suspend fun rename(playlist: UserPlaylistDto, title: String): Unit = mutex.withLock {
-        val folder = activeFolder
+    suspend fun rename(playlist: UserPlaylistDto, title: String): Unit = edit { login ->
+        val folder = login.folder
         val kind = playlist.kindString
-        val renamed = api.renamePlaylist(libraryRepository.resolveUid(), kind, title.trim()).result
-        if (activeFolder != folder) return@withLock
+        val renamed = api.renamePlaylist(login.uid, kind, title.trim(), login).result
+        if (!login.current()) return@edit
         val current = _playlists.value.firstOrNull { it.kindString == kind } ?: playlist
         val updated = current.copy(
             title = renamed?.title ?: title.trim(),
@@ -186,113 +214,146 @@ class UserPlaylistsRepository @Inject constructor(
             cacheManager.loadPlaylistTracks(folder, kind, current.revision).takeIf { it.isNotEmpty() }
                 ?.let { cacheManager.savePlaylistTracks(folder, kind, updated.revision, it) }
         }
-        replace(folder, updated)
+        replace(login, updated)
     }
 
-    suspend fun delete(playlist: UserPlaylistDto): Unit = mutex.withLock {
-        val folder = activeFolder
+    suspend fun delete(playlist: UserPlaylistDto): Unit = edit { login ->
+        val folder = login.folder
         val kind = playlist.kindString
-        api.deletePlaylist(libraryRepository.resolveUid(), kind)
-        if (activeFolder != folder) return@withLock
-        publish(folder, _playlists.value.filterNot { it.kindString == kind })
+        api.deletePlaylist(login.uid, kind, login)
+        if (!login.current()) return@edit
+        publish(login, _playlists.value.filterNot { it.kindString == kind })
         cacheManager.deletePlaylistTracks(folder, kind)
     }
 
     /** Adds [track] to the top of [playlist], like the official app. */
-    suspend fun addTrack(playlist: UserPlaylistDto, track: TrackDetailsDto): AddTrackResult = mutex.withLock {
-        val folder = activeFolder
-        val uid = libraryRepository.resolveUid()
-        val kind = playlist.kindString
-        // The current server version: exact positions and revision, so an edit from another device is not lost
-        val fresh = api.getUserPlaylist(uid, kind).result ?: error("Empty playlist response")
-        if (fresh.tracks.any { it.trackId == track.idString }) return@withLock AddTrackResult.ALREADY_THERE
+    suspend fun addTrack(playlist: UserPlaylistDto, track: TrackDetailsDto, login: AccountSession = session()): AddTrackResult =
+        insert(login, playlist.kindString, track)
+
+    private suspend fun insert(login: AccountSession, kind: String, track: TrackDetailsDto): AddTrackResult = edit(login) {
+        val folder = login.folder
+        val uid = login.uid
+        val fresh = api.getUserPlaylist(uid, kind, login).result ?: throw IOException("Missing playlist")
+        login.checkCurrent()
+        val wrongOwner = uid != "me" && fresh.ownerUid != null && fresh.ownerUid != uid
+        if (fresh.kindString != kind || wrongOwner) {
+            throw IOException("Unexpected playlist")
+        }
+        if (fresh.tracks.any { it.trackId == track.idString }) return@edit AddTrackResult.ALREADY_THERE
+        if (fresh.trackCount > fresh.tracks.size || fresh.tracks.any { it.trackId == null }) {
+            throw IOException("Incomplete playlist")
+        }
         val albumId = track.albumId
             ?: libraryRepository.fetchMetadata(listOf(track.idString)).firstOrNull()?.albumId
-            ?: error("No album for track ${track.idString}")
+            ?: throw IOException("Missing album metadata")
         val before = resolveTracks(folder, fresh)
-        val changed = api.changePlaylist(uid, kind, PlaylistDiff.insert(0, track.idString, albumId), fresh.revision).result
-        if (activeFolder == folder) applyTrackChange(folder, fresh, changed, listOf(track) + before)
+        login.checkCurrent()
+        val diff = PlaylistDiff.insert(0, track.idString, albumId)
+        val response = api.changePlaylist(uid, kind, diff, fresh.revision, login)
+        login.checkCurrent()
+        if (response.error?.name == "wrong-revision") throw IOException("Playlist changed")
+        if (response.error != null) throw PlaylistRefused()
+        val changed = response.result ?: throw IOException("Missing playlist edit response")
+        applyTrackChange(login, fresh, changed, listOf(track) + before)
         AddTrackResult.ADDED
     }
 
-    /** The user's playlists that have [trackId], as far as the saved copies know; the queued ones too. */
     suspend fun playlistsWith(trackId: String): Set<String> {
-        val folder = activeFolder
+        val login = activeSession() ?: return emptySet()
+        val folder = login.folder
         val saved = _playlists.value.filter { playlist ->
             cacheManager.loadPlaylistTracks(folder, playlist.kindString, playlist.revision).any { it.idString == trackId }
         }.map { it.kindString }
+        if (!login.current()) return emptySet()
         return (saved + _pendingAdds.value.filter { it.trackId == trackId }.map { it.kind }).toSet()
     }
 
     /** Keeps [track] for [playlist] until the connection is back: [flushPendingAdds] sends it. */
-    suspend fun queueAdd(playlist: UserPlaylistDto, track: TrackDetailsDto): Unit = pendingMutex.withLock {
-        val folder = activeFolder
-        val queue = PendingPlaylistAdds.add(loadPending(folder), PendingPlaylistAdd(playlist.kindString, track))
-        cacheManager.savePendingPlaylistAdds(folder, queue.map(PendingPlaylistAdds::save))
-        if (activeFolder == folder) _pendingAdds.value = queue
+    suspend fun queueAdd(
+        playlist: UserPlaylistDto,
+        track: TrackDetailsDto,
+        login: AccountSession = session()
+    ): Boolean = pendingMutex.withLock {
+        if (!login.current()) return@withLock false
+        val pending = loadPending(login.folder) ?: return@withLock false
+        val queue = PendingPlaylistAdds.add(pending, PendingPlaylistAdd(playlist.kindString, track))
+        savePending(login, queue)
     }
 
-    /** Sends what was added without a connection, oldest first; what still cannot go stays for the next time. */
-    suspend fun flushPendingAdds(): Unit = pendingMutex.withLock {
-        val folder = activeFolder
-        val queue = loadPending(folder)
-        if (queue.isEmpty()) return@withLock
-        loadCached()
-        // Without the list of playlists nothing can be told apart yet: the queue waits
-        val known = _playlists.value.takeIf { it.isNotEmpty() } ?: return@withLock
-        var left = queue
-        for (add in queue) {
-            if (activeFolder != folder) break
-            try {
-                // A playlist deleted meanwhile takes its queued tracks with it
-                known.firstOrNull { it.kindString == add.kind }?.let { addTrack(it, add.track) }
-            } catch (e: IOException) {
-                Log.w(TAG, "Still no connection for the queued playlist tracks", e)
-                break
-            } catch (e: HttpException) {
-                if (LibraryRepository.isRetryableHttpCode(e.code())) {
-                    Log.w(TAG, "Transient HTTP ${e.code()} for queued playlist tracks, keeping for retry")
+    private suspend fun savePending(login: AccountSession, queue: List<PendingPlaylistAdd>): Boolean {
+        if (!cacheManager.savePendingPlaylistAdds(login.folder, queue.map(PendingPlaylistAdds::save), login::current)) return false
+        if (!login.current()) return false
+        _pendingAdds.value = queue
+        return true
+    }
+
+    suspend fun flushPendingAdds(afterRefresh: Boolean = false) {
+        val login = libraryRepository.session() ?: return
+        pendingMutex.withLock {
+            if (!login.current()) return
+            val queue = loadPending(login.folder) ?: return
+            if (queue.isEmpty()) return
+            loadCached()
+            if (_playlists.value.isEmpty() && !afterRefresh) return
+            var left = queue
+            for (add in queue) {
+                if (!login.current()) break
+                try {
+                    // A partial local list says nothing about whether this playlist still exists.
+                    insert(login, add.kind, add.track)
+                } catch (_: IOException) {
+                    break
+                } catch (e: HttpException) {
+                    if (retryLater(e)) continue
+                } catch (e: CancellationException) {
+                    // The network observer outlives a login. Only abandon this pass on a switch.
+                    currentCoroutineContext().ensureActive()
+                    if (login.current()) throw e
+                    return
+                } catch (_: PlaylistRefused) {
+                    // Explicit application rejection. An ambiguous response is retried after a fresh read.
+                    if (!login.current()) break
+                } catch (_: IllegalArgumentException) {
                     break
                 }
-                Log.e(TAG, "Queued track ${add.trackId} refused (HTTP ${e.code()}) for playlist ${add.kind}", e)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // The server refused this one: sending it again will not help
-                Log.e(TAG, "Queued track ${add.trackId} refused for playlist ${add.kind}", e)
+                left = left - add
+                if (!savePending(login, left)) break
             }
-            left = left - add
         }
-        cacheManager.savePendingPlaylistAdds(folder, left.map(PendingPlaylistAdds::save))
-        if (activeFolder == folder) _pendingAdds.value = left
     }
 
-    private suspend fun loadPending(folder: String): List<PendingPlaylistAdd> =
-        cacheManager.loadPendingPlaylistAdds(folder).mapNotNull(PendingPlaylistAdds::parse)
+    /** Null means unreadable. Never replace an unavailable queue with an empty list. */
+    private suspend fun loadPending(folder: String): List<PendingPlaylistAdd>? = try {
+        cacheManager.loadPendingPlaylistAdds(folder).map {
+            PendingPlaylistAdds.parse(it) ?: throw IOException("Invalid playlist action")
+        }
+    } catch (_: IOException) {
+        Log.w(TAG, "Saved playlist additions unavailable")
+        null
+    }
 
-    /** Removes every occurrence of [trackId] from [playlist]. */
-    suspend fun removeTrack(playlist: UserPlaylistDto, trackId: String): Unit = mutex.withLock {
-        val folder = activeFolder
-        val uid = libraryRepository.resolveUid()
+    suspend fun removeTrack(playlist: UserPlaylistDto, trackId: String): Unit = edit { login ->
+        val folder = login.folder
+        val uid = login.uid
         val kind = playlist.kindString
-        val fresh = api.getUserPlaylist(uid, kind).result ?: error("Empty playlist response")
+        val fresh = api.getUserPlaylist(uid, kind, login).result ?: error("Empty playlist response")
         val positions = fresh.tracks.indices.filter { fresh.tracks[it].trackId == trackId }
         val after = resolveTracks(folder, fresh).filterNot { it.idString == trackId }
         val changed = if (positions.isEmpty()) null // already gone on the server
-        else api.changePlaylist(uid, kind, PlaylistDiff.delete(positions), fresh.revision).result
-        if (activeFolder == folder) applyTrackChange(folder, fresh, changed, after)
+        else api.changePlaylist(uid, kind, PlaylistDiff.delete(positions), fresh.revision, login).result
+        if (login.current()) applyTrackChange(login, fresh, changed, after)
     }
 
     /**
      * Puts the playlist's tracks in [newOrder]. [shownOrder] is the order the user started from: if the
      * playlist changed elsewhere meanwhile, nothing is saved and [PlaylistChangedException] is thrown.
      */
-    suspend fun reorder(playlist: UserPlaylistDto, shownOrder: List<String>, newOrder: List<String>): Unit = mutex.withLock {
+    suspend fun reorder(playlist: UserPlaylistDto, shownOrder: List<String>, newOrder: List<String>): Unit = edit { login ->
         require(newOrder.sorted() == shownOrder.sorted()) { "A new order must keep the same tracks" }
-        val folder = activeFolder
-        val uid = libraryRepository.resolveUid()
+        val folder = login.folder
+        val uid = login.uid
         val kind = playlist.kindString
-        val fresh = api.getUserPlaylist(uid, kind).result ?: error("Empty playlist response")
+        val fresh = api.getUserPlaylist(uid, kind, login).result ?: error("Empty playlist response")
         val freshIds = fresh.tracks.mapNotNull { it.trackId }
         if (freshIds.distinct() != shownOrder) throw PlaylistChangedException()
         // A track added twice keeps its copies together
@@ -304,28 +365,29 @@ class UserPlaylistsRepository @Inject constructor(
         val diff = PlaylistDiff.reorder(freshIds, target) { id ->
             albums[id] ?: fetchedAlbums[id] ?: error("No album for track $id")
         }
-        if (diff.isEmpty()) return@withLock
+        if (diff.isEmpty()) return@edit
         val byId = resolveTracks(folder, fresh).associateBy { it.idString }
-        val changed = api.changePlaylist(uid, kind, diff, fresh.revision).result
-        if (activeFolder == folder) applyTrackChange(folder, fresh, changed, newOrder.mapNotNull { byId[it] })
+        val changed = api.changePlaylist(uid, kind, diff, fresh.revision, login).result
+        if (login.current()) applyTrackChange(login, fresh, changed, newOrder.mapNotNull { byId[it] })
     }
 
-    suspend fun setPublic(playlist: UserPlaylistDto, public: Boolean): Unit = mutex.withLock {
-        val folder = activeFolder
+    suspend fun setPublic(playlist: UserPlaylistDto, public: Boolean): Unit = edit { login ->
+        val folder = login.folder
         val kind = playlist.kindString
-        val updated = api.setPlaylistVisibility(libraryRepository.resolveUid(), kind, if (public) "public" else "private").result
-        if (activeFolder != folder) return@withLock
+        val updated = api.setPlaylistVisibility(login.uid, kind, if (public) "public" else "private", login).result
+        if (!login.current()) return@edit
         val current = _playlists.value.firstOrNull { it.kindString == kind } ?: playlist
         val revision = updated?.revision?.takeIf { it > 0 } ?: current.revision
         if (revision != current.revision) {
             cacheManager.loadPlaylistTracks(folder, kind, current.revision).takeIf { it.isNotEmpty() }
                 ?.let { cacheManager.savePlaylistTracks(folder, kind, revision, it) }
         }
-        replace(folder, current.copy(visibility = if (public) "public" else "private", revision = revision))
+        replace(login, current.copy(visibility = if (public) "public" else "private", revision = revision))
     }
 
     /** Stores the edited track list under the new revision and updates the playlist entry. */
-    private suspend fun applyTrackChange(folder: String, fresh: UserPlaylistDto, changed: UserPlaylistDto?, tracks: List<TrackDetailsDto>) {
+    private suspend fun applyTrackChange(login: AccountSession, fresh: UserPlaylistDto, changed: UserPlaylistDto?, tracks: List<TrackDetailsDto>) {
+        val folder = login.folder
         val kind = fresh.kindString
         val revision = changed?.revision?.takeIf { it > 0 } ?: fresh.revision
         val current = _playlists.value.firstOrNull { it.kindString == kind } ?: fresh
@@ -337,16 +399,18 @@ class UserPlaylistsRepository @Inject constructor(
         )
         if (tracks.isEmpty()) cacheManager.deletePlaylistTracks(folder, kind)
         else cacheManager.savePlaylistTracks(folder, kind, revision, tracks)
-        replace(folder, updated)
+        replace(login, updated)
     }
 
-    private suspend fun replace(folder: String, playlist: UserPlaylistDto) {
+    private suspend fun replace(login: AccountSession, playlist: UserPlaylistDto) {
         val list = _playlists.value
         val kind = playlist.kindString
-        publish(folder, if (list.any { it.kindString == kind }) list.map { if (it.kindString == kind) playlist else it } else listOf(playlist) + list)
+        publish(login, if (list.any { it.kindString == kind }) list.map { if (it.kindString == kind) playlist else it } else listOf(playlist) + list)
     }
 
-    private suspend fun publish(folder: String, list: List<UserPlaylistDto>) {
+    private suspend fun publish(login: AccountSession, list: List<UserPlaylistDto>) {
+        login.checkCurrent()
+        val folder = login.folder
         _playlists.value = list
         loadedFolder = folder
         cacheManager.saveUserPlaylists(folder, list)
@@ -363,12 +427,24 @@ class UserPlaylistsRepository @Inject constructor(
         _pendingAdds.value = emptyList()
     }
 
+    private class PlaylistRefused : Exception()
+
     enum class AddTrackResult { ADDED, ALREADY_THERE }
 
     /** The playlist changed on another device while the user was editing it. */
     class PlaylistChangedException : Exception("Playlist changed elsewhere")
 
     companion object {
+        internal fun retryLater(error: HttpException): Boolean = when (error.code()) {
+            400 -> try {
+                error.response()?.errorBody()?.use { it.string().contains("wrong-revision") } == true
+            } catch (_: IOException) {
+                true
+            }
+            403, 404, 410, 422 -> false
+            else -> true
+        }
+
         private const val TAG = "UserPlaylists"
         /** "Liked" is shown separately as the library itself. */
         private const val LIKED_KIND = "3"

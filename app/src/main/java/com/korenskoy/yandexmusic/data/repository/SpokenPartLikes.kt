@@ -17,7 +17,7 @@ internal class SpokenPartLikes(
     private val cache: PlaylistCacheManager,
     private val api: YandexMusicApi,
     private val activeFolder: () -> String,
-    private val resolveUid: suspend () -> String
+    private val session: () -> com.korenskoy.yandexmusic.domain.repository.AccountSession?
 ) {
     private val mutex = Mutex()
     private val sending = Mutex()
@@ -91,14 +91,15 @@ internal class SpokenPartLikes(
     suspend fun flush(folder: String, selected: PartHeart? = null): Boolean = sending.withLock {
         val pending = state?.takeIf { it.folder == folder }?.hearts.orEmpty().filter { it.pending }
         if (pending.isEmpty() || folder != activeFolder()) return@withLock true
-        val uid = resolveUid()
+        val login = session()?.takeIf { it.folder == folder } ?: return@withLock false
+        val uid = login.uid
         var accepted = true
         for (change in pending.asReversed()) {
-            if (folder != activeFolder() || state?.folder != folder) break
+            if (!login.current() || state?.folder != folder) break
             if (state?.hearts?.none { it === change } != false) continue
             val refused = try {
                 val id = change.track.idString
-                val result = if (change.liked) api.likeTrack(uid, id) else api.unlikeTrack(uid, id)
+                val result = if (change.liked) api.likeTrack(uid, id, login) else api.unlikeTrack(uid, id, login)
                 result.error != null || result.result == null
             } catch (e: CancellationException) {
                 throw e
@@ -114,6 +115,7 @@ internal class SpokenPartLikes(
             } catch (_: IllegalStateException) {
                 true
             }
+            if (!login.current()) return@withLock false
             mutex.withLock applyReply@{
                 val previous = state?.takeIf { it.folder == folder } ?: return@applyReply
                 if (previous.hearts.none { it === change }) return@applyReply

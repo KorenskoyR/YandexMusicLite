@@ -283,9 +283,27 @@ class OfflineCollections private constructor(
     }
 
     private fun isOtherCollectionFile(file: File, excludedName: String): Boolean {
-        if (!file.isFile || file.name == excludedName) return false
-        return file.name == LEGACY_FILE || (file.name.startsWith(FILE_PREFIX) && file.name.endsWith(FILE_SUFFIX))
+        if (!file.isFile) return false
+        // readFile recovers a pending write only when no non-empty primary survives.
+        val name = file.name.removeSuffix(".tmp")
+        if (name == excludedName || (file.name != name && File(file.parentFile, name).length() > 0L)) return false
+        return name == LEGACY_FILE || (name.startsWith(FILE_PREFIX) && name.endsWith(FILE_SUFFIX))
     }
+
+    /** Hold the same lock as collection edits through the final file check. */
+    internal suspend fun <T> withOwners(folder: String, action: suspend (Set<String>, Set<String>) -> T): T =
+        mutex.withLock {
+            ensureLoadedLocked()
+            val others = withContext(Dispatchers.IO) {
+                val dir = baseDir ?: return@withContext emptySet<String>()
+                val excluded = fileForFolder(dir, folder).name
+                val owners = dir.listFiles() ?: throw java.io.IOException("Cannot read offline owners")
+                owners.filter { isOtherCollectionFile(it, excluded) }.flatMapTo(mutableSetOf()) { file ->
+                    json.decodeFromString(serializer, file.readText()).flatMap { it.trackIds }
+                }
+            }
+            action(keptTrackIds(), others)
+        }
 
     fun get(key: String): OfflineCollection? = _all.value.firstOrNull { it.key == key }
 
@@ -293,22 +311,28 @@ class OfflineCollections private constructor(
     fun keptTrackIds(): Set<String> = _all.value.flatMapTo(mutableSetOf()) { it.trackIds }
 
     /** Adds the collection, or replaces the one with the same key (keeping its place). */
-    suspend fun save(collection: OfflineCollection) = mutex.withLock {
+    suspend fun save(collection: OfflineCollection, current: () -> Boolean = { true }) = mutex.withLock {
+        if (!current()) throw kotlinx.coroutines.CancellationException("Account changed")
         val target = ensureLoadedLocked()
+        if (!current()) throw kotlinx.coroutines.CancellationException("Account changed")
         val now = _all.value
         val next = if (now.any { it.key == collection.key }) now.map { if (it.key == collection.key) collection else it } else now + collection
         writeLocked(target, next)
     }
 
-    suspend fun remove(key: String): OfflineCollection? = mutex.withLock {
+    suspend fun remove(key: String, current: () -> Boolean = { true }): OfflineCollection? = mutex.withLock {
+        if (!current()) throw kotlinx.coroutines.CancellationException("Account changed")
         val target = ensureLoadedLocked()
+        if (!current()) throw kotlinx.coroutines.CancellationException("Account changed")
         val removed = get(key) ?: return@withLock null
         writeLocked(target, _all.value.filter { it.key != key })
         removed
     }
 
-    suspend fun clear() = mutex.withLock {
+    suspend fun clear(current: () -> Boolean = { true }) = mutex.withLock {
+        if (!current()) throw kotlinx.coroutines.CancellationException("Account changed")
         val target = ensureLoadedLocked()
+        if (!current()) throw kotlinx.coroutines.CancellationException("Account changed")
         writeLocked(target, emptyList())
     }
 

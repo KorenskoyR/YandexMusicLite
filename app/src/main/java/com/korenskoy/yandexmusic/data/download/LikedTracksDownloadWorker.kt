@@ -7,6 +7,7 @@ import com.korenskoy.yandexmusic.data.player.SoundMode
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -39,6 +40,7 @@ class LikedTracksDownloadWorker(
     @EntryPoint
     @InstallIn(SingletonComponent::class)
     interface Dependencies {
+        fun authRepository(): AuthRepository
         fun libraryRepository(): LibraryRepository
         fun downloadManager(): TrackDownloadManager
         fun preloadManager(): TrackPreloadManager
@@ -49,9 +51,12 @@ class LikedTracksDownloadWorker(
     private val deps = EntryPointAccessors.fromApplication(context.applicationContext, Dependencies::class.java)
 
     override suspend fun doWork(): Result {
+        val login = DownloadJobs(applicationContext, deps.authRepository()).claim(inputData) ?: return Result.success()
+        val current = { !isStopped && login.current() }
         val downloads = deps.downloadManager()
         val library = deps.libraryRepository()
         library.loadCached()
+        if (!current()) return Result.success()
         val single = inputData.getString(KEY_TRACK_ID)
         val upgrade = inputData.getBoolean(KEY_UPGRADE, false)
         val newLikesOnly = inputData.getBoolean(KEY_NEW_LIKES, false)
@@ -60,6 +65,9 @@ class LikedTracksDownloadWorker(
             runCatching { library.syncLikes() }
                 .onFailure { com.korenskoy.yandexmusic.data.crash.CrashLog.recordNonFatal("LikedDownloadWorker.sync", it) }
         }
+        if (!current()) return Result.success()
+        downloads.awaitInitialScan()
+        if (!current()) return Result.success()
         val baseline = if (newLikesOnly) deps.autoDownloadBaseline().get() ?: return Result.success() else emptySet()
         val tracks = library.likedTracks.value
             .filter { single == null || it.idString == single }
@@ -70,7 +78,7 @@ class LikedTracksDownloadWorker(
         var failed = 0
         try {
             for ((index, track) in tracks.withIndex()) {
-                if (isStopped) break
+                if (!current()) return Result.success()
                 val minFree = if (downloads.isExternalDestination()) MIN_FREE_EXTERNAL_BYTES else MIN_FREE_INTERNAL_BYTES
                 val free = downloads.targetFreeBytes()
                 if (free != null && free < minFree) {
@@ -89,24 +97,27 @@ class LikedTracksDownloadWorker(
                         .onFailure { android.util.Log.w("LikedDownloadWorker", "setForeground skipped on OEM", it) }
                 }
                 if (upgrade && deps.soundMode().isEconomy()) return Result.success()
+                if (!current()) return Result.success()
                 val stream = deps.preloadManager().resolveForDownload(track.idString, track)
+                if (!current()) return Result.success()
                 val candidates = stream?.let { listOf(it.url) + it.fallbackUrls }.orEmpty()
                 val ok = when {
                     stream == null -> false
-                    !upgrade -> candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality) }
+                    !upgrade -> candidates.any { url -> current() && downloads.downloadTrack(track.idString, url, stream.quality, stillRequested = current) }
                     else -> {
                         val saved = downloads.downloadedQuality(track.idString) ?: stream.bestMp3
                         // A FLAC file is silent on a device in compatible sound, so the ordinary one is an upgrade
                         val silentFile = saved?.isLossless == true && deps.soundMode().isCompatible()
                         saved != null && !silentFile && !StreamVariants.isBetter(stream.quality, saved) ||
-                            candidates.any { url -> downloads.downloadTrack(track.idString, url, stream.quality, replace = true) }
+                            candidates.any { url -> current() && downloads.downloadTrack(track.idString, url, stream.quality, replace = true, stillRequested = current) }
                     }
                 }
                 if (!ok) failed++
             }
         } finally {
-            if (single == null) downloads.setDownloadProgress(null)
+            if (single == null && login.current()) downloads.setDownloadProgress(null)
         }
+        if (!current()) return Result.success()
         // Retried only when the network is gone: a track that cannot be had (gone from the catalogue, not for this
         // region) failed every run, and with the rest done the job waited "for the network" forever on a good
         // connection (608 liked, 599 downloaded, the last 9 «Ожидание сети», 1.14.12)

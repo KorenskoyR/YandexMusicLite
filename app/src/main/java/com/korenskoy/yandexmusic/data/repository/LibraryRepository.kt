@@ -20,6 +20,8 @@ import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import retrofit2.HttpException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,7 +57,7 @@ class LibraryRepository @Inject constructor(
 
     private val _likedTracks = MutableStateFlow<List<TrackDetailsDto>>(emptyList())
     val likedTracks: StateFlow<List<TrackDetailsDto>> = _likedTracks.asStateFlow()
-    private val parts = SpokenPartLikes(cacheManager, api, { activeFolder }, ::resolveUid)
+    private val parts = SpokenPartLikes(cacheManager, api, { activeFolder }, ::session)
     val likedParts: StateFlow<List<TrackDetailsDto>> = parts.liked
 
     private val _likedIds = MutableStateFlow<Set<String>>(emptySet())
@@ -81,7 +83,16 @@ class LibraryRepository @Inject constructor(
 
     private val likesMutex = Mutex()
     private val cacheLoadMutex = Mutex()
+    @Volatile private var generation = Any()
+
+    internal fun session(): AccountSession? {
+        val expected = generation
+        return AccountSession.capture(authRepository) { expected === generation }
+    }
+
     private val likeMutationMutex = Mutex()
+    private val changes = java.util.concurrent.ConcurrentHashMap<String, PendingReaction>()
+    private val mutations = java.util.concurrent.atomic.AtomicLong()
     private val pendingMutex = Mutex()
     private var likesSync: Deferred<Boolean>? = null
     private var chartsLoad: Deferred<Unit>? = null
@@ -97,12 +108,14 @@ class LibraryRepository @Inject constructor(
 
     /** Shows cached data instantly (no network). Safe to call repeatedly; reloads only for a new account. */
     suspend fun loadCached() = cacheLoadMutex.withLock {
+        val snapshot = generation
+        val before = mutations.get()
         val folder = activeFolder
         if (loadedFolder == folder) return@withLock
         val cached = cacheManager.loadLikedTracks(folder)
         val (spoken, music) = cached.partition { it.isSpoken }
         parts.load(folder, spoken)
-        if (activeFolder != folder) return@withLock
+        if (activeFolder != folder || generation !== snapshot || mutations.get() != before) return@withLock
         _likedTracks.value = music
         _likedIds.value = music.mapTo(hashSetOf()) { it.idString }
         loadedFolder = folder
@@ -113,10 +126,9 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun togglePart(track: TrackDetailsDto): Boolean {
-        val folder = authRepository.getActiveAccount()?.folderName ?: return false
-        if (authRepository.getToken().isNullOrEmpty()) return false
+        val login = session() ?: return false
         loadCached()
-        return folder == activeFolder && parts.toggle(folder, track)
+        return login.current() && parts.toggle(login.folder, track) && login.current()
     }
 
     /**
@@ -124,20 +136,22 @@ class LibraryRepository @Inject constructor(
      * @return true when the liked list changed.
      */
     suspend fun syncLikes(): Boolean {
+        val login = session() ?: return false
         val running = likesMutex.withLock {
-            likesSync?.takeIf { it.isActive } ?: scope.async { doSyncLikes() }.also { likesSync = it }
+            if (!login.current()) return false
+            likesSync?.takeIf { it.isActive } ?: scope.async { doSyncLikes(login) }.also { likesSync = it }
         }
         return running.await()
     }
 
-    private suspend fun fetchLikes(uid: String, revision: Int?): TracksResponseDto? {
+    private suspend fun fetchLikes(uid: String, revision: Int?, login: AccountSession): TracksResponseDto? {
         // Keep the large initial sync streaming. Only conditional replies can be a status string.
         if (revision == null) {
-            val response = api.getLikedTracks(uid, richTracks = false)
+            val response = api.getLikedTracks(uid, richTracks = false, session = login)
             if (response.error != null) throw IOException("Likes request refused")
             return response.result
         }
-        val response = api.getLikedTracksRaw(uid, richTracks = false, ifModifiedSinceRevision = revision)
+        val response = api.getLikedTracksRaw(uid, richTracks = false, ifModifiedSinceRevision = revision, session = login)
         if (response.error != null) throw IOException("Likes refresh refused")
         return decodeLikesRefresh(response.result)
     }
@@ -154,36 +168,39 @@ class LibraryRepository @Inject constructor(
             else -> throw IOException("Unexpected likes result")
         }
 
-    private suspend fun fetchLikesWithAlias(uid: String, revision: Int?, folder: String): TracksResponseDto? =
+    private suspend fun fetchLikesWithAlias(uid: String, revision: Int?, login: AccountSession): TracksResponseDto? =
         try {
-            fetchLikes(uid, revision)
+            fetchLikes(uid, revision, login)
         } catch (e: HttpException) {
             // Retry a missing user alias only. Never mask a denial or a server error.
-            if (uid == "me" || e.code() != 404 || activeFolder != folder) throw e
-            fetchLikes("me", revision)
+            if (uid == "me" || e.code() != 404 || !login.current()) throw e
+            fetchLikes("me", revision, login)
         }
 
-    private suspend fun doSyncLikes(): Boolean {
-        if (authRepository.getToken().isNullOrEmpty()) return false
+    private suspend fun doSyncLikes(login: AccountSession): Boolean {
+        if (!login.current()) return false
         _isSyncingLikes.value = true
         try {
             loadCached()
             // First what was done without a connection, or the sync would take it back
-            flushPendingReactions()
-            val folder = activeFolder
-            val uid = resolveUid()
+            login.checkCurrent()
+            flushPendingReactions(login)
+            val snapshot = mutations.get()
+            val folder = login.folder
+            if (!login.current() || changes.isNotEmpty() || pending(login).isNotEmpty()) return false
+            val uid = login.uid
             val metaCurrent = cacheManager.likesMetaIsCurrent(folder)
             val cachedRevision = cacheManager.loadLikesRevision(folder)
             val known = _likedTracks.value + parts.listed
             val ifModifiedSince = if (metaCurrent && known.isNotEmpty()) cachedRevision else null
             val result = try {
-                fetchLikesWithAlias(uid, ifModifiedSince, folder)
+                fetchLikesWithAlias(uid, ifModifiedSince, login)
             } catch (e: HttpException) {
                 if (ifModifiedSince == null || e.code() != 304) throw e
                 Log.d(TAG, "Likes unchanged (HTTP 304)")
                 null
             }
-            if (activeFolder != folder) return false
+            if (!login.current()) return false
             if (result == null) {
                 if (ifModifiedSince != null) _likesSyncFailed.value = false
                 return false
@@ -206,7 +223,7 @@ class LibraryRepository @Inject constructor(
 
             if (ids.isEmpty()) {
                 // Some accounts expose likes only through the "Liked" playlist (kind 3)
-                ids = runCatching { extractTrackIds(api.getPlaylistRaw(uid, "3").result) }.getOrDefault(emptyList())
+                ids = runCatching { extractTrackIds(api.getPlaylistRaw(uid, "3", login).result) }.getOrDefault(emptyList())
             }
 
             // A failed refresh keeps what was cached: never fewer details than before
@@ -222,23 +239,26 @@ class LibraryRepository @Inject constructor(
                 cachedById[id] ?: embedded[id] ?: fetched[id] ?: previousById[id]
                     ?: TrackDetailsDto(id = JsonPrimitive(id))
             }.partition { it.isSpoken }
-            if (activeFolder != folder) return false
+            if (!login.current() || mutations.get() != snapshot) return false
             parts.merge(folder, spoken)
-            if (activeFolder != folder) return false // account switched while syncing
-            _likedTracks.value = tracks
-            _likedIds.value = tracks.mapTo(hashSetOf()) { it.idString }
-            cacheManager.saveLikedTracks(folder, tracks)
-            revision?.let { cacheManager.saveLikesRevision(folder, it) }
-            if (!metaCurrent && fetched.size >= missing.size / 2) cacheManager.markLikesMetaCurrent(folder)
-            return true
+            return pendingMutex.withLock {
+                if (!login.current() || mutations.get() != snapshot) return@withLock false
+                _likedTracks.value = tracks
+                _likedIds.value = tracks.mapTo(hashSetOf()) { it.idString }
+                cacheManager.saveLikedTracks(folder, tracks)
+                if (!login.current() || mutations.get() != snapshot) return@withLock false
+                revision?.let { cacheManager.saveLikesRevision(folder, it) }
+                if (!metaCurrent && fetched.size >= missing.size / 2) cacheManager.markLikesMetaCurrent(folder)
+                true
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Likes sync failed", e)
-            _likesSyncFailed.value = true
+            if (login.current()) _likesSyncFailed.value = true
             return false
         } finally {
-            _isSyncingLikes.value = false
+            if (login.current()) _isSyncingLikes.value = false
         }
     }
 
@@ -256,13 +276,14 @@ class LibraryRepository @Inject constructor(
      * The account UID needed by the likes endpoints. Taken from the saved account; asks the server only
      * once for an account that was saved before its UID was known.
      */
-    internal suspend fun resolveUid(): String {
+    internal suspend fun resolveUid(login: AccountSession? = session()): String {
+        login?.checkCurrent()
         val account = authRepository.getActiveAccount()
         account?.takeIf { it.hasRealUid }?.let { return it.uid }
         val expectedUid = account?.uid
         val expectedToken = account?.token.orEmpty()
         val status = try {
-            api.getAccountStatus().result
+            api.getAccountStatus(login).result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -271,9 +292,10 @@ class LibraryRepository @Inject constructor(
         } ?: return "me"
         val uid = status.uidString.takeIf { it.isNotEmpty() } ?: return "me"
         if (expectedUid != null && expectedToken.isNotEmpty() && UserAccount.isRealUid(uid)) {
-            val avatar = status.avatarUrl ?: runCatching { api.getYandexLoginInfo().avatarUrl }.getOrNull()
+            val avatar = status.avatarUrl ?: runCatching { api.getYandexLoginInfo(login).avatarUrl }.getOrNull()
             val nowMs = TimeSync.currentTimeMillis()
             val plusRes = status.resolvePlusStatus(nowMs)
+            login?.checkCurrent()
             authRepository.updateAccountIfPresent(expectedUid, expectedToken) { cur ->
                 cur.copy(
                     uid = uid,
@@ -289,41 +311,65 @@ class LibraryRepository @Inject constructor(
         return uid
     }
 
-    /** Like/unlike with an optimistic update; transient failures queue, permanent ones revert only this [track]. */
     fun setLiked(track: TrackDetailsDto, liked: Boolean, onDone: (Boolean) -> Unit = {}) {
+        mutate(track, if (liked) PendingReaction.Kind.LIKE else PendingReaction.Kind.UNLIKE, onDone)
+    }
+
+    fun dislike(track: TrackDetailsDto, onDone: (Boolean) -> Unit = {}) =
+        mutate(track, PendingReaction.Kind.DISLIKE, onDone)
+
+    /** Record taps in order before waiting for the network. A later tap may replace an in-flight one. */
+    private fun mutate(track: TrackDetailsDto, kind: PendingReaction.Kind, onDone: (Boolean) -> Unit) {
+        val login = session() ?: return onDone(false)
         val id = track.idString
-        val folder = activeFolder
-        val wasLiked = id in _likedIds.value
-        val previousIndex = _likedTracks.value.indexOfFirst { it.idString == id }
-        val previousTrack = _likedTracks.value.getOrNull(previousIndex)
-        applyLikeDelta(track, liked, previousIndex)
-        scope.launch {
-            likeMutationMutex.withLock {
-                if (activeFolder == folder) persistLikeDelta(folder, track, liked, -1)
-                val error = try {
-                    val uid = resolveUid()
-                    if (liked) api.likeTrack(uid, id) else api.unlikeTrack(uid, id)
-                    null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Like change failed for $id", e)
-                    e
+        val change = PendingReaction(id, kind)
+        val index = _likedTracks.value.indexOfFirst { it.idString == id }
+        val previous = _likedTracks.value.getOrNull(index)
+        val liked = kind == PendingReaction.Kind.LIKE
+        changes[id] = change
+        mutations.incrementAndGet()
+        applyLikeDelta(track, liked, index)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var accepted = false
+            var replaced: PendingReaction? = null
+            try {
+                val saved = pendingMutex.withLock {
+                    if (!login.current()) return@withLock false
+                    val queue = pending(login)
+                    replaced = queue.firstOrNull { it.trackId == id }
+                    cacheManager.saveReaction(login.folder, track, liked,
+                        PendingReactions.add(queue, change).map { it.saved }, login::current)
                 }
-                if (error == null) {
-                    onDone(true)
-                    return@withLock
+                if (saved) {
+                    accepted = likeMutationMutex.withLock {
+                        if (!login.current() || changes[id] !== change) return@withLock false
+                        val result = ReactionDelivery(api, login).send(change, previouslyLiked = previous != null)
+                        pendingMutex.withLock {
+                            if (login.current() && changes[id] === change && result != Delivery.RETRY) {
+                                val rest = pending(login).filterNot { it.trackId == id }.map { it.saved }
+                                if (result == Delivery.REFUSED) {
+                                    val restored = rest + listOfNotNull(replaced?.saved)
+                                    cacheManager.saveReaction(login.folder, previous ?: track, previous != null, restored, login::current)
+                                } else {
+                                    cacheManager.savePendingReactions(login.folder, rest, login::current)
+                                }
+                            }
+                        }
+                        result != Delivery.REFUSED
+                    }
                 }
-                if (isRetryableReactionError(error)) {
-                    addPendingReaction(folder, PendingReaction(id, if (liked) PendingReaction.Kind.LIKE else PendingReaction.Kind.UNLIKE))
-                    onDone(true)
-                    return@withLock
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                Log.w(TAG, "Cannot read pending reactions")
+            } finally {
+                var latest = false
+                changes.compute(id) { _, value ->
+                    latest = value === change && login.current()
+                    if (latest) null else value
                 }
-                if (activeFolder == folder) {
-                    applyLikeDelta(previousTrack ?: track, wasLiked, previousIndex)
-                    persistLikeDelta(folder, previousTrack ?: track, wasLiked, previousIndex)
-                }
-                onDone(false)
+                if (latest && !accepted) applyLikeDelta(previous ?: track, previous != null, index)
+                onDone(latest && accepted)
             }
         }
     }
@@ -342,83 +388,30 @@ class LibraryRepository @Inject constructor(
         _likedTracks.value = currentTracks
     }
 
-    private suspend fun persistLikeDelta(folder: String, track: TrackDetailsDto, liked: Boolean, restoreIndex: Int) {
-        if (!liked) {
-            cacheManager.removeLikedTrack(folder, track.idString)
-            return
-        }
-        if (restoreIndex <= 0 && cacheManager.addLikedTrack(folder, track)) return
-        cacheManager.saveLikedTracks(folder, _likedTracks.value)
-    }
+    private suspend fun pending(login: AccountSession): List<PendingReaction> =
+        cacheManager.loadPendingReactions(login.folder).map { PendingReactions.parse(it) ?: throw IOException("Invalid reaction") }
 
-    fun dislike(track: TrackDetailsDto) {
-        val id = track.idString
-        val wasLiked = id in _likedIds.value
-        _likedIds.value = _likedIds.value - id
-        _likedTracks.value = _likedTracks.value.filter { it.idString != id }
-        val folder = activeFolder
-        scope.launch {
-            likeMutationMutex.withLock {
-                if (activeFolder == folder && wasLiked) cacheManager.removeLikedTrack(folder, id)
-                try {
-                    val uid = resolveUid()
-                    if (wasLiked) api.unlikeTrack(uid, id)
-                    api.dislikeTrack(uid, id)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Dislike failed for $id", e)
-                    if (isRetryableReactionError(e)) addPendingReaction(folder, PendingReaction(id, PendingReaction.Kind.DISLIKE))
-                }
-            }
-        }
-    }
-
-    private suspend fun addPendingReaction(folder: String, reaction: PendingReaction) {
-        pendingMutex.withLock {
-            val queue = cacheManager.loadPendingReactions(folder).mapNotNull(PendingReactions::parse)
-            cacheManager.savePendingReactions(folder, PendingReactions.add(queue, reaction).map { it.saved })
-        }
-    }
-
-    /** Sends what was liked and disliked without a connection, oldest first; what still cannot go stays. */
     suspend fun flushPendingReactions() {
-        val folder = activeFolder
-        parts.flush(folder)
-        if (folder != activeFolder) return
-        pendingMutex.withLock {
-            val queue = cacheManager.loadPendingReactions(folder).mapNotNull(PendingReactions::parse)
-            if (queue.isEmpty()) return
-            val uid = resolveUid()
-            var left = queue
-            for (reaction in queue) {
-                try {
-                    when (reaction.kind) {
-                        PendingReaction.Kind.LIKE -> api.likeTrack(uid, reaction.trackId)
-                        PendingReaction.Kind.UNLIKE -> api.unlikeTrack(uid, reaction.trackId)
-                        PendingReaction.Kind.DISLIKE -> {
-                            api.unlikeTrack(uid, reaction.trackId)
-                            api.dislikeTrack(uid, reaction.trackId)
-                        }
-                    }
-                } catch (e: IOException) {
-                    Log.w(TAG, "Still no connection for the saved reactions", e)
-                    break
-                } catch (e: HttpException) {
-                    if (isRetryableHttpCode(e.code())) {
-                        Log.w(TAG, "Transient HTTP ${e.code()} for saved reactions, retrying later")
-                        break
-                    }
-                    Log.e(TAG, "Saved reaction refused (HTTP ${e.code()}) for ${reaction.trackId}", e)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // The server refused this one: sending it again will not help
-                    Log.e(TAG, "Saved reaction refused for ${reaction.trackId}", e)
+        val login = session() ?: return
+        flushPendingReactions(login)
+    }
+
+    private suspend fun flushPendingReactions(login: AccountSession) {
+        parts.flush(login.folder)
+        likeMutationMutex.withLock {
+            if (!login.current()) return
+            val queued = pendingMutex.withLock { pending(login) }
+            val delivery = ReactionDelivery(api, login)
+            for (change in queued) {
+                if (!login.current()) return
+                if (changes.containsKey(change.trackId)) continue
+                if (delivery.send(change, retry = true) == Delivery.RETRY) break
+                pendingMutex.withLock acknowledge@{
+                    if (!login.current() || changes.containsKey(change.trackId)) return@acknowledge
+                    val rest = pending(login).filterNot { it == change }.map { it.saved }
+                    if (!cacheManager.savePendingReactions(login.folder, rest, login::current)) return
                 }
-                left = left - reaction
             }
-            cacheManager.savePendingReactions(folder, left.map { it.saved })
         }
     }
 
@@ -507,6 +500,11 @@ class LibraryRepository @Inject constructor(
 
     /** Account switch, logout or "clear cache": forget in-memory state of the previous account. */
     fun resetForAccountChange() {
+        generation = Any()
+        changes.clear()
+        mutations.incrementAndGet()
+        _isSyncingLikes.value = false
+        _likesSyncFailed.value = false
         likesSync?.cancel()
         likesSync = null
         loadedFolder = null

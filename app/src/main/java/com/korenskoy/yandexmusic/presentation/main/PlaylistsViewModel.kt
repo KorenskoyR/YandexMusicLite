@@ -196,6 +196,7 @@ class PlaylistsViewModel @Inject constructor(
 
     /** Adds [track] to [playlist]; without a connection it is queued and goes out later. Never twice. */
     fun quickAdd(playlist: UserPlaylistDto, track: TrackDetailsDto) {
+        val login = repository.activeSession() ?: return
         val id = track.idString
         val kind = playlist.kindString
         val title = playlist.title.orEmpty()
@@ -204,17 +205,13 @@ class PlaylistsViewModel @Inject constructor(
         mark(id, kind, QuickMark.ADDING)
         viewModelScope.launch {
             val outcome = try {
-                if (repository.addTrack(playlist, track) == AddTrackResult.ALREADY_THERE) QuickMark.ALREADY else QuickMark.ADDED
+                if (repository.addTrack(playlist, track, login) == AddTrackResult.ALREADY_THERE) QuickMark.ALREADY else QuickMark.ADDED
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: IOException) {
-                Log.w(TAG, "No connection: «$title» gets the track later", e)
-                repository.queueAdd(playlist, track)
-                QuickMark.WAITING
             } catch (e: Exception) {
-                Log.e(TAG, "Quick add failed", e)
-                null
+                if (repository.canQueue(e) && repository.queueAdd(playlist, track, login)) QuickMark.WAITING else null
             }
+            if (!login.current()) return@launch
             mark(id, kind, outcome)
             note(
                 when (outcome) {
@@ -230,22 +227,29 @@ class PlaylistsViewModel @Inject constructor(
 
     /** A new playlist with [track] in it; that needs the connection. */
     fun quickCreate(title: String, track: TrackDetailsDto) {
+        val login = repository.activeSession() ?: return
         val id = track.idString
         viewModelScope.launch {
             var created: UserPlaylistDto? = null
             try {
-                created = repository.create(title)
+                created = repository.create(title, login)
                 mark(id, created.kindString, QuickMark.ADDING)
-                repository.addTrack(created, track)
+                repository.addTrack(created, track, login)
                 mark(id, created.kindString, QuickMark.ADDED)
                 note(R.string.playlist_msg_added, created.title ?: title.trim())
             } catch (e: CancellationException) {
-                created?.let { mark(id, it.kindString, null) }
+                if (login.current()) created?.let { mark(id, it.kindString, null) }
                 throw e
-            } catch (e: IOException) {
-                Log.w(TAG, "No connection for a new playlist", e)
+            } catch (_: IOException) {
+                if (!login.current()) return@launch
                 if (created != null) {
-                    repository.queueAdd(created, track)
+                    val queued = repository.queueAdd(created, track, login)
+                    if (!login.current()) return@launch
+                    if (!queued) {
+                        mark(id, created.kindString, null)
+                        note(R.string.car_playlist_note_failed, title.trim())
+                        return@launch
+                    }
                     mark(id, created.kindString, QuickMark.WAITING)
                     note(R.string.car_playlist_note_waiting, created.title ?: title.trim())
                 } else {

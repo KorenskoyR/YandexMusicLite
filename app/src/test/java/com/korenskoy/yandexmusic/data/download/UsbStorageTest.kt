@@ -103,6 +103,47 @@ class UsbStorageTest {
         return out.toByteArray()
     }
 
+    @Test fun revokedDownloadCannotPublishOrRemoveAnOlderCopy() {
+        val drive = usb()
+        val previous = File(FakeDrive.root, "YandexMusicLite/1.enc").apply { writeText("saved") }
+        var active = true
+        assertFalse(drive.put("1.enc", stillRequested = { active }) { it.write(music); active = false })
+        assertEquals("saved", previous.readText())
+        assertEquals(listOf("1.enc"), drive.files().keys.toList())
+    }
+
+    @Test fun unplugDuringReplacementStillExposesPreviousCopyUnderOriginalName() {
+        val drive = usb()
+        File(FakeDrive.root, "YandexMusicLite/1.enc.yml-previous").writeText("saved")
+        assertEquals(5L, drive.files().getValue("1.enc").size)
+        assertTrue(drive.put("1.enc") { it.write(music) })
+        assertEquals(music.size.toLong(), drive.files().getValue("1.enc").size)
+    }
+
+    @Test fun failedUpgradeKeepsPreviousDocument() {
+        val drive = usb()
+        val previous = File(FakeDrive.root, "YandexMusicLite/1.enc").apply { writeText("saved") }
+        FakeDrive.rejectPublish = true
+        try {
+            assertFalse(drive.put("1.enc") { it.write(music) })
+            assertTrue("lost original when provider refused both rename and create", previous.exists())
+            assertEquals("saved", previous.readText())
+        } finally {
+            FakeDrive.rejectPublish = false
+        }
+    }
+
+    @Test fun rejectedPartNameCanUseDirectCreateForNewTrack() {
+        val drive = usb()
+        FakeDrive.rejectPart = true
+        try {
+            assertTrue(drive.put("2.enc") { it.write(music) })
+            assertArrayEquals(music, File(FakeDrive.root, "YandexMusicLite/2.enc").readBytes())
+        } finally {
+            FakeDrive.rejectPart = false
+        }
+    }
+
     @Test
     fun theFolderIsSeenWithItsNameAndFreeSpace() {
         val drive = usb()
@@ -206,6 +247,8 @@ class FakeDrive : DocumentsProvider() {
         const val AUTHORITY = "test.fake.drive"
         const val FREE = 28_400_000_000L
         lateinit var root: File
+        var rejectPart = false
+        var rejectPublish = false
     }
 
     private fun file(id: String) = File(root, id.removePrefix("usb:"))
@@ -239,6 +282,9 @@ class FakeDrive : DocumentsProvider() {
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
+        if (rejectPart && displayName.endsWith(".part") || rejectPublish && displayName == "1.enc") {
+            throw UnsupportedOperationException("Unsupported name")
+        }
         val f = File(file(parentDocumentId), displayName)
         f.createNewFile()
         return id(f)
@@ -246,6 +292,7 @@ class FakeDrive : DocumentsProvider() {
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val f = file(documentId)
+        if (rejectPublish) throw UnsupportedOperationException("No rename")
         val to = File(f.parentFile, displayName)
         check(f.renameTo(to))
         return id(to)

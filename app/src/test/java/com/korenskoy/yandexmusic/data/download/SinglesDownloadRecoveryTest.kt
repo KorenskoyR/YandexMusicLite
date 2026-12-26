@@ -139,7 +139,7 @@ class SinglesDownloadRecoveryTest {
         offline.downloadTrack(nickLachey)
         assertEquals(listOf("100500"), collections.get(OfflineCollection.SINGLES_KEY)?.trackIds)
         val enqueuedInfos = WorkManager.getInstance(context)
-            .getWorkInfosForUniqueWork(OfflineDownloads.workName(OfflineCollection.SINGLES_KEY))
+            .getWorkInfosForUniqueWork(DownloadJobs.name("777", OfflineDownloads.workName(OfflineCollection.SINGLES_KEY)))
             .get()
         assertTrue(enqueuedInfos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
         assertEquals(
@@ -443,7 +443,12 @@ class SinglesDownloadRecoveryTest {
         collections: OfflineCollections,
         downloads: TrackDownloadManager
     ): OfflineDownloads {
-        val auth = FakeAuthRepository()
+        val account = UserAccount(uid = "777", login = "single", token = "test")
+        val auth = object : AuthRepository by FakeAuthRepository() {
+            override val activeAccount = MutableStateFlow<UserAccount?>(account)
+            override fun getActiveAccount() = account
+            override fun getToken() = account.token
+        }
         val api = Proxy.newProxyInstance(
             YandexMusicApi::class.java.classLoader,
             arrayOf(YandexMusicApi::class.java)

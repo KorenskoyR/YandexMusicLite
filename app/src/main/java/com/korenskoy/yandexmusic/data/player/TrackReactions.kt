@@ -4,6 +4,8 @@ import com.korenskoy.yandexmusic.data.download.OfflineDownloads
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import android.util.Log
 import kotlinx.coroutines.flow.onEach
@@ -12,7 +14,6 @@ import com.korenskoy.yandexmusic.data.download.DownloadScheduler
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.repository.LibraryRepository
 import com.korenskoy.yandexmusic.data.repository.LikedAlbumsRepository
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
@@ -42,7 +43,6 @@ class TrackReactions @Inject constructor(
     private val likedAlbums: LikedAlbumsRepository,
     private val radioRepository: RadioRepository,
     private val playbackController: PlaybackController,
-    private val downloadManager: TrackDownloadManager,
     private val downloadScheduler: DownloadScheduler,
     private val settingsRepository: SettingsRepository,
     private val offline: OfflineDownloads,
@@ -86,13 +86,15 @@ class TrackReactions @Inject constructor(
         }
         val trackId = track.idString
         val like = trackId !in libraryRepository.likedIds.value
+        val login = libraryRepository.session() ?: return
         libraryRepository.setLiked(track, like) { ok ->
-            if (!ok) return@setLiked
+            if (!ok || !login.current()) return@setLiked
             if (like) playbackController.onTrackLiked(track)
             scope.launch {
                 // A track of a kept playlist stays on the device without the like
-                if (!like) { if (!offline.keepsFile(trackId)) downloadManager.removeTrack(trackId) }
-                else if (settingsRepository.autoDownloadLikedTracks.first()) downloadScheduler.downloadTrack(trackId)
+                if (!login.current()) return@launch
+                if (!like) offline.afterUnlike(trackId, login)
+                else if (settingsRepository.autoDownloadLikedTracks.first() && login.current() && trackId in libraryRepository.likedIds.value) downloadScheduler.downloadTrack(trackId)
             }
         }
     }
@@ -115,19 +117,23 @@ class TrackReactions @Inject constructor(
             scope.launch { radioRepository.removeFavorite(stationId(track)) }
             return
         }
-        libraryRepository.dislike(track)
-        playbackController.onTrackDisliked(track.idString)
-        scope.launch {
-            reserve.remove(track.idString)
-            if (!offline.keepsFile(track.idString)) downloadManager.removeTrack(track.idString)
+        val login = libraryRepository.session() ?: return
+        libraryRepository.dislike(track) { accepted ->
+            if (accepted && login.current()) scope.launch {
+                if (!login.current()) return@launch
+                reserve.remove(track.idString)
+                if (login.current()) offline.afterUnlike(track.idString, login)
+            }
         }
+        playbackController.onTrackDisliked(track.idString)
     }
 
     private suspend fun flushPendingReactions() {
         try {
             withContext(Dispatchers.IO) { libraryRepository.flushPendingReactions() }
-        } catch (e: CancellationException) {
-            throw e
+        } catch (_: CancellationException) {
+            // A stale login cancels its own delivery, not the long-lived link observer.
+            currentCoroutineContext().ensureActive()
         } catch (e: Exception) {
             Log.w(TAG, "Saved reactions stay for the next time", e)
         }

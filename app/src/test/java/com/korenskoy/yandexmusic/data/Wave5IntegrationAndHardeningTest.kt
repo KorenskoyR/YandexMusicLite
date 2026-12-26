@@ -13,6 +13,7 @@ import com.korenskoy.yandexmusic.data.cache.PlaybackSnapshot
 import com.korenskoy.yandexmusic.data.cache.PlaybackStateStore
 import com.korenskoy.yandexmusic.data.download.AutoDownloadBaseline
 import com.korenskoy.yandexmusic.data.download.DownloadQueueState
+import com.korenskoy.yandexmusic.data.download.DownloadJobs
 import com.korenskoy.yandexmusic.data.download.DownloadScheduler
 import com.korenskoy.yandexmusic.data.download.OfflineCollection
 import com.korenskoy.yandexmusic.data.download.OfflineCollections
@@ -224,17 +225,18 @@ class Wave5IntegrationAndHardeningTest {
         assertEquals(DownloadQueueState.WAITING, queueStateOf(listOf(WorkInfo.State.ENQUEUED), connected = false))
         assertEquals(DownloadQueueState.IDLE, queueStateOf(listOf(WorkInfo.State.SUCCEEDED), connected = true))
 
-        val scheduler = DownloadScheduler(ctx, NetworkMonitor(ctx))
+        val account = UserAccount(uid = "1001", login = "alice", token = "test")
+        val scheduler = DownloadScheduler(ctx, NetworkMonitor(ctx), FakeAuthRepository(listOf(account)))
         scheduler.cancelAll()
         scheduler.downloadAllLiked(replaceIfNotRunning = true)
         scheduler.downloadTrack("4242")
 
         val wm = WorkManager.getInstance(ctx)
-        val allInfos = wm.getWorkInfosForUniqueWork("download_liked_tracks").get()
+        val allInfos = wm.getWorkInfosForUniqueWork(DownloadJobs.name(account.uid, "download_liked_tracks")).get()
         assertEquals(1, allInfos.size)
         assertEquals(NetworkType.CONNECTED, allInfos.first().constraints.requiredNetworkType)
 
-        val trackInfos = wm.getWorkInfosForUniqueWork("download_track_4242").get()
+        val trackInfos = wm.getWorkInfosForUniqueWork(DownloadJobs.name(account.uid, "download_track_4242")).get()
         assertEquals(1, trackInfos.size)
         assertEquals(NetworkType.CONNECTED, trackInfos.first().constraints.requiredNetworkType)
         scheduler.cancelAll()
@@ -362,10 +364,11 @@ class Wave5IntegrationAndHardeningTest {
         val extractXml = File("src/main/res/xml/data_extraction_rules.xml").readText()
         val cloudBlock = extractXml.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
         val transferBlock = extractXml.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
-        for (path in requiredExcludes) {
-            assertTrue("backup_rules.xml must exclude $path", backupXml.contains("path=\"$path\""))
-            assertTrue("cloud-backup must exclude $path", cloudBlock.contains("path=\"$path\""))
-            assertTrue("device-transfer must exclude $path", transferBlock.contains("path=\"$path\""))
+        for (scope in listOf(backupXml, cloudBlock, transferBlock)) {
+            assertTrue("An empty list would allow backup of all files", scope.contains("<include "))
+            for (path in requiredExcludes) {
+                assertFalse("Backup must omit $path", scope.contains("path=\"$path\""))
+            }
         }
 
         val pathsXml = File("src/main/res/xml/update_file_paths.xml").readText()

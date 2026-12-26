@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.data.network
 
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import okhttp3.Interceptor
 import okhttp3.Response
@@ -20,7 +21,10 @@ class AuthInterceptor @Inject constructor(
         }
 
         // The token is for Yandex HTTPS endpoints alone: another host or cleartext request never sees it
-        val token = if (yandexHost && originalRequest.isHttps) authRepository.getToken() else null
+        val session = originalRequest.tag(AccountSession::class.java)
+        val token = if (yandexHost && originalRequest.isHttps) {
+            session?.requestToken(authRepository) ?: authRepository.getToken()
+        } else null
         if (!token.isNullOrEmpty()) {
             requestBuilder.header("Authorization", "OAuth $token")
         }

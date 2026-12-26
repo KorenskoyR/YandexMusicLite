@@ -1,24 +1,8 @@
 package com.korenskoy.yandexmusic.data.repository
 
 import android.app.Application
-import androidx.test.core.app.ApplicationProvider
-import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
-import com.korenskoy.yandexmusic.data.dto.TrackAlbumDto
-import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
-import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.domain.model.UserAccount
-import com.korenskoy.yandexmusic.domain.repository.AuthRepository
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
-import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,8 +10,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.IOException
 
 /**
@@ -36,49 +18,86 @@ import java.io.IOException
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
-class PlaylistQuickAddTest {
-    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
-    private val changes = mutableListOf<String>()
-    private var offline = false
-    private var refuse = false
-
-    private val server = Interceptor { chain ->
-        if (offline) throw IOException("no network")
-        val request = chain.request()
-        val path = request.url.encodedPath
-        when {
-            path == "/users/$UID/playlists/list" -> respond(chain, 200, """{"result":[$ROCK]}""")
-            path == "/users/$UID/playlists/1003" -> respond(chain, 200, """{"result":$ROCK_FULL}""")
-            path == "/users/$UID/playlists/1003/change-relative" -> {
-                changes += okio.Buffer().also { request.body?.writeTo(it) }.readUtf8()
-                if (refuse) respond(chain, 400, """{"error":{"name":"wrong-revision","message":""}}""")
-                else respond(chain, 200, """{"result":{"uid":$UID,"kind":1003,"title":"Рок","trackCount":2,"revision":9}}""")
-            }
-            else -> respond(chain, 404, """{"error":{"name":"not-found","message":""}}""")
+class PlaylistQuickAddTest : LibraryFixture() {
+    @Test fun unreadableQueueIsRetainedAndDoesNotBreakReload() = runBlocking {
+        val playlists = repository()
+        val invalid = listOf("{")
+        val before = cache.loadPendingPlaylistAdds(folder)
+        try {
+            check(cache.savePendingPlaylistAdds(folder, invalid))
+            playlists.loadCached()
+            playlists.flushPendingAdds(afterRefresh = true)
+            assertTrue(!playlists.queueAdd(rockOnly(), newTrack))
+            assertEquals(invalid, cache.loadPendingPlaylistAdds(folder))
+            assertTrue(changes.isEmpty())
+        } finally {
+            check(cache.savePendingPlaylistAdds(folder, before))
         }
     }
 
-    private fun respond(chain: Interceptor.Chain, code: Int, body: String): Response = Response.Builder()
-        .request(chain.request())
-        .protocol(Protocol.HTTP_1_1)
-        .code(code)
-        .message("")
-        .body(body.toResponseBody("application/json".toMediaType()))
-        .build()
+    @Test fun switchingWhileReadingPlaylistDoesNotTerminateNetworkObserver() = runBlocking {
+        val playlists = repository()
+        val first = auth.getActiveAccount()!!
+        val other = UserAccount(uid = "777", login = "second", token = "second-token")
+        val originalFolder = folder
+        val before = cache.loadPendingPlaylistAdds(folder)
+        try {
+            playlists.refresh()
+            check(playlists.queueAdd(rockOnly(), newTrack))
+            onPlaylistRead = { auth.saveOrUpdateAccount(other) }
+            playlists.flushPendingAdds()
+            assertTrue(changes.isEmpty())
+            assertTrue(cache.loadPendingPlaylistAdds(originalFolder).isNotEmpty())
+            auth.saveOrUpdateAccount(first)
+            onPlaylistRead = null
+            playlists.flushPendingAdds()
+            assertEquals(1, changes.size)
+            assertTrue(cache.loadPendingPlaylistAdds(originalFolder).isEmpty())
+        } finally {
+            check(cache.savePendingPlaylistAdds(originalFolder, before))
+        }
+    }
 
-    private val api = Retrofit.Builder()
-        .baseUrl("https://api.music.yandex.net/")
-        .client(OkHttpClient.Builder().addInterceptor(server).build())
-        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-        .build()
-        .create(YandexMusicApi::class.java)
+    @Test fun revisionConflictSurvivesUntilNewRead() = runBlocking {
+        val playlists = repository()
+        playlists.refresh()
+        playlists.queueAdd(rockOnly(), newTrack)
+        conflict = true
+        playlists.flushPendingAdds()
+        assertTrue(cache.loadPendingPlaylistAdds(folder).isNotEmpty())
+        conflict = false
+        alreadyAdded = true
+        repository().flushPendingAdds()
+        assertTrue(cache.loadPendingPlaylistAdds(folder).isEmpty())
+        assertEquals(1, changes.size)
+    }
 
-    private val cache = PlaylistCacheManager(ApplicationProvider.getApplicationContext(), json)
-    private val auth = FakeAuth(UserAccount(uid = UID, login = "driver", token = "token"))
+    @Test fun failedQueueWriteDoesNotPublishWaitingState() = runBlocking {
+        val db = com.korenskoy.yandexmusic.data.cache.CacheDatabase.get(
+            androidx.test.core.app.ApplicationProvider.getApplicationContext()
+        ).openHelper.writableDatabase
+        val playlists = repository()
+        val before = cache.loadPendingPlaylistAdds(folder)
+        db.execSQL("CREATE TRIGGER reject_add BEFORE INSERT ON list_items " +
+            "WHEN NEW.list = 'pending_playlist_adds' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        try {
+            assertTrue(!playlists.queueAdd(rockOnly(), newTrack))
+            assertTrue(playlists.pendingAdds.value.isEmpty())
+            assertEquals(before, cache.loadPendingPlaylistAdds(folder))
+        } finally {
+            db.execSQL("DROP TRIGGER reject_add")
+        }
+    }
 
-    private fun repository() = UserPlaylistsRepository(api, auth, LibraryRepository(api, auth, cache), cache)
-
-    private val newTrack = TrackDetailsDto(id = JsonPrimitive("222"), title = "Новая", albums = listOf(TrackAlbumDto(id = JsonPrimitive(5))))
+    @Test fun explicitMissingPlaylistEndsRetries() = runBlocking {
+        val playlists = repository()
+        playlists.refresh()
+        playlists.queueAdd(rockOnly(), newTrack)
+        missing = true
+        playlists.flushPendingAdds()
+        assertTrue(cache.loadPendingPlaylistAdds(folder).isEmpty())
+        assertTrue(changes.isEmpty())
+    }
 
     @Test
     fun aTrackAddedWithoutAConnectionGoesOutWhenThereIsOne() = runBlocking {
@@ -166,33 +185,5 @@ class PlaylistQuickAddTest {
         assertNull(PendingPlaylistAdds.parse("garbage"))
         assertNull(PendingPlaylistAdds.parse("1003\n{not json"))
         assertNull(PendingPlaylistAdds.parse("\n{}"))
-    }
-
-    private fun rockOnly() = json.decodeFromString<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>(ROCK)
-
-    private class FakeAuth(account: UserAccount) : AuthRepository {
-        override val activeAccount = MutableStateFlow<UserAccount?>(account)
-        override val allAccounts = MutableStateFlow(listOf(account))
-        override val defaultAccountUid = MutableStateFlow<String?>(null)
-        override fun getActiveAccount() = activeAccount.value
-        override fun getAllAccounts() = allAccounts.value
-        override fun getToken() = activeAccount.value?.token
-        override fun isAuthorized() = flowOf(true)
-        override fun getDefaultAccountUid(): String? = null
-        override fun saveToken(token: String) = Unit
-        override fun clearToken() = Unit
-        override fun saveOrUpdateAccount(account: UserAccount) {
-            activeAccount.value = account
-        }
-        override fun switchAccount(uid: String) = false
-        override fun removeAccount(uid: String): UserAccount? = null
-        override fun clearAllAccounts() = Unit
-        override fun setDefaultAccountUid(uid: String?) = Unit
-    }
-
-    private companion object {
-        const val UID = "414787002"
-        const val ROCK = """{"uid":414787002,"kind":1003,"title":"Рок","trackCount":1,"revision":8}"""
-        const val ROCK_FULL = """{"uid":414787002,"kind":1003,"title":"Рок","trackCount":1,"revision":8,"tracks":[{"id":111,"albumId":7,"track":{"id":"111","title":"Первая","albums":[{"id":7}]}}]}"""
     }
 }

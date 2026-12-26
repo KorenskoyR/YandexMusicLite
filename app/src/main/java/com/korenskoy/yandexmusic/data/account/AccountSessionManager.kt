@@ -8,7 +8,6 @@ import com.korenskoy.yandexmusic.data.download.OfflineDownloads
 import com.korenskoy.yandexmusic.data.download.OfflineSync
 import com.korenskoy.yandexmusic.data.network.NetworkMonitor
 import com.korenskoy.yandexmusic.data.network.TimeSync
-import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
 import com.korenskoy.yandexmusic.data.player.LinkState
@@ -82,7 +81,6 @@ class AccountSessionManager @Inject constructor(
     private val waveTuningStore: WaveTuningStore,
     private val networkMonitor: NetworkMonitor,
     private val cacheManager: PlaylistCacheManager,
-    private val downloadManager: TrackDownloadManager,
     private val downloadScheduler: DownloadScheduler,
     private val offline: OfflineDownloads,
     private val offlineCollections: OfflineCollections,
@@ -109,6 +107,7 @@ class AccountSessionManager @Inject constructor(
     private val _lastPlusOutcome = MutableStateFlow<PlusCheckOutcome?>(null)
     val lastPlusOutcome: StateFlow<PlusCheckOutcome?> = _lastPlusOutcome.asStateFlow()
 
+    private val profileMutex = Mutex()
     private val statusMutex = Mutex()
     private var statusJob: Deferred<Unit>? = null
 
@@ -149,6 +148,7 @@ class AccountSessionManager @Inject constructor(
         playlistsRepository.loadCached()
         albumsRepository.loadCached()
         artistsRepository.loadCached()
+        downloadScheduler.resume()
     }
 
     /** Likes, charts, playlists and the My Wave queue. Concurrent calls join the requests already running. */
@@ -187,8 +187,11 @@ class AccountSessionManager @Inject constructor(
                 launch {
                     playlistsRepository.loadCached()
                     // First what was added without a connection, so the refreshed list already has it
-                    playlistsRepository.flushPendingAdds()
-                    playlistsRepository.refresh()
+                    val waitingForList = playlistsRepository.playlists.value.isEmpty()
+                    if (!waitingForList) playlistsRepository.flushPendingAdds()
+                    if (playlistsRepository.refresh() && waitingForList) {
+                        playlistsRepository.flushPendingAdds(afterRefresh = true)
+                    }
                     // Kept playlists follow what changed on the server
                     offlineSync.refreshAll()
                 }
@@ -212,14 +215,16 @@ class AccountSessionManager @Inject constructor(
 
     /** Likes only; new likes are downloaded when auto-download is on. */
     suspend fun syncLikes() {
+        val login = libraryRepository.session() ?: return
         libraryRepository.loadCached()
+        if (!login.current()) return
         val changed = libraryRepository.syncLikes()
-        if (!settingsRepository.autoDownloadLikedTracks.first()) return
+        if (!settingsRepository.autoDownloadLikedTracks.first() || !login.current()) return
         val liked = libraryRepository.likedTracks.value
         when {
             // On since before "only the new likes": what is liked now is the start, nothing is fetched now
             autoDownloadBaseline.get() == null -> if (liked.isNotEmpty()) autoDownloadBaseline.set(liked.map { it.idString })
-            changed -> downloadScheduler.downloadNewLikes()
+            changed -> downloadScheduler.downloadNewLikes(login)
         }
     }
 
@@ -365,10 +370,12 @@ class AccountSessionManager @Inject constructor(
     }
 
     /** Unified sign-in / add-account flow: isolates the new session and evicts HTTP cache before syncing. */
-    suspend fun onSignedInWithToken(token: String) {
+    suspend fun onSignedInWithToken(token: String): Unit = profileMutex.withLock {
         if (token.isBlank()) return
         cancelStatusRefresh()
         withContext(Dispatchers.Main.immediate) { playbackController.stopAndClear() }
+        downloadScheduler.pause(authRepository.getActiveAccount())
+        offline.clearProgress()
         authRepository.saveToken(token)
         val folder = authRepository.getActiveAccount()?.folderName ?: "default"
         withContext(Dispatchers.Main.immediate) { playbackController.resetForAccount(folder) }
@@ -378,10 +385,17 @@ class AccountSessionManager @Inject constructor(
         syncAll()
     }
 
-    suspend fun switchAccount(uid: String) {
+    suspend fun switchAccount(uid: String) = profileMutex.withLock { switchLocked(uid) }
+
+    private suspend fun switchLocked(uid: String) {
         cancelStatusRefresh()
         playbackController.stopAndClear()
-        if (!authRepository.switchAccount(uid)) return
+        downloadScheduler.pause(authRepository.getActiveAccount())
+        offline.clearProgress()
+        if (!authRepository.switchAccount(uid)) {
+            downloadScheduler.resume()
+            return
+        }
         // Wave queue, listening history, likes and playlists are per user
         playbackController.resetForAccount(authRepository.getActiveAccount()?.folderName ?: "default")
         resetUserData(clearBaselineFile = false)
@@ -391,9 +405,14 @@ class AccountSessionManager @Inject constructor(
     }
 
     /** Signs out of the active account (its cache and profile settings go too) and moves to the next saved one, if any. */
-    suspend fun logoutCurrent() {
+    suspend fun logoutCurrent() = profileMutex.withLock { logoutLocked() }
+
+    private suspend fun logoutLocked() {
         cancelStatusRefresh()
         val current = authRepository.getActiveAccount()
+        current?.let { downloadScheduler.discard(it) }
+        offline.clearProgress()
+        libraryRepository.resetForAccountChange()
         playbackController.resetForAccount(null)
         withContext(Dispatchers.IO) { cacheManager.clearUserCache(current?.folderName ?: "default") }
         current?.let { acc ->
@@ -402,12 +421,15 @@ class AccountSessionManager @Inject constructor(
         }
 
         val next = authRepository.getActiveAccount()
-        if (next != null) switchAccount(next.uid) else resetUserData(clearBaselineFile = false)
+        if (next != null) switchLocked(next.uid) else resetUserData(clearBaselineFile = false)
     }
 
-    suspend fun logoutAll() {
+    suspend fun logoutAll() = profileMutex.withLock {
         cancelStatusRefresh()
         val all = authRepository.getAllAccounts()
+        all.forEach { downloadScheduler.discard(it) }
+        offline.clearProgress()
+        libraryRepository.resetForAccountChange()
         playbackController.resetForAccount(null)
         withContext(Dispatchers.IO) { cacheManager.clearAllUserCaches() }
         all.forEach { clearProfileData(it.uid, it.folderName) }
@@ -415,13 +437,16 @@ class AccountSessionManager @Inject constructor(
         resetUserData(clearBaselineFile = true)
     }
 
-    suspend fun removeAccount(uid: String) {
+    suspend fun removeAccount(uid: String) = profileMutex.withLock {
         cancelStatusRefresh()
         val target = authRepository.getAllAccounts().firstOrNull { it.uid == uid }
-        if (target != null) withContext(Dispatchers.IO) { cacheManager.clearUserCache(target.folderName) }
         if (authRepository.getActiveAccount()?.uid == uid) {
-            logoutCurrent()
+            logoutLocked()
         } else {
+            if (target != null) {
+                downloadScheduler.discard(target)
+                withContext(Dispatchers.IO) { cacheManager.clearUserCache(target.folderName) }
+            }
             clearProfileData(uid, target?.folderName)
             authRepository.removeAccount(uid)
         }
@@ -449,25 +474,23 @@ class AccountSessionManager @Inject constructor(
      * account has liked or kept, then reloads.
      */
     suspend fun clearMusicCache() {
-        withContext(Dispatchers.IO) {
-            val active = authRepository.getActiveAccount()
-            val activeUid = active?.uid
-            val folder = active?.folderName ?: "default"
-            cacheManager.clearUserCache(folder, preservePartHearts = true)
-            val otherLikes = authRepository.getAllAccounts()
-                .filter { it.uid != activeUid }
-                .flatMapTo(mutableSetOf()) { other -> cacheManager.loadLikedTracks(other.folderName).map { it.idString } }
-            val otherKept = offlineCollections.allKeptTrackIdsExcept(folder)
-            val protectedTrackIds = otherLikes + otherKept
-            val kept = offline.keptTrackIds()
-            offline.forgetAll()
-            (libraryRepository.likedTracks.value.map { it.idString } + kept)
-                .distinct()
-                .filterNot { it in protectedTrackIds }
-                .forEach { downloadManager.removeTrack(it) }
-            LocalArtProvider.clear(context)
+        val login = libraryRepository.session() ?: return
+        profileMutex.withLock {
+            if (!login.current()) return
+            val cleared = withContext(Dispatchers.IO) {
+                val ids = try {
+                    cacheManager.retainedLikes(login.folder) + libraryRepository.likedIds.value
+                } catch (_: java.io.IOException) {
+                    Log.w(TAG, "Cannot verify downloaded tracks")
+                    return@withContext false
+                }
+                if (!cacheManager.clearUserCache(login.folder, preservePartHearts = true)) return@withContext false
+                offline.clearMusic(login, ids)
+                LocalArtProvider.clear(context)
+                true
+            }
+            if (cleared && login.current()) reloadAfterCacheClear()
         }
-        reloadAfterCacheClear()
     }
 
     private suspend fun reloadAfterCacheClear() {

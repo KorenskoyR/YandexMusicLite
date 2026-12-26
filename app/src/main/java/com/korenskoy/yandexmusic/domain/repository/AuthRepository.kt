@@ -5,6 +5,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 interface AuthRepository {
+    /** Changes at sign-in, switch and sign-out, even when the same credentials are used again. */
+    val sessionGeneration: Long get() = 0L
+
     fun getToken(): String?
     fun saveToken(token: String)
     fun isAuthorized(): Flow<Boolean>

@@ -6,16 +6,17 @@ import com.korenskoy.yandexmusic.data.dto.ResponseWrapper
 import com.korenskoy.yandexmusic.data.dto.SearchResponseDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.TracksResponseDto
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import retrofit2.http.GET
 import retrofit2.http.Path
 
 interface YandexMusicApi {
 
     @GET("account/status")
-    suspend fun getAccountStatus(): ResponseWrapper<AccountStatusResponseDto>
+    suspend fun getAccountStatus(@retrofit2.http.Tag session: AccountSession? = null): ResponseWrapper<AccountStatusResponseDto>
 
     @GET("https://login.yandex.ru/info?format=json")
-    suspend fun getYandexLoginInfo(): com.korenskoy.yandexmusic.data.dto.YandexLoginInfoDto
+    suspend fun getYandexLoginInfo(@retrofit2.http.Tag session: AccountSession? = null): com.korenskoy.yandexmusic.data.dto.YandexLoginInfoDto
 
     @retrofit2.http.FormUrlEncoded
     @retrofit2.http.POST("tracks")
@@ -28,24 +29,36 @@ interface YandexMusicApi {
         @retrofit2.http.Query("track-ids") trackIds: String
     ): ResponseWrapper<List<TrackDetailsDto>>
 
+    @retrofit2.http.Headers("Cache-Control: no-cache")
+    @GET("users/{userId}/{collection}/tracks")
+    suspend fun getReactionState(
+        @Path("userId") userId: String,
+        @Path("collection") collection: String,
+        @retrofit2.http.Tag session: AccountSession,
+        @retrofit2.http.Query("rich-tracks") richTracks: Boolean = false
+    ): ResponseWrapper<TracksResponseDto>
+
     @GET("users/{userId}/likes/tracks")
     suspend fun getLikedTracks(
         @Path("userId") userId: String,
         @retrofit2.http.Query("rich-tracks") richTracks: Boolean = true,
-        @retrofit2.http.Query("if-modified-since-revision") ifModifiedSinceRevision: Int? = null
+        @retrofit2.http.Query("if-modified-since-revision") ifModifiedSinceRevision: Int? = null,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<TracksResponseDto>
 
     @GET("users/{userId}/likes/tracks")
     suspend fun getLikedTracksRaw(
         @Path("userId") userId: String,
         @retrofit2.http.Query("rich-tracks") richTracks: Boolean = false,
-        @retrofit2.http.Query("if-modified-since-revision") ifModifiedSinceRevision: Int? = null
+        @retrofit2.http.Query("if-modified-since-revision") ifModifiedSinceRevision: Int? = null,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @GET("users/{userId}/playlists/{kind}")
     suspend fun getPlaylistRaw(
         @Path("userId") userId: String,
-        @Path("kind") kind: String = "3"
+        @Path("kind") kind: String = "3",
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @GET("users/{userId}/playlists/list")
@@ -55,7 +68,8 @@ interface YandexMusicApi {
 
     @GET("users/{userId}/playlists/list")
     suspend fun getUserPlaylists(
-        @Path("userId") userId: String
+        @Path("userId") userId: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<List<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>>
 
     /** Albums in the collection, newest first; with [rich] each one comes whole, without it only ids. */
@@ -68,7 +82,8 @@ interface YandexMusicApi {
     /** Other people's playlists saved to the collection. */
     @GET("users/{userId}/likes/playlists")
     suspend fun getLikedPlaylists(
-        @Path("userId") userId: String
+        @Path("userId") userId: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<List<com.korenskoy.yandexmusic.data.dto.LikedPlaylistDto>>
 
     @retrofit2.http.POST("users/{userId}/likes/albums/add-multiple")
@@ -88,7 +103,8 @@ interface YandexMusicApi {
     @GET("users/{userId}/playlists/{kind}")
     suspend fun getUserPlaylist(
         @Path("userId") userId: String,
-        @Path("kind") kind: String
+        @Path("kind") kind: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>
 
     @retrofit2.http.POST("users/{userId}/playlists/create")
@@ -96,7 +112,8 @@ interface YandexMusicApi {
     suspend fun createPlaylist(
         @Path("userId") userId: String,
         @retrofit2.http.Field("title") title: String,
-        @retrofit2.http.Field("visibility") visibility: String = "private"
+        @retrofit2.http.Field("visibility") visibility: String = "private",
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>
 
     @retrofit2.http.POST("users/{userId}/playlists/{kind}/name")
@@ -104,7 +121,8 @@ interface YandexMusicApi {
     suspend fun renamePlaylist(
         @Path("userId") userId: String,
         @Path("kind") kind: String,
-        @retrofit2.http.Field("value") title: String
+        @retrofit2.http.Field("value") title: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>
 
     /** [value]: "public" or "private". */
@@ -113,13 +131,15 @@ interface YandexMusicApi {
     suspend fun setPlaylistVisibility(
         @Path("userId") userId: String,
         @Path("kind") kind: String,
-        @retrofit2.http.Field("value") value: String
+        @retrofit2.http.Field("value") value: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>
 
     @retrofit2.http.POST("users/{userId}/playlists/{kind}/delete")
     suspend fun deletePlaylist(
         @Path("userId") userId: String,
-        @Path("kind") kind: String
+        @Path("kind") kind: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     /** [diff] is a JSON list of insert/delete operations against [revision] (see `PlaylistDiff`). */
@@ -129,7 +149,8 @@ interface YandexMusicApi {
         @Path("userId") userId: String,
         @Path("kind") kind: String,
         @retrofit2.http.Field("diff") diff: String,
-        @retrofit2.http.Field("revision") revision: Int
+        @retrofit2.http.Field("revision") revision: Int,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.UserPlaylistDto>
 
     /** The signed lyrics endpoint: LRC (timed lines) or TEXT; answers with a downloadUrl. */
@@ -230,21 +251,24 @@ interface YandexMusicApi {
     @retrofit2.http.FormUrlEncoded
     suspend fun likeTrack(
         @Path("userId") userId: String,
-        @retrofit2.http.Field("track-ids") trackIds: String
+        @retrofit2.http.Field("track-ids") trackIds: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @retrofit2.http.POST("users/{userId}/likes/tracks/remove")
     @retrofit2.http.FormUrlEncoded
     suspend fun unlikeTrack(
         @Path("userId") userId: String,
-        @retrofit2.http.Field("track-ids") trackIds: String
+        @retrofit2.http.Field("track-ids") trackIds: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @retrofit2.http.POST("users/{userId}/dislikes/tracks/add-multiple")
     @retrofit2.http.FormUrlEncoded
     suspend fun dislikeTrack(
         @Path("userId") userId: String,
-        @retrofit2.http.Field("track-ids") trackIds: String
+        @retrofit2.http.Field("track-ids") trackIds: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @retrofit2.http.POST("users/{userId}/dislikes/tracks/remove")
