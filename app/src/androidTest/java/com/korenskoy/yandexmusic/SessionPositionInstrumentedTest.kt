@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.lifecycle.ViewModelProvider
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
@@ -24,6 +25,11 @@ import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -58,6 +64,66 @@ class SessionPositionInstrumentedTest {
         check(vm.currentTrack.value?.idString == queue.last().idString)
         check(vm.currentTrackIndex.value == queue.lastIndex)
         assertPosition(platform, vm, "unknown length")
+    }
+
+    @Test
+    fun pauseBeforeIncomingStartsUpdatesTheSamePlatformSession() = withLocalSession { platform, _, repo, _, _ ->
+        val token = platform.sessionToken
+        val controls = platform.transportControls
+        // Freeze the hand-off after the incoming slot is ready but before the fade starts it.
+        instrumentation.runOnMainSync {
+            val incoming = repo.activePlayerState.value
+            check(incoming.isPlaying)
+            repo.javaClass.getDeclaredField("awaitingIncoming").apply { isAccessible = true }.setBoolean(repo, true)
+            incoming.pause()
+            incoming.seekTo(0)
+            check(!incoming.playWhenReady && repo.isPlaying.value)
+        }
+        waitFor {
+            val p = repo.activePlayerState.value
+            !p.isLoading && p.playbackState == Player.STATE_READY &&
+                platform.playbackState?.state == PlaybackState.STATE_PLAYING
+        }
+        // Drain callbacks from setting up the waiting slot before issuing the only external command.
+        instrumentation.waitForIdleSync()
+        check(platform.playbackState?.state == PlaybackState.STATE_PLAYING)
+        val title = checkNotNull(platform.metadata?.description?.title).toString()
+        val updates = mutableListOf<Int>()
+        val observer = object : MediaController.Callback() {
+            override fun onPlaybackStateChanged(state: PlaybackState?) {
+                state?.let { updates.add(it.state) }
+            }
+        }
+        instrumentation.runOnMainSync { platform.registerCallback(observer) }
+        try {
+            // An unrelated player update can also refresh Android. Verify the handoff itself.
+            val pausedSlot = runBlocking {
+                val signal = async(start = CoroutineStart.UNDISPATCHED) { repo.pausedHandoffs.first() }
+                controls.pause()
+                withTimeout(10_000) { signal.await() }
+            }
+            check(pausedSlot === repo.activePlayerState.value)
+            waitFor {
+                !repo.isAwaitingIncoming && !repo.isPlaying.value && !repo.activePlayerState.value.playWhenReady &&
+                    platform.playbackState?.state == PlaybackState.STATE_PAUSED && PlaybackState.STATE_PAUSED in updates
+            }
+            check(platformController().sessionToken == token)
+            check(platform.metadata?.description?.title?.toString() == title)
+            instrumentation.runOnMainSync { updates.clear() }
+            controls.play()
+            waitFor {
+                repo.isPlaying.value && platform.playbackState?.state == PlaybackState.STATE_PLAYING &&
+                    PlaybackState.STATE_PLAYING in updates
+            }
+            check(platformController().sessionToken == token)
+            check(platform.metadata?.description?.title?.toString() == title)
+        } finally {
+            instrumentation.runOnMainSync { platform.unregisterCallback(observer) }
+        }
+        InstrumentationRegistry.getArguments().getString("ymlRun")?.let { tokenId ->
+            require(tokenId.matches(Regex("[a-f0-9]{32}")))
+            Log.i("YmlLab", "COMPLETE $tokenId sessionPause")
+        }
     }
 
     @Test

@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -139,6 +140,11 @@ class PlayerRepositoryImpl(
 
     private val standbyPlayer: ExoPlayer
         get() = if (activePlayerIndex == 0) playerB else playerA
+
+    private val _pausedHandoffs = MutableSharedFlow<ExoPlayer>(
+        extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    override val pausedHandoffs = _pausedHandoffs.asSharedFlow()
 
     private val _activePlayerState = MutableStateFlow<ExoPlayer>(playerA)
     override val activePlayerState: StateFlow<ExoPlayer> = _activePlayerState.asStateFlow()
@@ -739,12 +745,15 @@ class PlayerRepositoryImpl(
 
     /** Ends a running crossfade immediately: the outgoing track is silenced, at most one track stays audible. */
     private fun finishCrossfadeNow(restoreActiveVolume: Boolean, startAwaitingIncoming: Boolean = false) {
+        // On Main.immediate cancel can clear awaitingIncoming in the fade's finally block.
+        val pausedWhileWaiting = awaitingIncoming && !startAwaitingIncoming && !activePlayer.playWhenReady
         crossfadeJob?.cancel()
         crossfadeJob = null
         if (awaitingIncoming) {
             awaitingIncoming = false
             if (startAwaitingIncoming) activePlayer.playWhenReady = true
         }
+        if (pausedWhileWaiting) _pausedHandoffs.tryEmit(activePlayer)
         outgoingPlayer?.let { out ->
             out.stop()
             out.clearMediaItems()

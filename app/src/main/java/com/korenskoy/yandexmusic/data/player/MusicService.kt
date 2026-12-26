@@ -342,6 +342,18 @@ class MusicService : MediaLibraryService() {
             }
         }
 
+        // The silent incoming slot was already paused. ExoPlayer sends no second pause
+        // event when the virtual playing state ends, so refresh the existing session.
+        serviceScope.launch {
+            playerRepository.pausedHandoffs.collect { slot ->
+                if (slot === playerRepository.activePlayerState.value && !slot.playWhenReady &&
+                    !playerRepository.isPlaying.value && !playbackController.isStarting.value
+                ) {
+                    mediaLibrarySession?.player = transport.createForwardingPlayer(slot)
+                }
+            }
+        }
+
         // Dynamically update MediaLibrarySession when active player swaps
         serviceScope.launch {
             playerRepository.activePlayerState.collect { activePl ->

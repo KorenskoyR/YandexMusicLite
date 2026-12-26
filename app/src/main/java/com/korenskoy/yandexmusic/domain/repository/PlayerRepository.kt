@@ -5,6 +5,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /** Codec and bitrate observed by the player for the active stream. */
 data class DetectedAudioFormat(
@@ -50,6 +51,8 @@ interface PlayerRepository {
     val skipPrevEvent: Flow<Unit>
     val playbackErrorEvent: Flow<PlaybackFailure>
     val activePlayerState: StateFlow<ExoPlayer>
+    /** A silent incoming slot was paused without a native playWhenReady change. */
+    val pausedHandoffs: Flow<ExoPlayer> get() = emptyFlow()
     val detectedAudioFormat: StateFlow<DetectedAudioFormat?> get() = MutableStateFlow(null)
     /** Live ICY stream title decoded from radio metadata (null when absent or playing non-radio). */
     val radioNowPlaying: StateFlow<String?> get() = MutableStateFlow(null)
