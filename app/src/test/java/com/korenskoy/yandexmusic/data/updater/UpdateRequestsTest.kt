@@ -52,6 +52,78 @@ class UpdateRequestsTest {
         })
         .build()
 
+    private suspend fun fallback(asset: String?, head: Boolean = true): UpdateCheckResult {
+        val root = "https://github.com/KorenskoyR/YandexMusicLite/releases"
+        val client = update.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            sent += request
+            val reply = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .message("test").body("".toResponseBody())
+            when {
+                request.url.host == "api.github.com" -> reply.code(429)
+                request.url.encodedPath.endsWith("/latest") ->
+                    reply.code(302).header("Location", "$root/tag/v9.1.2")
+                request.url.toString() != "$root/download/v9.1.2/$asset" -> reply.code(404)
+                request.method == "HEAD" && !head -> reply.code(405)
+                request.method == "GET" -> reply.code(206).header("Content-Range", "bytes 0-0/1234")
+                    .body("P".toResponseBody())
+                else -> reply.code(200).header("Content-Length", "1234")
+            }.build()
+        }.build()
+        return GitHubUpdateManager(context, client).checkForUpdates()
+    }
+
+    @Test fun versionedAssetWithoutHeadSupport() = runBlocking {
+        val name = "YandexMusicLite.v9.1.2.apk"
+        val update = fallback(name, head = false) as UpdateCheckResult.UpdateAvailable
+        assertTrue(update.apkDownloadUrl.endsWith("/$name"))
+        assertEquals(1234L, update.apkSizeBytes)
+        assertEquals("bytes=0-0", sent.last().header("Range"))
+        assertTrue(sent.all { it.header("Authorization") == null })
+    }
+
+    @Test fun releasePageNeverFollowsRedirectOutsideGitHub() = runBlocking {
+        val client = update.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            sent += request
+            val reply = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .message("test").body("".toResponseBody())
+            when {
+                request.url.host == "api.github.com" -> reply.code(404)
+                request.url.encodedPath.endsWith("/latest") ->
+                    reply.code(302).header("Location", "/KorenskoyR/YandexMusicLite/releases/tag/v9.1.2")
+                else -> reply.code(302).header("Location", "https://github.com.invalid/unsafe.apk")
+            }.build()
+        }.build()
+        assertTrue(GitHubUpdateManager(context, client).checkForUpdates() is UpdateCheckResult.Error)
+        assertEquals(listOf("api.github.com", "github.com", "github.com"), sent.map { it.url.host })
+    }
+
+    @Test fun missingAssetsDoNotAnnounceAnUpdate() = runBlocking {
+        assertTrue(fallback(null) is UpdateCheckResult.Error)
+    }
+
+    @Test fun bothGenerationsOfPublishedNamesAreRecognized() {
+        for (tag in listOf("v1.17.0", "v1.17.5", "v1.17.6")) {
+            assertEquals(listOf("YandexMusicLite.$tag.apk", "YandexMusicLite.apk"), GitHubUpdateManager.assetNames(tag))
+        }
+    }
+
+    @Test fun malformedDigestCannotDowngradeToUnverifiedFallback() = runBlocking {
+        val body = """{"tag_name":"v9.1.2","assets":[{"name":"YandexMusicLite.apk","size":1,
+            "browser_download_url":"https://github.com/KorenskoyR/YandexMusicLite/releases/download/v9.1.2/YandexMusicLite.apk",
+            "digest":"sha256:invalid"}]}"""
+        val result = GitHubUpdateManager(context, update.answering(body)).checkForUpdates()
+        assertTrue(result is UpdateCheckResult.Error)
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun legacyAssetStillWorks() = runBlocking {
+        val update = fallback("YandexMusicLite.apk") as UpdateCheckResult.UpdateAvailable
+        assertTrue(update.apkDownloadUrl.endsWith("/YandexMusicLite.apk"))
+        assertEquals(1234L, update.apkSizeBytes)
+    }
+
     @Test
     fun theTokenGoesToYandexHostsOnly() {
         for (url in listOf("https://example.com/file.mp3", "https://yandex.net.example.com/x", "https://notyandex.ru/x")) {
