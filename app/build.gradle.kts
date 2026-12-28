@@ -162,10 +162,8 @@ android {
             it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
             val forks = providers.gradleProperty("testForks").map { it.toInt() }.getOrElse(1)
             if (forks > 1) it.maxParallelForks = forks
-            // A single worker still loads every Robolectric runtime in a multi-SDK audit.
-            if (forks > 1 || providers.gradleProperty("auditSdks").orNull?.contains(',') == true) {
-                it.maxHeapSize = "2048m"
-            }
+            // The single-SDK CI worker also runs the layout audit and Roborazzi in the same JVM.
+            it.maxHeapSize = "2048m"
         }
     }
 }
