@@ -64,9 +64,9 @@ android {
         applicationId = "YandexMusicLite.KorenskoyR"
         minSdk = 25
         targetSdk = 36
-        versionCode = 74
+        versionCode = 75
         buildConfigField("boolean", "QA_TRACE", (providers.gradleProperty("qaTrace").orNull == "true").toString())
-        versionName = "1.17.7"
+        versionName = "1.17.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -161,8 +161,9 @@ android {
             // Android 16's runtime reaches into the JDK's file descriptors: allowed, or every test on it fails at setup
             it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
             val forks = providers.gradleProperty("testForks").map { it.toInt() }.getOrElse(1)
-            if (forks > 1) {
-                it.maxParallelForks = forks
+            if (forks > 1) it.maxParallelForks = forks
+            // A single worker still loads every Robolectric runtime in a multi-SDK audit.
+            if (forks > 1 || providers.gradleProperty("auditSdks").orNull?.contains(',') == true) {
                 it.maxHeapSize = "2048m"
             }
         }

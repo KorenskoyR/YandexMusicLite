@@ -387,10 +387,10 @@ class LayoutSafetyTest {
             manifestFile.contains("application/vnd.android.package-archive"))
 
         val buildGradle = File("build.gradle.kts").readText()
-        assertTrue("build.gradle.kts must be versionCode 74",
-            buildGradle.contains("versionCode = 74"))
-        assertTrue("build.gradle.kts must be versionName 1.17.7",
-            buildGradle.contains("versionName = \"1.17.7\""))
+        assertTrue("build.gradle.kts must be versionCode 75",
+            buildGradle.contains("versionCode = 75"))
+        assertTrue("build.gradle.kts must be versionName 1.17.8",
+            buildGradle.contains("versionName = \"1.17.8\""))
     }
 
     @Test
@@ -514,7 +514,7 @@ class LayoutSafetyTest {
         assertTrue("MusicService must return START_NOT_STICKY",
             musicService.contains("return START_NOT_STICKY"))
         assertTrue("MusicService must abandon audio focus in onDestroy",
-            musicService.contains("abandonSystemAudioFocus()"))
+            musicService.substringAfter("override fun onDestroy()").contains("focus.abandon()"))
         assertTrue("Notification transport commands must go through PlaybackController",
             musicService.contains("playbackController.playNext()") && musicService.contains("playbackController.playPrev()"))
         val focusPolicy = File(sourceDir, "data/player/FocusPolicy.kt").readText()
