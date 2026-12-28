@@ -40,7 +40,7 @@ import com.korenskoy.yandexmusic.data.player.SystemEqualizer
 import com.korenskoy.yandexmusic.data.repository.PlayerRepositoryImpl
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import android.content.Context
-import androidx.media3.common.AudioAttributes
+import com.korenskoy.yandexmusic.data.player.Media3PlaybackFocus
 import androidx.media3.common.C
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -96,10 +96,8 @@ object PlayerModule {
         flow: AudioFlow,
         boostRef: AtomicReference<BoostConfig>
     ): ExoPlayer {
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
+        // Both engines share the Media3 focus session across track and source transitions.
+        val audioAttributes = Media3PlaybackFocus.musicAttributes
 
         val audioSoftwareCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(

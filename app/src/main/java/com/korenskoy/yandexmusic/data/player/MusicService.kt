@@ -12,8 +12,6 @@ import android.os.Handler
 import kotlinx.coroutines.delay
 import android.os.Build
 import android.os.SystemClock
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
@@ -123,22 +121,56 @@ class MusicService : MediaLibraryService() {
     private var focusAbandonJob: Job? = null
     private var callAndAssistantWatch: CallAndAssistantWatch? = null
 
-    /** The sound shared with other apps: the rules are in [FocusPolicy], Android's side is here. */
+    private var diagnostics: FocusDiagnostics? = null
+    private val mediaFocus = Media3PlaybackFocus(this, ::onMediaFocusChanged)
+
     private val focus: FocusPolicy = FocusPolicy(object : FocusPolicy.Actions {
-        override fun request(): Int = requestSystemAudioFocus()
-        override fun abandon() = abandonSystemAudioFocus()
+        private var interruptedRevision: Long? = null
+
+        override fun onDecision(decision: FocusDecision) = journal.focusTrace.decision(decision)
+
+        override fun request(): Int = mediaFocus.request().also { result ->
+            diagnostics?.signal(FocusEvent.REQUEST, result)
+            if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                journal.record(
+                    PlaybackJournal.Kind.FOCUS,
+                    detail = "REQ_${focusResultName(result)} · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}"
+                )
+            }
+        }
+
+        override fun abandon() {
+            interruptedRevision = null
+            mediaFocus.abandon()
+            diagnostics?.signal(FocusEvent.RELEASE)
+        }
+
+        override fun canResume(): Boolean {
+            val blocked = when {
+                audioFocusBridge.headUnitAsleep -> FocusEvent.BLOCK_SLEEP
+                playbackController.mediaMute.muted -> FocusEvent.BLOCK_MUTE
+                interruptedRevision != null && interruptedRevision != playbackController.playbackRequestRevision ->
+                    FocusEvent.BLOCK_REPLACED
+                else -> return true
+            }
+            diagnostics?.signal(blocked)
+            return false
+        }
+
         override fun wantsToPlay(): Boolean = playerRepository.isPlaying.value || playbackController.isStarting.value
+        override fun hasPendingStart(): Boolean = playbackController.hasPendingStartForFocusLoss()
         override fun wasRecentlyInterruptedByOutput(): Boolean = journal.lastPause()?.let {
             it.cause == StopCause.OUTPUT_GONE && (System.currentTimeMillis() - it.atMs) <= 4_000L
         } == true
         override fun pause(cause: StopCause) {
+            // All three focus causes pause silently without emitting a listener command.
+            val ticket = playbackController.pauseForFocus(cause, silent = true)
             if (cause == StopCause.FOCUS_LOST) {
-                playbackController.pause(cause, silent = true)
+                interruptedRevision = null
                 playerRepository.dropStandby()
                 equalizer.close()
             } else {
-                // For a while (call/transient): mute immediately (< 10ms) and cancel pending start without marking listener pause
-                playbackController.pauseForFocus(cause, silent = true)
+                interruptedRevision = playbackController.playbackRequestRevision
             }
             // Who took the sound shows a moment later, when it plays; a navigator or an assistant may take a few
             // seconds to speak, so it is asked again before settling on "another app" (Android 9 head unit, 1.14.12)
@@ -149,10 +181,11 @@ class MusicService : MediaLibraryService() {
                     who = soundTakenBy()
                     if (who != SoundTaker.APP) break
                 }
-                journal.amendLastPause(who)
+                journal.amendPause(ticket, who)
             }
         }
         override fun resume() {
+            interruptedRevision = null
             playbackController.play()
             equalizer.announce(force = false)
         }
@@ -171,7 +204,26 @@ class MusicService : MediaLibraryService() {
     )
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var audioManager: AudioManager? = null
-    private var focusRequest: AudioFocusRequest? = null
+    private var muteObserverRegistered = false
+
+    // OEM broadcasts contain vendor-specific extras. Trust only the system music stream state.
+    private val muteObserver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", AudioManager.STREAM_MUSIC) !=
+                AudioManager.STREAM_MUSIC
+            ) return
+            refreshMediaMute()
+        }
+    }
+
+    private fun refreshMediaMute() {
+        val muted = runCatching { audioManager?.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrNull() ?: return
+        diagnostics?.levels()
+        if (playbackController.mediaMute.muted != muted) {
+            playbackController.onMediaMute(muted, diagnostics?.frame())
+        }
+    }
+
     private val transport = SessionTransport(
         service = this,
         serviceScope = serviceScope,
@@ -197,14 +249,20 @@ class MusicService : MediaLibraryService() {
     private val promiseWatchHandler = Handler(Looper.getMainLooper())
     private val focusHandler = Handler(Looper.getMainLooper())
 
-    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    private fun onMediaFocusChanged(focusChange: Int) {
+        diagnostics?.focusChanged(focusChange)
         // A very short call may have started since the last pre-Android 12 mode poll.
         if (focusChange == AudioManager.AUDIOFOCUS_GAIN) callAndAssistantWatch?.refreshAudioMode()
         journal.record(
             PlaybackJournal.Kind.FOCUS,
             detail = "${focusChangeName(focusChange)} · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}"
         )
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            playbackController.mediaMute.cancelResume()
+        }
+        val wasDucked = focus.isDucked
         focus.onFocusChange(focusChange)
+        if (wasDucked != focus.isDucked) diagnostics?.signal(FocusEvent.LEVEL)
         // The alert or the call is over: an equalizer that lost the session gets it back (skip simple duck exits)
         val gainedAfterInterrupt = focusChange == AudioManager.AUDIOFOCUS_GAIN && !focus.lastGainWasFromDuckOnly
         if (gainedAfterInterrupt && focus.hasFocus && playerRepository.isPlaying.value) {
@@ -233,6 +291,16 @@ class MusicService : MediaLibraryService() {
             }
         }
         audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
+        muteObserverRegistered = runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this, muteObserver,
+                android.content.IntentFilter("android.media.STREAM_MUTE_CHANGED_ACTION").apply {
+                    addAction("android.media.VOLUME_CHANGED_ACTION")
+                },
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }.isSuccess
+        refreshMediaMute()
         val watch = CallAndAssistantWatch(
             context = applicationContext,
             audioManager = audioManager,
@@ -240,23 +308,40 @@ class MusicService : MediaLibraryService() {
             ownSessionIdProvider = { equalizer.audioSessionId },
             isOwnVoiceListening = { voiceListeningState.isOwnVoiceListening },
             shouldWatch = { playerRepository.isPlaying.value || playbackController.isStarting.value || focus.isDucked },
-            shouldWatchRecentlyPaused = { focus.lostForAWhile || focus.resumeOnGain },
+            shouldWatchRecentlyPaused = { focus.lostForAWhile || focus.resumeOnGain || playbackController.mediaMute.muted },
             onInterruptStarted = { isAssistantOnly ->
+                diagnostics?.signal(if (isAssistantOnly) FocusEvent.ASSISTANT_OBSERVED else FocusEvent.CALL_OBSERVED)
                 val tag = if (isAssistantOnly) "ASSISTANT_OBSERVED" else "CALL_OBSERVED"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
-                if (!isAssistantOnly) focus.onCallRouteChanged(true)
+                if (!isAssistantOnly) {
+                    playbackController.mediaMute.cancelResume()
+                    focus.onCallRouteChanged(true)
+                }
             },
             onInterruptEnded = { isAssistantOnly, _ ->
+                diagnostics?.signal(if (isAssistantOnly) FocusEvent.ASSISTANT_END else FocusEvent.CALL_END)
                 val tag = if (isAssistantOnly) "ASSISTANT_END" else "CALL_END"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
                 if (!isAssistantOnly) focus.onCallRouteChanged(false)
             }
         ).also { callAndAssistantWatch = it }
+        diagnostics = FocusDiagnostics(journal.focusTrace, serviceScope, playerRepository, playbackController, audioManager, watch)
+        diagnostics?.levels()
+        diagnostics?.devices()
+        watch.onPromptChanged = { event ->
+            if (playerRepository.isPlaying.value || playbackController.isStarting.value || journal.focusTrace.active()) {
+                diagnostics?.signal(event)
+            }
+        }
         watch.start()
         AppPresence.callActiveOrCooldownProvider = { watch.isCallActiveOrCooldown() }
+        audioFocusBridge.onSleepBlocked = { diagnostics?.signal(FocusEvent.BLOCK_SLEEP) }
         audioFocusBridge.attach(
-            requestBeforePlay = { focus.requestBeforePlay() },
+            requestBeforePlay = {
+                focus.requestBeforePlay().also { granted -> if (granted) diagnostics?.start() }
+            },
             releaseNow = {
+                diagnostics?.signal(FocusEvent.SLEEP)
                 transport.cancelButtonRestore()
                 transport.rememberSelection(null)
                 focusAbandonJob?.cancel()
@@ -269,7 +354,12 @@ class MusicService : MediaLibraryService() {
                     equalizer.announce(force = false)
                 }
             },
-            isScoActive = { watch.isScoConnected() }
+            isScoActive = watch::isScoConnected,
+            onCallBlocked = {
+                diagnostics?.signal(FocusEvent.CALL_BLOCKED)
+                watch.refreshAudioMode()
+                if (watch.isCallActive()) focus.onCallRouteChanged(true)
+            }
         )
         // Headphones, a speaker or a car coming and going while the music plays: the journal tells when
         runCatching { audioManager?.registerAudioDeviceCallback(outputChanges, Handler(Looper.getMainLooper())) }
@@ -314,7 +404,11 @@ class MusicService : MediaLibraryService() {
                 .distinctUntilChanged()
                 .collect { wantsSound ->
                     focusAbandonJob?.cancel()
-                    if (wantsSound && !audioFocusBridge.headUnitAsleep) {
+                    // A queued true emission can arrive after a permanent loss cancelled the start.
+                    val stillActive = playerRepository.isPlaying.value || playbackController.isStarting.value
+                    val active = wantsSound && stillActive && !audioFocusBridge.headUnitAsleep
+                    watch.onPlaybackActivity(active)
+                    if (active) {
                         callAndAssistantWatch?.captureMicBaseline()
                         focus.onWantsToPlay(true)
                     } else {
@@ -352,58 +446,17 @@ class MusicService : MediaLibraryService() {
             }
         }
 
-        // Dynamically update MediaLibrarySession when active player swaps
+        // The active player may be replaced after Play, invalidating the original position samples.
         serviceScope.launch {
-            playerRepository.activePlayerState.collect { activePl ->
-                val forwardingPl = transport.createForwardingPlayer(activePl)
-                if (mediaLibrarySession == null) {
-                    setupMediaSession(forwardingPl)
-                } else {
-                    mediaLibrarySession?.player = forwardingPl
-                }
-            }
+            combine(playerRepository.currentTrackId, playerRepository.isPlaying) { _, playing -> playing }
+                .collect { if (it) diagnostics?.start(observed = true) }
         }
-    }
 
-    /** Android's answer: one of AUDIOFOCUS_REQUEST_*, or [FocusPolicy.UNAVAILABLE] without an AudioManager. */
-    private fun requestSystemAudioFocus(): Int {
-        val result = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            // Android 7.1: the request without attributes, the same listener (no delayed gain there)
-            try {
-                @Suppress("DEPRECATION")
-                audioManager?.requestAudioFocus(audioFocusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-            } catch (e: SecurityException) {
-                Log.e("MusicService", "Audio focus request failed", e)
-                null
-            }
-        } else try {
-            val playbackAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build()
-            val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(playbackAttributes)
-                .setAcceptsDelayedFocusGain(true)
-                // Keep standard ducking contract (matches stock Media3 and official YM) so OEM stacks such as
-                // Geely/Flyme CarAudioService do not convert MAY_DUCK radar/nav alerts into a pause (#66);
-                // both ExoPlayers run with handleAudioFocus=false and duck together via playerRepository.setDucked(on).
-                .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(audioFocusChangeListener, focusHandler)
-                .build()
-                .also { focusRequest = it }
-            audioManager?.requestAudioFocus(request)
-        } catch (e: Exception) {
-            Log.e("MusicService", "Unexpected error", e)
-            null
+        // A StateFlow collector can resume after the outgoing slot has already sent STATE_NONE.
+        playerRepository.onSessionPlayerChanged = { slot ->
+            mediaLibrarySession?.player = transport.createForwardingPlayer(slot)
+            if (slot.playWhenReady) diagnostics?.start(observed = true)
         }
-        val mapped = result ?: FocusPolicy.UNAVAILABLE
-        if (mapped != AudioManager.AUDIOFOCUS_REQUEST_GRANTED && mapped != FocusPolicy.UNAVAILABLE) {
-            journal.record(
-                PlaybackJournal.Kind.FOCUS,
-                detail = "REQ_${focusResultName(mapped)} · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}"
-            )
-        }
-        return mapped
     }
 
     /**
@@ -411,19 +464,6 @@ class MusicService : MediaLibraryService() {
      * a notification or an alarm, a game; otherwise some other app with sound.
      */
     private fun soundTakenBy(): String = resolveSoundTaker(audioManager)
-
-    private fun abandonSystemAudioFocus() {
-        try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                @Suppress("DEPRECATION")
-                audioManager?.abandonAudioFocus(audioFocusChangeListener)
-            } else {
-                focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
-            }
-        } catch (e: Exception) {
-            Log.e("MusicService", "Unexpected error", e)
-        }
-    }
 
     private fun setupMediaSession(forwardingPlayer: ForwardingPlayer = transport.createForwardingPlayer(playerRepository.getPlayer())) {
         // Tapping the notification opens the full-screen player, like Apple Music
@@ -705,10 +745,18 @@ class MusicService : MediaLibraryService() {
                 outputsKnown = true
                 return
             }
+            diagnostics?.devices()
+            if (addedDevices.any(::isPersonalOutput)) diagnostics?.signal(FocusEvent.OUTPUT_ADDED)
             addedDevices.filter(::isPersonalOutput).forEach { journal.record(PlaybackJournal.Kind.OUTPUT_CHANGED, detail = "подключён " + AudioOutputs.describe(it)) }
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            // Unplugging a muted headset can restore the speaker stream volume. Do not start it.
+            diagnostics?.devices()
+            if (removedDevices.any(::isPersonalOutput)) {
+                diagnostics?.signal(FocusEvent.OUTPUT_GONE)
+                playbackController.mediaMute.cancelResume()
+            }
             removedDevices.filter(::isPersonalOutput).forEach { journal.record(PlaybackJournal.Kind.OUTPUT_CHANGED, detail = "отключён " + AudioOutputs.describe(it)) }
         }
     }
@@ -717,7 +765,12 @@ class MusicService : MediaLibraryService() {
     private fun isPersonalOutput(device: AudioDeviceInfo) = AudioOutputs.isExternal(device) && device.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO
 
     override fun onDestroy() {
+        diagnostics?.signal(FocusEvent.SERVICE_END)
+        diagnostics = null
         traceStart("destroyed")
+        if (muteObserverRegistered) unregisterReceiver(muteObserver)
+        playbackController.mediaMute.cancelResume()
+        playbackController.onMediaMute(false)
         if (playerRepository.isPlaying.value) {
             journal.record(PlaybackJournal.Kind.SERVICE, title = playbackController.currentTrack.value?.title, detail = "onDestroy while playing")
         }
@@ -740,6 +793,7 @@ class MusicService : MediaLibraryService() {
         AppPresence.playerServiceInForeground = false
         focusHandler.removeCallbacksAndMessages(null)
         AppPresence.playerServiceRunning = false
+        playerRepository.onSessionPlayerChanged = null
         serviceScope.cancel()
         focus.abandon()
         equalizer.onAnnounced = {}
@@ -877,7 +931,7 @@ private class SessionTransport(
         buttonRestore = serviceScope.launch {
             playbackController.awaitRestoredSession()
             if (revision != playbackController.playbackRequestRevision || playerRepository.isPlaying.value) return@launch
-            if (playbackController.currentTrack.value == null || playbackController.isPlusBlocked()) {
+            if (playbackController.currentTrack.value == null || !playbackController.currentPlaybackAllowed()) {
                 traceStart("resume unavailable")
                 return@launch
             }
@@ -895,6 +949,12 @@ private class SessionTransport(
         service.recordSessionKey(currentSession(), service.packageName, what, journal, playbackController.currentTrack.value?.title)
 
     fun handleMediaKeyEvent(keyEvent: KeyEvent, callerPackage: String? = null): Boolean {
+        if (keyEvent.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0 &&
+                mediaKeys.accept(keyEvent.keyCode, AppMediaButtonReceiver.nowMs())
+            ) playbackController.onMediaMute(!playbackController.mediaMute.muted)
+            return true
+        }
         val action = MediaButtonRules.routeAction(keyEvent.keyCode)
         if (action == MediaButtonAction.IGNORE) return false
         if (keyEvent.action == KeyEvent.ACTION_UP) return true
@@ -937,7 +997,7 @@ private fun buildMediaLibrarySessionCallback(
     handleMediaKeyEvent: (KeyEvent, String?) -> Boolean,
     libraryFuture: (suspend () -> LibraryResult<ImmutableList<MediaItem>>) -> ListenableFuture<LibraryResult<ImmutableList<MediaItem>>>,
     itemFuture: (suspend () -> LibraryResult<MediaItem>) -> ListenableFuture<LibraryResult<MediaItem>>,
-    onPendingStart: (() -> Unit) -> Unit,
+    onPendingStart: ((() -> Unit)?) -> Unit,
     onResumptionPendingChanged: (Boolean) -> Unit
 ): MediaLibraryService.MediaLibrarySession.Callback = object : MediaLibraryService.MediaLibrarySession.Callback {
     override fun onConnect(
@@ -962,12 +1022,31 @@ private fun buildMediaLibrarySessionCallback(
         }
     }
 
+    private val clients = CarLibraryClients(libraryTree)
+    private var nextSelection = 0L
+
+    init {
+        serviceScope.coroutineContext[Job]?.invokeOnCompletion { clients.close() }
+    }
+
+    override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+        clients.disconnect(controller)
+    }
+
     override fun onGetLibraryRoot(
         session: MediaLibraryService.MediaLibrarySession,
         browser: MediaSession.ControllerInfo,
         params: MediaLibraryService.LibraryParams?
-    ): ListenableFuture<LibraryResult<MediaItem>> =
-        Futures.immediateFuture(LibraryResult.ofItem(libraryTree.root(), params))
+    ): ListenableFuture<LibraryResult<MediaItem>> {
+        val root = libraryTree.root(clients.root(session, browser, params))
+        val response = LibraryParams.Builder()
+            .setExtras(Bundle(root.mediaMetadata.extras ?: Bundle.EMPTY))
+            .setRecent(params?.isRecent == true)
+            .setOffline(params?.isOffline == true)
+            .setSuggested(params?.isSuggested == true)
+            .build()
+        return Futures.immediateFuture(LibraryResult.ofItem(root, response))
+    }
 
     override fun onGetChildren(
         session: MediaLibraryService.MediaLibrarySession,
@@ -976,26 +1055,64 @@ private fun buildMediaLibrarySessionCallback(
         page: Int,
         pageSize: Int,
         params: MediaLibraryService.LibraryParams?
-    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = libraryFuture {
-        if (playbackController.isPlusBlocked()) {
-            return@libraryFuture LibraryResult.ofError(SessionError.ERROR_SESSION_PREMIUM_ACCOUNT_REQUIRED)
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        val lease = clients.lease(session, browser)
+        return libraryFuture {
+            if (!playbackController.activatedProfile()) {
+                return@libraryFuture LibraryResult.ofError(SessionError.ERROR_SESSION_PREMIUM_ACCOUNT_REQUIRED)
+            }
+            val items = clients.children(browser, parentId, page, pageSize, lease)
+                ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            LibraryResult.ofItemList(items, params)
         }
-        val children = libraryTree.children(parentId)
-            ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-        val safePage = page.coerceAtLeast(0).toLong()
-        val safeSize = pageSize.coerceIn(1, MusicService.MAX_LIBRARY_PAGE_SIZE).toLong()
-        val from = (safePage * safeSize).coerceAtMost(children.size.toLong()).toInt()
-        val to = (from.toLong() + safeSize).coerceAtMost(children.size.toLong()).toInt()
-        LibraryResult.ofItemList(children.subList(from, to), params)
     }
 
     override fun onGetItem(
         session: MediaLibraryService.MediaLibrarySession,
         browser: MediaSession.ControllerInfo,
         mediaId: String
-    ): ListenableFuture<LibraryResult<MediaItem>> = itemFuture {
-        libraryTree.item(mediaId)?.let { LibraryResult.ofItem(it, null) }
-            ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+    ): ListenableFuture<LibraryResult<MediaItem>> {
+        val lease = clients.lease(session, browser)
+        return itemFuture {
+            val item = if (mediaId.startsWith(CarCatalogue.QUEUE_TRACK)) {
+                clients.queue(browser)?.items?.firstOrNull { it.mediaId == mediaId }
+            } else clients.found(browser)?.items?.firstOrNull { it.mediaId == mediaId } ?: libraryTree.item(mediaId)
+            item?.let { LibraryResult.ofItem(clients.cover(it, lease), null) }
+                ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+        }
+    }
+
+    override fun onSearch(
+        session: MediaLibraryService.MediaLibrarySession,
+        browser: MediaSession.ControllerInfo,
+        query: String,
+        params: MediaLibraryService.LibraryParams?
+    ): ListenableFuture<LibraryResult<Void>> = runLibraryFuture(serviceScope) {
+        val found = clients.search(browser, query)
+            ?: return@runLibraryFuture LibraryResult.ofError(SessionError.ERROR_IO)
+        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            if (clients.found(browser, query) === found) {
+                session.notifySearchResultChanged(browser, query, found.items.size, params)
+            }
+        }
+        LibraryResult.ofVoid(params)
+    }
+
+    override fun onGetSearchResult(
+        session: MediaLibraryService.MediaLibrarySession,
+        browser: MediaSession.ControllerInfo,
+        query: String,
+        page: Int,
+        pageSize: Int,
+        params: MediaLibraryService.LibraryParams?
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        val lease = clients.lease(session, browser)
+        return libraryFuture {
+            val found = clients.found(browser, query)
+                ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            val indices = CarCatalogue.page(found.items.size, page, pageSize, MusicService.MAX_LIBRARY_PAGE_SIZE)
+            LibraryResult.ofItemList(indices.map { clients.cover(found.items[it], lease) }, params)
+        }
     }
 
     override fun onSetMediaItems(
@@ -1007,19 +1124,41 @@ private fun buildMediaLibrarySessionCallback(
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
         val index = if (startIndex in mediaItems.indices) startIndex else 0
+        val request = ++nextSelection
+        val revision = playbackController.playbackRequestRevision
+        onPendingStart(null)
         serviceScope.launch {
             try {
-                if (playbackController.isPlusBlocked()) {
-                    future.setException(IllegalStateException("Yandex Plus required"))
+                if (!playbackController.activatedProfile()) {
+                    future.setException(IllegalStateException("Profile activation required"))
                     return@launch
                 }
                 val picked = mediaItems.getOrNull(index)
-                val start = libraryTree.startAction(picked?.mediaId.orEmpty(), picked?.requestMetadata?.searchQuery)
+                val query = picked?.requestMetadata?.searchQuery
+                val id = picked?.mediaId
+                val start = when {
+                    id == null -> null
+                    id.startsWith("search/") -> clients.found(controller)?.action(id)
+                    id.startsWith(CarCatalogue.QUEUE_TRACK) -> clients.queue(controller)?.action(id)
+                    else -> libraryTree.startAction(id, query)
+                }
+                if (future.isCancelled || request != nextSelection || revision != playbackController.playbackRequestRevision) {
+                    future.cancel(false)
+                    return@launch
+                }
                 if (start != null) {
-                    onPendingStart(start)
+                    onPendingStart {
+                        if (request == nextSelection && revision == playbackController.playbackRequestRevision) start()
+                    }
                     future.set(MediaSession.MediaItemsWithStartPosition(mediaItems, index, startPositionMs))
                 } else {
-                    future.setException(UnsupportedOperationException("Unknown media item"))
+                    val message = when {
+                        !playbackController.catalogueAvailable() -> R.string.catalogue_requires_plus
+                        !query.isNullOrBlank() -> R.string.auto_empty_search
+                        else -> R.string.auto_invalid_item
+                    }
+                    mediaSession.sendError(controller, SessionError(SessionError.ERROR_BAD_VALUE, libraryTree.message(message)))
+                    future.setException(UnsupportedOperationException("No matching playable item"))
                 }
             } catch (e: CancellationException) {
                 future.cancel(false)
@@ -1040,6 +1179,9 @@ private fun buildMediaLibrarySessionCallback(
     ): ListenableFuture<SessionResult> {
         val track = playbackController.currentTrack.value
             ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+        if (!playbackController.canPlay(track) || track.isLocal) {
+            return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+        }
         val action = customCommand.customAction
         when {
             SessionButtons.isHeart(action) -> reactions.toggleLike(track)
@@ -1334,22 +1476,7 @@ private fun buildMusicForwardingPlayer(
     currentControllerPackage: () -> String?,
     handlePauseCommand: (String?) -> Unit,
     logExternalVolumeChange: (String) -> Unit
-): ForwardingPlayer = object : ForwardingPlayer(activePlayer) {
-    override fun getAvailableCommands(): Player.Commands =
-        super.getAvailableCommands().buildUpon()
-            .add(Player.COMMAND_PLAY_PAUSE)
-            .add(Player.COMMAND_STOP)
-            .add(Player.COMMAND_SEEK_TO_NEXT)
-            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-            .add(Player.COMMAND_SET_REPEAT_MODE)
-            .add(Player.COMMAND_SET_SHUFFLE_MODE)
-            .build()
-
-    override fun isCommandAvailable(command: Int): Boolean =
-        availableCommands.contains(command)
-
+): ForwardingPlayer = object : SessionCommandPlayer(activePlayer) {
     override fun getPlayWhenReady(): Boolean =
         super.getPlayWhenReady() || playbackController.isStarting.value || playerRepository.isAwaitingIncoming
 
@@ -1465,10 +1592,12 @@ private fun buildMusicForwardingPlayer(
         if (muted) logExternalVolumeChange("setDeviceMuted=true")
         @Suppress("DEPRECATION")
         super.setDeviceMuted(muted)
+        playbackController.onMediaMute(muted)
     }
     override fun setDeviceMuted(muted: Boolean, flags: Int) {
         if (muted) logExternalVolumeChange("setDeviceMuted=true flags=$flags")
         super.setDeviceMuted(muted, flags)
+        playbackController.onMediaMute(muted)
     }
     override fun seekToPreviousMediaItem() {
         seekToPrevious()

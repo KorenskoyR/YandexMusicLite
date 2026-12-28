@@ -66,6 +66,18 @@ class WakeRulesTest {
     }
 
     @Test
+    fun pinnedFiveVoltBatteryOnAnLteHeadUnitRemainsASleepSignal() {
+        assertTrue(
+            WakeRules.isLikelyHeadUnit(
+                batteryPresent = true, voltageMv = 5000, batteryTechnology = "Li-ion",
+                batteryStatus = BatteryManager.BATTERY_STATUS_FULL, isAutomotive = false,
+                isCarUiMode = false, batteryLevel = 100, batteryPlugged = BatteryManager.BATTERY_PLUGGED_AC,
+                hasTelephony = true
+            )
+        )
+    }
+
+    @Test
     fun theBootsAndTheIgnitionsOfTheUnitsAreStarts() {
         val expectedVendor = listOf(
             "com.fyt.boot.ACCON",

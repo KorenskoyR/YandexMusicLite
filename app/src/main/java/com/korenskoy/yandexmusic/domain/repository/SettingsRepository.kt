@@ -13,8 +13,18 @@ import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+
+data class ProfileNavigation(
+    val uid: String,
+    val carOnly: Boolean,
+    val hiddenCarTab: Boolean,
+    val sourceBar: Boolean,
+    val start: StartPage,
+    val last: String?
+)
 
 interface SettingsRepository {
     val isDarkTheme: Flow<Boolean>
@@ -52,6 +62,14 @@ interface SettingsRepository {
     suspend fun setSoundQuality(quality: SoundQuality) = setEconomySound(quality == SoundQuality.ECONOMY)
     val economySound: Flow<Boolean>
     suspend fun setEconomySound(enabled: Boolean)
+    val carOnlyMode: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)
+    val carSourceBar: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(true)
+    suspend fun setCarOnlyMode(enabled: Boolean) = Unit
+    suspend fun setCarSourceBar(enabled: Boolean) = Unit
+    val navigation: Flow<ProfileNavigation> get() = kotlinx.coroutines.flow.combine(
+        carOnlyMode, hideCarTab, carSourceBar, startPage, lastTab
+    ) { car, hidden, bar, start, last -> ProfileNavigation("", car, hidden, bar, start, last) }
+
     val hideCarTab: Flow<Boolean>
     suspend fun setHideCarTab(enabled: Boolean)
     /** Independent of bitrate. Null means use the device's decoder capabilities. */
@@ -185,6 +203,17 @@ interface SettingsRepository {
     suspend fun setSafeInsetTopDp(dp: Int) {}
     val safeInsetBottomDp: Flow<Int> get() = flowOf(0)
     suspend fun setSafeInsetBottomDp(dp: Int) {}
+
+    /** Production stores and observes all four edges in one profile transaction. */
+    val safeInsets: Flow<SafeInsets>
+        get() = combine(safeInsetLeftDp, safeInsetRightDp, safeInsetTopDp, safeInsetBottomDp, ::SafeInsets)
+
+    suspend fun setSafeInsets(value: SafeInsets) {
+        setSafeInsetLeftDp(value.left)
+        setSafeInsetRightDp(value.right)
+        setSafeInsetTopDp(value.top)
+        setSafeInsetBottomDp(value.bottom)
+    }
 
     /** Preferred genre ids selected in taste refinement settings. */
     val preferredGenres: Flow<Set<String>> get() = flowOf(emptySet())

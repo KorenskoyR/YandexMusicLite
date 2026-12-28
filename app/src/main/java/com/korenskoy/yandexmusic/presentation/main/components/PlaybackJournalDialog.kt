@@ -1,17 +1,19 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryFull
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.korenskoy.yandexmusic.data.player.BackgroundWork
 import com.korenskoy.yandexmusic.data.player.PlaybackController
-import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
 import com.korenskoy.yandexmusic.data.player.StopCause
 import com.korenskoy.yandexmusic.data.player.SoundTaker
 import com.korenskoy.yandexmusic.data.player.Recovery
 import com.korenskoy.yandexmusic.data.player.ProcessExits
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.clickable
 import android.content.res.Resources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,8 +48,7 @@ import java.util.Locale
 /**
  * The last hour of music: how long it played, its stops and their causes, the switches to the cache and light
  * streams, the crossfades. Shared as text with a report, so a "it stops" can be told apart: the link, another app,
- * the headphones, the phone or the track. When the phone closed the app in the background and may do it again
- * ([backgroundRestricted]), it offers to let the app work in the background.
+ * the headphones, the phone or the track. Android policy and the latest interruption are independent.
  */
 @Composable
 fun PlaybackJournalDialog(
@@ -55,12 +56,24 @@ fun PlaybackJournalDialog(
     onShare: (String) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
-    backgroundRestricted: Boolean = false,
+    backgroundRestricted: Boolean? = null,
     onAllowBackground: () -> Unit = {},
     /** The phone's maker has a switch of its own that closes apps (Xiaomi's «Автозапуск»); null — none known. */
     makerName: String? = null,
     onOpenMakerScreen: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    var currentPolicy by remember(context) { mutableStateOf(BackgroundWork.policy(context)) }
+    LifecycleResumeEffect(context) {
+        currentPolicy = BackgroundWork.policy(context)
+        onPauseOrDispose { }
+    }
+    val policy = when (backgroundRestricted) {
+        true -> BackgroundWork.Policy.RESTRICTED
+        false -> BackgroundWork.Policy.OPTIMIZED
+        null -> currentPolicy
+    }
+    var details by rememberSaveable { mutableStateOf(false) }
     val resources = LocalResources.current
     val locale = LocalConfiguration.current.locales[0]
     val time = remember(locale) { SimpleDateFormat("HH:mm", locale) }
@@ -73,15 +86,14 @@ fun PlaybackJournalDialog(
         content = {
             Column {
                 Text(stringResource(R.string.journal_hint), color = palette.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
-                if (backgroundRestricted && (closedByThePhone(snapshot) || snapshot.summary.stalls >= STALLS_WORTH_THE_HINT)) {
-                    Spacer(Modifier.height(12.dp))
-                    BackgroundHint(stringResource(R.string.journal_background_hint), stringResource(R.string.journal_allow_background), onAllowBackground)
-                } else if (makerName != null && closedByThePhone(snapshot)) {
-                    // Allowed in Android, closed all the same: the maker's own switch
-                    Spacer(Modifier.height(12.dp))
-                    BackgroundHint(stringResource(R.string.journal_maker_hint, makerName), stringResource(R.string.journal_maker_open), onOpenMakerScreen)
-                }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
+                SettingsRow(
+                    Icons.Rounded.BatteryFull,
+                    stringResource(R.string.background_work),
+                    onClick = { details = true },
+                    subtitle = stringResource(policy.titleResource())
+                )
+                Spacer(Modifier.height(8.dp))
                 summaryLines(resources, s).forEach { (label, value) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(label, color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -95,7 +107,7 @@ fun PlaybackJournalDialog(
                     Spacer(Modifier.height(6.dp))
                     snapshot.events.takeLast(SHOWN).reversed().forEach { event ->
                         Row(Modifier.padding(vertical = 3.dp)) {
-                            Text(time.format(Date(event.atMs)), color = palette.textTertiary, fontSize = 13.sp, modifier = Modifier.width(48.dp))
+                            Text(time.format(Date(event.observedAt())), color = palette.textTertiary, fontSize = 13.sp, modifier = Modifier.width(48.dp))
                             Text(eventText(resources, event), color = eventColor(event), fontSize = 13.sp, lineHeight = 18.sp)
                         }
                     }
@@ -105,41 +117,15 @@ fun PlaybackJournalDialog(
         confirm = { HiFiDialogAction(stringResource(R.string.journal_share), { onShare(journalText(resources, snapshot, exportTime)) }) },
         dismiss = { HiFiDialogAction(stringResource(R.string.journal_clear), { onClear(); onDismiss() }, HiFiDialogActionKind.Quiet) }
     )
+    if (details) {
+        BackgroundDetails(
+            policy = policy, snapshot = snapshot, time = time, onSettings = onAllowBackground,
+            makerName = makerName, onMaker = onOpenMakerScreen, onClose = { details = false }
+        )
+    }
 }
 
 private const val SHOWN = 30
-
-/**
- * Stops in an hour that, with the background work limited, are worth the hint too: a Xiaomi with it limited stopped
- * for 0.1 s about every minute (46 in an hour), with it allowed ten times less often.
- */
-private const val STALLS_WORTH_THE_HINT = 5
-
-/** The phone closed the app while the music played, in this hour. */
-internal fun closedByThePhone(snapshot: PlaybackJournal.Snapshot): Boolean =
-    snapshot.events.any { it.kind == PlaybackJournal.Kind.KILLED && ProcessExits.closedByThePhone(it.detail) }
-
-@Composable
-private fun BackgroundHint(text: String, action: String, onAllow: () -> Unit) {
-    val palette = HiFi.palette
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .hifiGlass(shape, fill = palette.warning.copy(alpha = 0.10f), border = palette.warning.copy(alpha = 0.35f))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        Text(text, color = palette.textPrimary, fontSize = 13.sp, lineHeight = 18.sp)
-        Box(
-            Modifier
-                .heightIn(min = 40.dp)
-                .clickable(role = Role.Button, onClick = onAllow),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Text(action, color = palette.warning, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
 
 @Composable
 private fun eventColor(event: PlaybackJournal.Event): Color {
@@ -214,7 +200,7 @@ internal fun eventText(r: Resources, e: PlaybackJournal.Event): String {
             val base = r.getString(R.string.journal_event_underrun, title, e.count).removePrefix(" — ").trim()
             if (e.detail.isNullOrBlank()) base else "$base (${e.detail})"
         }
-        PlaybackJournal.Kind.KILLED -> r.getString(R.string.journal_event_killed, exitText(r, e.detail))
+        PlaybackJournal.Kind.KILLED -> r.getString(R.string.background_interruption_exit, exitText(r, e.detail))
         PlaybackJournal.Kind.SLOW_START -> r.getString(R.string.journal_event_slow_start, title, seconds(e.valueMs)).removePrefix(" — ").trim()
         PlaybackJournal.Kind.WAVE_STUCK -> r.getString(
             R.string.journal_event_wave_stuck,
@@ -297,7 +283,7 @@ private fun exitText(r: Resources, reason: String?): String = r.getString(
         ProcessExits.ANR -> R.string.journal_exit_anr
         ProcessExits.USER -> R.string.journal_exit_user
         ProcessExits.UPDATED -> R.string.journal_exit_updated
-        ProcessExits.BATTERY -> R.string.journal_exit_battery
+        ProcessExits.BATTERY -> R.string.background_process_limited
         ProcessExits.SYSTEM -> R.string.journal_exit_system
         else -> R.string.journal_exit_unknown
     }
@@ -324,6 +310,6 @@ internal fun journalText(r: Resources, snapshot: PlaybackJournal.Snapshot, time:
     summaryLines(r, snapshot.summary).forEach { (label, value) -> appendLine("$label: $value") }
     if (snapshot.events.isNotEmpty()) {
         appendLine()
-        snapshot.events.forEach { appendLine("${time.format(Date(it.atMs))}  ${eventText(r, it)}") }
+        snapshot.events.forEach { appendLine("${time.format(Date(it.observedAt()))}  ${eventText(r, it)}") }
     }
 }.trimEnd()

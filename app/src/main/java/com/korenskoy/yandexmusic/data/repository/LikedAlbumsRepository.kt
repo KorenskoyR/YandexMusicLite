@@ -4,9 +4,15 @@ import android.util.Log
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.AlbumKind
+import com.korenskoy.yandexmusic.data.history.SpokenShelf
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import retrofit2.HttpException
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +34,8 @@ class LikedAlbumsRepository @Inject constructor(
     private val api: YandexMusicApi,
     private val authRepository: AuthRepository,
     private val libraryRepository: LibraryRepository,
-    private val cacheManager: PlaylistCacheManager
+    private val cacheManager: PlaylistCacheManager,
+    internal val listeningSync: com.korenskoy.yandexmusic.data.history.ListeningSync? = null
 ) {
     private val _albums = MutableStateFlow<List<AlbumDto>>(emptyList())
 
@@ -46,13 +53,16 @@ class LikedAlbumsRepository @Inject constructor(
     private val activeFolder: String
         get() = authRepository.getActiveAccount()?.folderName ?: "default"
 
+    private fun AccountSession.ownsFolder() = current() && folder == activeFolder
+
     /** Shows the cached list instantly; reloads only for a new account. */
     suspend fun loadCached() = mutex.withLock {
         val folder = activeFolder
         if (loadedFolder == folder) return@withLock
+        val login = libraryRepository.session()
         val cached = cacheManager.loadLikedAlbums(folder)
         val local = cacheManager.unlistedSpokenAlbums(folder) ?: cached.filter { it.kind != AlbumKind.MUSIC }
-        if (activeFolder != folder) return@withLock
+        if (activeFolder != folder || login?.current() == false) return@withLock
         loadedFolder = folder
         unlisted = local
         server = (local + cached).distinctBy { it.idString }
@@ -61,35 +71,48 @@ class LikedAlbumsRepository @Inject constructor(
 
     /** @return true when the list changed. A failure keeps what is shown. */
     suspend fun refresh(): Boolean {
+        val login = libraryRepository.session() ?: return false
         loadCached()
-        return refreshLoaded()
+        return refreshLoaded(login)
     }
 
-    private suspend fun refreshLoaded(): Boolean = mutex.withLock {
-        val folder = activeFolder
+    private suspend fun refreshLoaded(login: AccountSession): Boolean = mutex.withLock {
+        if (!login.current()) return false
         try {
-            val uid = libraryRepository.resolveUid()
-            val ids = api.getLikedAlbums(uid, rich = false).result?.mapNotNull { it.idString } ?: return false
-            if (activeFolder != folder) return false
-            if (loadedFolder != folder) return false
+            val uid = libraryRepository.resolveUid(login)
+            val owner = login.resolved(uid)
+            val folder = owner.folder
+            if (loadedFolder != folder || !owner.ownsFolder()) return false
+            val light = api.getLikedAlbums(uid, rich = false, session = owner)
+            if (light.error != null || !owner.ownsFolder()) return false
+            val ids = light.result?.map { it.idString?.takeIf(String::isNotBlank) ?: return false }?.distinct()
+                ?: return false
             val remoteIds = ids.toHashSet()
             val localIds = unlisted.mapNotNullTo(hashSetOf()) { it.idString }
             val listed = server.filterNot { it.idString in localIds }
-            if (!changed(ids, listed) && (ids.isEmpty() || cacheManager.hasAlbumKinds(folder))) return false
-            val previous = server.associateBy { it.idString }
-            val rich = if (ids.isEmpty()) emptyList() else api.getLikedAlbums(uid, rich = true).result ?: return false
-            val details = rich.mapNotNull { it.album }.associateBy { it.idString }
-            val fresh = ids.distinct().mapNotNull { id ->
-                val old = previous[id]
-                val item = details[id] ?: return@mapNotNull old
-                if (old != null && old.kind != AlbumKind.MUSIC && item.kind == AlbumKind.MUSIC) old
-                else item.copy(volumes = emptyList())
+            val shelf = listeningSync?.shelf(uid)
+            if (!owner.ownsFolder() || loadedFolder != folder) return false
+            val fetchDetails = changed(ids, listed) || (ids.isNotEmpty() && !cacheManager.hasAlbumKinds(folder))
+            val details = if (fetchDetails && ids.isNotEmpty()) {
+                val rich = api.getLikedAlbums(uid, rich = true, session = owner)
+                if (rich.error != null) return false
+                rich.result?.mapNotNull { it.album }?.associateBy { it.idString } ?: return false
+            } else {
+                emptyMap()
             }
-            if (activeFolder != folder) return false
-            // Once listed, subsequent removals from the account are authoritative.
-            unlisted = unlisted.filterNot { it.idString in remoteIds }
+            if (!owner.ownsFolder() || loadedFolder != folder) return false
+            val previous = server.associateBy { it.idString }
+            // An ID can be in both responses. Keep the album feed's order, but use the shelf
+            // to classify that row even when rich=true omitted its details or was not needed.
+            val fromShelf = shelf?.albums.orEmpty().associateBy { it.idString }
+            val fresh = ids.mapNotNull { id ->
+                combineAlbum(details[id], fromShelf[id], previous[id])
+            }
+            val extras = additionalSpokenAlbums(shelf, remoteIds)
+            if (!fetchDetails && extras == unlisted && fresh == listed) return false
+            unlisted = extras
             publish(folder, unlisted + fresh)
-            cacheManager.markAlbumKindsCurrent(folder)
+            if (fetchDetails && owner.ownsFolder()) cacheManager.markAlbumKindsCurrent(folder)
             true
         } catch (e: IOException) {
             notRefreshed(e)
@@ -100,6 +123,31 @@ class LikedAlbumsRepository @Inject constructor(
         }
     }
 
+    private fun additionalSpokenAlbums(shelf: SpokenShelf?, listedIds: Set<String>): List<AlbumDto> {
+        // A book or podcast may move from both feeds to the shelf alone. An unavailable
+        // shelf is not confirmation of a remote unlike. A complete one is authoritative.
+        val known = when {
+            listeningSync == null -> unlisted
+            shelf?.complete == true -> shelf.albums
+            else -> shelf?.albums.orEmpty() + server.filter { it.kind != AlbumKind.MUSIC }
+        }
+        return known.filterNot { it.idString in listedIds }.distinctBy { it.idString }
+    }
+
+    private fun combineAlbum(rich: AlbumDto?, shelf: AlbumDto?, previous: AlbumDto?): AlbumDto? {
+        val item = rich ?: previous ?: return shelf
+        if (shelf != null && (item.kind == AlbumKind.MUSIC || shelf.kind == AlbumKind.BOOK)) {
+            return item.copy(
+                title = item.title ?: shelf.title,
+                coverUri = item.coverUri ?: shelf.coverUri,
+                artists = item.artists.ifEmpty { shelf.artists },
+                type = shelf.type, metaType = shelf.metaType, volumes = emptyList()
+            )
+        }
+        if (item.kind == AlbumKind.MUSIC && previous != null && previous.kind != AlbumKind.MUSIC) return previous
+        return item.copy(volumes = emptyList())
+    }
+
     private fun notRefreshed(e: Exception): Boolean {
         Log.w(TAG, "Albums not refreshed", e)
         return false
@@ -107,11 +155,10 @@ class LikedAlbumsRepository @Inject constructor(
 
     /** A cold-start notification can be the first UI to request a heart. */
     suspend fun toggle(album: AlbumDto) {
-        val folder = activeFolder
-        if (loadedFolder != folder) loadCached()
-        if (activeFolder == folder) {
-            setLiked(album, albums.value.none { it.idString == album.idString })
-        }
+        val login = libraryRepository.session() ?: throw IOException("No account for an album reaction")
+        if (loadedFolder != login.folder) loadCached()
+        login.checkCurrent()
+        setLiked(album, albums.value.none { it.idString == album.idString }, login)
     }
 
     /**
@@ -119,19 +166,26 @@ class LikedAlbumsRepository @Inject constructor(
      * screen goes back to what it was.
      */
     suspend fun setLiked(album: AlbumDto, liked: Boolean) {
+        val login = libraryRepository.session() ?: throw IOException("No account for an album reaction")
+        setLiked(album, liked, login)
+    }
+
+    private suspend fun setLiked(album: AlbumDto, liked: Boolean, login: AccountSession) {
         val id = album.idString ?: return
-        val folder = activeFolder
+        val folder = login.folder
         val bare = album.copy(volumes = emptyList())
         val change = Pending(bare, liked)
         if (pending.putIfAbsent(id, change) != null) return
         show()
         var confirmed = false
         try {
-            val uid = libraryRepository.resolveUid()
-            if (activeFolder != folder) return
-            val response = if (liked) api.likeAlbum(uid, id) else api.unlikeAlbum(uid, id)
-            if (response.error != null || response.result == null) throw IOException("Album reaction refused")
+            val uid = libraryRepository.resolveUid(login)
+            val owner = login.resolved(uid)
+            if (owner.folder != folder || !owner.ownsFolder()) return
+            val response = if (liked) api.likeAlbum(uid, id, owner) else api.unlikeAlbum(uid, id, owner)
+            if (response.error != null || response.result.refused()) throw IOException("Album reaction refused")
             mutex.withLock {
+                owner.checkCurrent()
                 if (activeFolder == folder && pending.remove(id, change)) {
                     confirmed = true
                     if (!liked) unlisted = unlisted.filterNot { it.idString == id }
@@ -147,6 +201,13 @@ class LikedAlbumsRepository @Inject constructor(
                 show()
             }
         }
+    }
+
+    private fun JsonElement?.refused(): Boolean = when (this) {
+        null, JsonNull -> true
+        is JsonPrimitive -> content.isBlank() || content == "false"
+        is JsonObject -> get("error")?.let { it != JsonNull } == true || (get("success") as? JsonPrimitive)?.content == "false"
+        else -> false
     }
 
     fun resetForAccountChange() {

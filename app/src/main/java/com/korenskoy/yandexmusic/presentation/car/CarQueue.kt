@@ -89,22 +89,22 @@ internal fun carSwipeStep(travelledPx: Float, thresholdPx: Float): Int = when {
 
 /** "Очередь · 24 трека": the glass button under the biggest cover. */
 @Composable
-internal fun QueuePill(u: Scale, count: String, onClick: () -> Unit) {
+internal fun QueuePill(u: Scale, count: String, onClick: () -> Unit, compact: Boolean = false) {
     val palette = HiFi.palette
-    val description = stringResource(R.string.car_queue_cd, count)
+    val description = if (count.isEmpty()) stringResource(R.string.car_queue) else stringResource(R.string.car_queue_cd, count)
     Row(
         Modifier
-            .height(u(64f))
+            .height(u(if (compact) 48f else 64f))
             .hifiGlass(CircleShape)
             .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = description }
-            .padding(horizontal = u(28f)),
+            .padding(horizontal = u(if (compact) 16f else 28f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(u(24f)))
-        Spacer(Modifier.width(u(12f)))
-        Text(stringResource(R.string.car_queue), color = palette.textPrimary, fontSize = u.sp(20f), fontWeight = FontWeight.Bold, maxLines = 1)
-        Text(" · $count", color = palette.textSecondary, fontSize = u.sp(20f), fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Spacer(Modifier.width(u(10f)))
+        Text(stringResource(R.string.car_queue), color = palette.textPrimary, fontSize = u.sp(if (compact) 16f else 20f), fontWeight = FontWeight.Bold, maxLines = 1)
+        if (!compact) Text(" · $count", color = palette.textSecondary, fontSize = u.sp(20f), fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -178,7 +178,8 @@ internal fun CarNextList(
     current: TrackDetailsDto?,
     upcoming: List<TrackDetailsDto>,
     loading: Boolean,
-    onClick: (TrackDetailsDto) -> Unit
+    onClick: (TrackDetailsDto) -> Unit,
+    onQueue: () -> Unit
 ) {
     val palette = HiFi.palette
     Column(modifier) {
@@ -187,10 +188,8 @@ internal fun CarNextList(
                 caption.uppercase(), color = palette.textSecondary, fontSize = u.sp(14f), fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.14.em, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            if (upcoming.isNotEmpty()) {
-                Spacer(Modifier.width(u(12f)))
-                Text(count, color = palette.textTertiary, fontSize = u.sp(15f), maxLines = 1)
-            }
+            Spacer(Modifier.width(u(10f)))
+            QueuePill(u, count, onQueue, compact = true)
         }
         val shape = RoundedCornerShape(u(30f))
         LazyColumn(
@@ -296,28 +295,33 @@ internal fun NextRow(
     onClick: (TrackDetailsDto) -> Unit,
     onCaptionClick: (() -> Unit)? = null
 ) {
-    if (tracks.isEmpty() && !loading) return
+    if (tracks.isEmpty() && !loading) {
+        if (onCaptionClick != null) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                QueuePill(u, "", onCaptionClick, compact = true)
+            }
+        }
+        return
+    }
     val palette = HiFi.palette
     val limit = maxWidth
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val n = CAR_NEXT_COUNT
         val card = ((androidx.compose.ui.unit.min(this.maxWidth, limit) - gap * (n - 1)) / n).coerceIn(0.dp, maxCard)
         Column(Modifier.width(card * n + gap * (n - 1))) {
-            Text(
-                caption.uppercase() + if (onCaptionClick != null) " ›" else "",
-                color = palette.textSecondary,
-                fontSize = u.sp(13f),
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.16.em,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (onCaptionClick != null) {
-                    Modifier
-                        .clip(RoundedCornerShape(u(8f)))
-                        .clickable(role = Role.Button, onClick = onCaptionClick)
-                        .padding(vertical = u(4f))
-                } else Modifier
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    caption.uppercase(),
+                    color = palette.textSecondary,
+                    fontSize = u.sp(13f),
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.16.em,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onCaptionClick != null) QueuePill(u, "", onCaptionClick, compact = true)
+            }
             Spacer(Modifier.height(u(10f)))
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 repeat(n) { slot ->

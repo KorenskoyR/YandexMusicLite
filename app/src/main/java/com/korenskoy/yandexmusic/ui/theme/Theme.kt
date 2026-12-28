@@ -5,8 +5,14 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
+import com.korenskoy.yandexmusic.presentation.hifi.DialogGroup
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiPalette
+import com.korenskoy.yandexmusic.presentation.hifi.LocalDialogGroup
+import com.korenskoy.yandexmusic.presentation.hifi.LocalWindowAnimationsEnabled
 import com.korenskoy.yandexmusic.presentation.hifi.LocalHiFiPalette
 
 // Monochrome Hi-Fi Material fallback schemes matching dark and light palettes
@@ -44,7 +50,13 @@ fun YandexMusicTheme(
     val palette = if (darkTheme) HiFiPalette.Dark else HiFiPalette.Light
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
-    CompositionLocalProvider(LocalHiFiPalette provides palette) {
+    // Compose observes changes to the platform animator scale. A user's zero overrides both modes.
+    val motion = rememberCoroutineScope().coroutineContext[MotionDurationScale]
+    CompositionLocalProvider(
+        LocalHiFiPalette provides palette,
+        LocalDialogGroup provides remember { DialogGroup() },
+        LocalWindowAnimationsEnabled provides (motion?.scaleFactor != 0f)
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,

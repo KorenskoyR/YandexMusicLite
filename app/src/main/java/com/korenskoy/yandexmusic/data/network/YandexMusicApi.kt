@@ -21,7 +21,8 @@ interface YandexMusicApi {
     @retrofit2.http.FormUrlEncoded
     @retrofit2.http.POST("tracks")
     suspend fun getTracksMetadata(
-        @retrofit2.http.Field("track-ids") trackIds: List<String>
+        @retrofit2.http.Field("track-ids") trackIds: List<String>,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<List<TrackDetailsDto>>
 
     @GET("tracks")
@@ -76,7 +77,8 @@ interface YandexMusicApi {
     @GET("users/{userId}/likes/albums")
     suspend fun getLikedAlbums(
         @Path("userId") userId: String,
-        @retrofit2.http.Query("rich") rich: Boolean
+        @retrofit2.http.Query("rich") rich: Boolean,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<List<com.korenskoy.yandexmusic.data.dto.LikedAlbumDto>>
 
     /** Other people's playlists saved to the collection. */
@@ -90,14 +92,16 @@ interface YandexMusicApi {
     @retrofit2.http.FormUrlEncoded
     suspend fun likeAlbum(
         @Path("userId") userId: String,
-        @retrofit2.http.Field("album-ids") albumIds: String
+        @retrofit2.http.Field("album-ids") albumIds: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @retrofit2.http.POST("users/{userId}/likes/albums/remove")
     @retrofit2.http.FormUrlEncoded
     suspend fun unlikeAlbum(
         @Path("userId") userId: String,
-        @retrofit2.http.Field("album-ids") albumIds: String
+        @retrofit2.http.Field("album-ids") albumIds: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     @GET("users/{userId}/playlists/{kind}")
@@ -200,7 +204,8 @@ interface YandexMusicApi {
 
     @GET("albums/{albumId}/with-tracks")
     suspend fun getAlbumWithTracks(
-        @Path("albumId") albumId: String
+        @Path("albumId") albumId: String,
+        @retrofit2.http.Tag session: AccountSession? = null
     ): ResponseWrapper<com.korenskoy.yandexmusic.data.dto.AlbumDto>
 
     @GET("landing3/chart")
@@ -275,7 +280,8 @@ interface YandexMusicApi {
     @retrofit2.http.FormUrlEncoded
     suspend fun removeDislikeTrack(
         @Path("userId") userId: String,
-        @retrofit2.http.Field("track-ids") trackIds: String
+        @retrofit2.http.Field("track-ids") trackIds: String,
+        @retrofit2.http.Tag session: AccountSession
     ): ResponseWrapper<kotlinx.serialization.json.JsonElement>
 
     /** Tracks of a rotor station: "user:onyourwave" (My Wave) or "track:<id>" (a wave by a track). */

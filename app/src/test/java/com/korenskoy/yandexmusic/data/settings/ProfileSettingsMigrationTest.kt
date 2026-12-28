@@ -14,6 +14,11 @@ import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.data.repository.SettingsRepositoryImpl
 import com.korenskoy.yandexmusic.data.repository.dataStore
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
+import com.korenskoy.yandexmusic.domain.model.CarLayout
+import com.korenskoy.yandexmusic.domain.model.StartMusic
+import com.korenskoy.yandexmusic.domain.model.StartPage
+import com.korenskoy.yandexmusic.domain.repository.ProfileNavigation
+import com.korenskoy.yandexmusic.domain.repository.SafeInsets
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.Flow
@@ -64,6 +69,58 @@ class ProfileSettingsMigrationTest {
         override fun clearAllAccounts() { _active.value = null }
         override fun getDefaultAccountUid(): String? = null
         override fun setDefaultAccountUid(uid: String?) {}
+    }
+
+    @Test
+    fun upgrade1178KeepsTheLegacyStartPageVolumePolicyAndExactSafeInsetsForEachProfile() = runBlocking {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val driver = UserAccount(uid = "7101", token = "test")
+        val passenger = UserAccount(uid = "7102", token = "test")
+        val auth = SwitchableAuth(driver)
+        context.dataStore.edit { prefs ->
+            prefs.clear()
+            prefs[booleanPreferencesKey("profile_migration_done_v1173")] = true
+            prefs[booleanPreferencesKey("sound_quality_migrated_v1176")] = true
+            prefs[booleanPreferencesKey("u_7101__hide_car_tab")] = true
+            prefs[booleanPreferencesKey("u_7101__normalize_volume")] = true
+            prefs[intPreferencesKey("u_7101__crossfade_seconds")] = 4
+            prefs[intPreferencesKey("u_7101__safe_inset_left_dp")] = 974
+            prefs[stringPreferencesKey("u_7101__start_page")] = "CAR"
+            prefs[stringPreferencesKey("u_7101__start_music")] = "OFF"
+            prefs[stringPreferencesKey("u_7101__last_tab")] = "LIBRARY"
+            prefs[stringPreferencesKey("u_7101__car_layout")] = "THREE"
+            prefs[stringPreferencesKey("u_7102__start_page")] = "LAST"
+            prefs[stringPreferencesKey("u_7102__start_music")] = "CONTINUE"
+            prefs[intPreferencesKey("u_7102__safe_inset_left_dp")] = 37
+            prefs[intPreferencesKey("u_7102__safe_inset_right_dp")] = 93
+            prefs[intPreferencesKey("u_7102__safe_inset_bottom_dp")] = 2
+        }
+        val repo = SettingsRepositoryImpl(context, auth)
+        val classic = ProfileNavigation("7101", carOnly = false, hiddenCarTab = true,
+            sourceBar = true, start = StartPage.CAR, last = "LIBRARY")
+        assertEquals(classic, repo.navigation.first())
+        assertEquals(CarLayout.THREE, repo.carLayout.first())
+        assertEquals(SafeInsets.LiAuto, repo.safeInsets.first())
+        repo.setCarOnlyMode(true)
+        repo.setCarSourceBar(false)
+        repo.setSafeInsets(SafeInsets(971, 1207, -1, 3))
+
+        auth.setActive(passenger)
+        assertEquals(ProfileNavigation("7102", carOnly = false, hiddenCarTab = false,
+            sourceBar = true, start = StartPage.LAST, last = null), repo.navigation.first())
+        assertEquals(StartMusic.CONTINUE, repo.startMusic.first())
+        assertEquals(SafeInsets(37, 93, 0, 2), repo.safeInsets.first())
+
+        auth.setActive(driver)
+        val reopened = SettingsRepositoryImpl(context, auth)
+        assertEquals(classic.copy(carOnly = true, sourceBar = false), reopened.navigation.first())
+        assertEquals(StartMusic.OFF, reopened.startMusic.first())
+        assertTrue(reopened.normalizeVolume.first())
+        assertEquals(4, reopened.crossfadeSeconds.first())
+        assertEquals(SafeInsets(971, 1200, 0, 3), reopened.safeInsets.first())
+        reopened.setCarOnlyMode(false)
+        reopened.setHideCarTab(false)
+        assertEquals(classic.copy(hiddenCarTab = false, sourceBar = false), reopened.navigation.first())
     }
 
     @Test

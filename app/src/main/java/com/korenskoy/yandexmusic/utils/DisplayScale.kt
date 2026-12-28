@@ -40,6 +40,34 @@ enum class AutoScaleReason {
     /** Scaled, but no further than the screens of the app still fit whole. */
     LIMITED
 }
+/** Settings and child windows use the current root's decision, including OEM margins. */
+internal val LocalDisplayScaleInfo = androidx.compose.runtime.compositionLocalOf<DisplayScaleInfo?> { null }
+
+/**
+ * Keep a one-pixel redraw from promoting "Авто" across a 5% step. A genuine resize, a rotation,
+ * or a different display must take effect straight away. Shrinking always uses the smaller budget.
+ * A suppressed frame doesn't move the reference, so a resize advancing by one pixel per frame
+ * still gets its new scale on the second pixel. Only the multiplier is held, never the geometry.
+ */
+internal class WindowScaleHistory {
+    private var reference: DisplayScaleInfo? = null
+
+    fun choose(measured: DisplayScaleInfo): DisplayScaleInfo {
+        val old = reference ?: return measured
+        val rounding = old.widthPx == measured.widthPx && old.heightPx == measured.heightPx &&
+            old.reportedDpi == measured.reportedDpi && old.physicalDpi == measured.physicalDpi &&
+            (old.windowWidthPx >= old.windowHeightPx) == (measured.windowWidthPx >= measured.windowHeightPx) &&
+            abs(old.windowWidthPx - measured.windowWidthPx) <= 1 && abs(old.windowHeightPx - measured.windowHeightPx) <= 1
+        return if (rounding && measured.autoScale > old.autoScale) {
+            measured.copy(autoScale = old.autoScale, reason = AutoScaleReason.LIMITED)
+        } else measured
+    }
+
+    /** Called after Compose has applied the frame, never while composing a provisional size. */
+    fun displayed(measured: DisplayScaleInfo, chosen: DisplayScaleInfo) {
+        if (measured.autoScale == chosen.autoScale) reference = measured
+    }
+}
 
 /**
  * Works out a UI-scale multiplier for screens whose reported density does not match their real pixel
@@ -109,11 +137,29 @@ object DisplayScale {
     /** [info] for the app in a window of this size: "Авто" no larger than the window holds. Pure; unit-tested. */
     fun inWindow(info: DisplayScaleInfo, windowWidthPx: Int, windowHeightPx: Int): DisplayScaleInfo {
         if (windowWidthPx <= 0 || windowHeightPx <= 0) return info
-        val subWindow = isSubWindow(info.widthPx, info.heightPx, windowWidthPx, windowHeightPx)
-        val limit = largestFitting(windowWidthPx, windowHeightPx, info.reportedDpi, subWindow = subWindow)
-        val auto = if (info.autoScale > limit) limit else info.autoScale
+        val limit = windowBudget(info, windowWidthPx, windowHeightPx)
+        val auto = minOf(info.autoScale, limit)
         val reason = if (auto < info.autoScale) AutoScaleReason.LIMITED else info.reason
         return info.copy(autoScale = auto, reason = reason, windowWidthPx = windowWidthPx, windowHeightPx = windowHeightPx)
+    }
+
+    /**
+     * A 1 px redraw next to the 85% boundary used to increase the budget from 125% to 150%.
+     * Relax the landscape minimum gradually only when clearly in a smaller window. At the physical
+     * display edge reserve a pixel for rounding, so a 719/720 px alternation cannot rescale the UI.
+     * Always use the actual short side when shrinking, including in launchers and split screen.
+     */
+    private fun windowBudget(info: DisplayScaleInfo, width: Int, height: Int): Float {
+        if (info.widthPx <= 0 || info.heightPx <= 0 || width < height) return largestFitting(width, height, info.reportedDpi)
+        val fraction = minOf(width.toFloat() / info.widthPx, height.toFloat() / info.heightPx)
+        if (fraction <= FULL_SPLIT_BUDGET_RATIO) return largestFitting(width, height, info.reportedDpi, subWindow = true)
+        val pixels = if (height == info.heightPx && height > 1) height - 1 else height
+        val normal = largestFitting(width, pixels, info.reportedDpi)
+        if (fraction >= SUB_WINDOW_RATIO || info.reportedDpi <= 0) return normal
+        val remaining = (fraction - FULL_SPLIT_BUDGET_RATIO) / (SUB_WINDOW_RATIO - FULL_SPLIT_BUDGET_RATIO)
+        val minimum = MIN_SHORT_SIDE_WINDOW_DP + remaining * (MIN_SHORT_SIDE_LANDSCAPE_DP - MIN_SHORT_SIDE_WINDOW_DP)
+        val fit = pixels / (info.reportedDpi / BASE_DPI * minimum)
+        return maxOf(normal, floor(fit * 20f) / 20f)
     }
 
     /**
@@ -172,6 +218,7 @@ object DisplayScale {
     private const val MIN_SHORT_SIDE_PORTRAIT_DP = 360f
     private const val MIN_SHORT_SIDE_WINDOW_DP = 360f
     private const val SUB_WINDOW_RATIO = 0.85f
+    private const val FULL_SPLIT_BUDGET_RATIO = 0.75f
 
     /** Average of the panel's physical x/y dpi, or 0 when the device does not report a usable value. */
     private fun physicalDpi(metrics: DisplayMetrics): Int {

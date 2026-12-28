@@ -80,6 +80,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Settings
@@ -243,6 +244,11 @@ fun LibraryScreen(
     var showProgressModal by remember { mutableStateOf(false) }
     var sectionName by rememberSaveable { mutableStateOf(initialSection) }
     var collectionKey by rememberSaveable { mutableStateOf<String?>(null) }
+    com.korenskoy.yandexmusic.presentation.voice.VoiceLibraryEffect { next ->
+        sectionName = next
+        collectionKey = null
+        showSettings = false
+    }
     val section = sectionName?.let { LibrarySection.valueOf(it) }
     val partsByKind = remember(likedParts) { likedParts.distinctBy { it.likeKey }.groupBy { it.spokenKind } }
     val shelves = remember(albums, likedParts) { libraryShelves(albums, likedParts) }
@@ -328,6 +334,8 @@ fun LibraryScreen(
                 item(key = "sections") {
                     Column(Modifier.padding(top = if (carModalMode) 0.dp else 14.dp)) {
                         SectionRow(Icons.Rounded.Favorite, stringResource(R.string.library_liked), tracks.size) { sectionName = LibrarySection.LIKED.name }
+                        val openHistory = LocalOpenHistory.current
+                        SectionRow(Icons.Rounded.History, stringResource(R.string.listen_history), -1, openHistory)
                         SectionRow(Icons.Rounded.DownloadDone, stringResource(R.string.library_downloaded), downloaded.size) { sectionName = LibrarySection.DOWNLOADED.name }
                         SectionRow(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.library_playlists_row), playlists.size + savedPlaylists.size) { sectionName = LibrarySection.PLAYLISTS.name }
                         AlbumShelf.entries.forEach { shelf ->
@@ -697,7 +705,7 @@ private fun SectionRow(icon: ImageVector, title: String, count: Int, onClick: ()
         IconPlaque(icon, size = 36.dp)
         Spacer(Modifier.width(14.dp))
         Text(title, style = HiFiType.RowTitle, modifier = Modifier.weight(1f))
-        Text(count.toString(), color = palette.textTertiary, fontSize = 15.sp)
+        if (count >= 0) Text(count.toString(), color = palette.textTertiary, fontSize = 15.sp)
         Spacer(Modifier.width(4.dp))
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.textTertiary, modifier = Modifier.size(20.dp))
     }

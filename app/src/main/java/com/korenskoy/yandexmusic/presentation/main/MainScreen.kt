@@ -164,15 +164,29 @@ fun MainScreen(
     val now = NowPlaying(currentTrack, isPlaying, isBuffering, currentSource, likedTrackIds)
 
     // The tab chosen in this session; before any choice, the one the settings open on
-    var chosenTab by rememberSaveable { mutableStateOf<MainTab?>(null) }
-    var previousTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
-    val hideCarTab by viewModel.hideCarTab.collectAsStateWithLifecycle()
-    val startTab by viewModel.startTab.collectAsStateWithLifecycle()
-    val currentTab = chosenTab ?: startTab ?: MainTab.HOME
-    val tabKnown = chosenTab != null || startTab != null
+    val profile by viewModel.activeAccount.collectAsStateWithLifecycle()
+    val navigation by viewModel.navigation.collectAsStateWithLifecycle()
+    val profileId = profile?.uid
+    val nav = navigation?.takeIf { it.uid == profileId }
+    var libraryStart by rememberSaveable(profileId) { mutableStateOf<String?>(null) }
+    var chosenTab by rememberSaveable(profileId) { mutableStateOf<MainTab?>(null) }
+    var previousTab by rememberSaveable(profileId) { mutableStateOf(MainTab.HOME) }
+    val hideCarTab = nav?.hiddenCarTab == true
+    val permanentCar = nav?.carOnly == true
+    val initialTab = remember(profileId, nav != null) {
+        when (nav?.start) {
+            com.korenskoy.yandexmusic.domain.model.StartPage.CAR -> MainTab.CAR
+            com.korenskoy.yandexmusic.domain.model.StartPage.LAST -> MainTab.entries.firstOrNull { it.route == nav.last } ?: MainTab.HOME
+            else -> MainTab.HOME
+        }
+    }
+    val currentTab = if (permanentCar) MainTab.CAR else chosenTab ?: initialTab
+    val tabKnown = nav != null
     val currentTabState = androidx.compose.runtime.rememberUpdatedState(currentTab)
     LaunchedEffect(currentTab) { if (currentTab != MainTab.CAR) previousTab = currentTab }
-    LaunchedEffect(currentTab, tabKnown) { if (tabKnown) viewModel.rememberTab(currentTab) }
+    LaunchedEffect(currentTab, tabKnown, permanentCar, profileId) {
+        if (tabKnown && !permanentCar) viewModel.rememberTab(currentTab)
+    }
     LaunchedEffect(launch) { viewModel.applyStartMusic(launch) }
     // From a widget: the wave starts (as its knob does: the player may open), a page opens
     var lastHandledWave by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -201,12 +215,13 @@ fun MainScreen(
         val sig = tabSignal ?: return@LaunchedEffect
         if (sig.first > lastHandledTab) {
             lastHandledTab = sig.first
-            MainTab.entries.firstOrNull { it.route == sig.second }?.let { chosenTab = it }
+            if (!permanentCar) MainTab.entries.firstOrNull { it.route == sig.second }?.let { chosenTab = it }
         }
     }
     val swipeToClose by viewModel.swipeToCloseMiniPlayer.collectAsStateWithLifecycle()
     val animationMode by viewModel.animationMode.collectAsStateWithLifecycle()
-    var isPlayerExpanded by rememberSaveable { mutableStateOf(false) }
+    var isPlayerExpanded by rememberSaveable(profileId) { mutableStateOf(false) }
+    LaunchedEffect(permanentCar) { if (permanentCar) isPlayerExpanded = false }
     LaunchedEffect(openUpdateSignal) {
         if (openUpdateSignal < lastHandledUpdate) lastHandledUpdate = openUpdateSignal
         if (openUpdateSignal > lastHandledUpdate) {
@@ -221,28 +236,21 @@ fun MainScreen(
         // Opened from the notification, the widget or the assistant before the session is back (the app was closed):
         // the player opens as soon as there is a track, instead of the request being dropped
         val track = kotlinx.coroutines.withTimeoutOrNull(OPEN_PLAYER_WAIT_MS) { viewModel.currentTrack.first { it != null } }
-        if (track != null) isPlayerExpanded = true
+        if (track != null && !permanentCar) isPlayerExpanded = true
     }
-    // The steering wheel's voice button: the same listening as the car's microphone, what is heard plays. Only once
-    // the screen is in front (the voice window cannot open over another app); no words — the window closes, and the
-    // microphone is let go either way
-    val wheelVoice = com.korenskoy.yandexmusic.presentation.voice.rememberVoiceInput(
-        closeWhenUnheard = true,
-        onBeforeListen = viewModel::pauseForVoice,
-        onAfterListen = { text, paused -> if (text == null) viewModel.resumeAfterVoice(paused) }
-    ) { phrase -> viewModel.playByVoice(phrase) }
-    val wheelRoute = com.korenskoy.yandexmusic.presentation.voice.rememberVoiceRoute()
+    val context = LocalContext.current
+    val voice = com.korenskoy.yandexmusic.presentation.voice.rememberAppVoice(profileId)
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val activity = androidx.activity.compose.LocalActivity.current
-    LaunchedEffect(voiceSignal) {
+    val currentVoice = androidx.compose.runtime.rememberUpdatedState(voice)
+    LaunchedEffect(voiceSignal, profileId, tabKnown) {
         if (voiceSignal < lastHandledVoice) lastHandledVoice = voiceSignal
-        if (voiceSignal <= lastHandledVoice) return@LaunchedEffect
+        if (voiceSignal <= lastHandledVoice || !tabKnown || profileId == null) return@LaunchedEffect
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
         lastHandledVoice = voiceSignal
-        lifecycle.currentStateFlow.first { it.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
-        // The system's window from the activity (closed when nothing is said); the app's own window closes itself
-        val main = activity as? com.korenskoy.yandexmusic.MainActivity
-        if (wheelRoute == com.korenskoy.yandexmusic.presentation.voice.VoiceRoute.SYSTEM_WINDOW && main != null) main.listenFromWheel()
-        else wheelVoice?.invoke()
+        val start = currentVoice.value.play
+        if (start != null) start() else android.widget.Toast.makeText(
+            context, com.korenskoy.yandexmusic.R.string.settings_voice_none, android.widget.Toast.LENGTH_SHORT
+        ).show()
     }
     // "Open the player when the music starts": track processNonce across process death so id reset to 1 never drops taps (#4)
     var handledStart by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(0L) }
@@ -279,7 +287,12 @@ fun MainScreen(
     val openAccounts = onOpenAccounts ?: { showAccountDialog = true }
     var showCrashLog by remember { mutableStateOf(false) }
     var startupPickerHandled by rememberSaveable { mutableStateOf(false) }
-    var qualityDetails by remember { mutableStateOf<PlaybackController.QualityDetails?>(null) }
+    var qualityDetails by remember(profileId, currentTrack?.idString) {
+        mutableStateOf<PlaybackController.QualityDetails?>(null)
+    }
+    LaunchedEffect(streamQuality) {
+        if (qualityDetails != null) qualityDetails = viewModel.qualityDetails()
+    }
     var shareTrack by remember { mutableStateOf<TrackDetailsDto?>(null) }
     var trackMenu by remember { mutableStateOf<TrackMenuRequest?>(null) }
     val trackMenuLauncher = remember {
@@ -372,7 +385,20 @@ fun MainScreen(
         )
     }
 
+    var historyRequest by remember(profileId) {
+        mutableStateOf<com.korenskoy.yandexmusic.presentation.voice.VoiceHistoryAction?>(null)
+    }
+    val onVoiceHistory: (com.korenskoy.yandexmusic.presentation.voice.VoiceHistoryAction) -> Unit = {
+        if (it == com.korenskoy.yandexmusic.presentation.voice.VoiceHistoryAction.CLEAR) {
+            // VoiceEnvironment.confirmed consumed the profile-bound confirmation already.
+            profileId?.let(viewModel::clearHistory)
+        } else {
+            historyRequest = it
+        }
+    }
     CompositionLocalProvider(
+        com.korenskoy.yandexmusic.presentation.voice.LocalAppVoice provides voice,
+        LocalOpenHistory provides { historyRequest = com.korenskoy.yandexmusic.presentation.voice.VoiceHistoryAction.OPEN },
         com.korenskoy.yandexmusic.presentation.hifi.LocalTrackLinks provides trackLinks,
         LocalStreamQuality provides streamQuality,
         LocalLinkState provides linkState,
@@ -387,7 +413,7 @@ fun MainScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 // One living background under every tab: stops rendering beneath CAR or expanded full player
                 AnimatedVisibility(
-                    visible = currentTab != MainTab.CAR && !isPlayerExpanded,
+                    visible = tabKnown && currentTab != MainTab.CAR && !isPlayerExpanded,
                     enter = fadeIn(HiFiMotion.standard()),
                     exit = fadeOut(HiFiMotion.quick())
                 ) {
@@ -443,7 +469,9 @@ fun MainScreen(
                             MainTab.HOME -> HomeTab(
                                 viewModel, now, progress, isLandscape, contentBottom,
                                 onOpenPlayer = if (currentTrack != null && !showMini) openPlayer else null,
-                                miniShown = showMini
+                                miniShown = showMini,
+                                onRadio = { chosenTab = MainTab.RADIO },
+                                onLibrary = { start -> libraryStart = start; chosenTab = MainTab.LIBRARY }
                             )
                             MainTab.SEARCH -> SearchTab(viewModel, searchVm, catalogVm, now, contentBottom = contentBottom)
                             MainTab.LIBRARY -> LibraryTab(
@@ -452,7 +480,9 @@ fun MainScreen(
                                 onOpenCrashLog = { showCrashLog = true },
                                 onAddAccount = onNavigateToAuth,
                                 onOpenAlbum = { id, title -> catalogVm.openAlbum(id, title) },
-                                contentBottom = contentBottom
+                                contentBottom = contentBottom,
+                                initialSection = libraryStart,
+                                consumeSection = { libraryStart = null }
                             )
                             MainTab.RADIO -> RadioTab(viewModel, radioVm, now)
                             MainTab.CAR -> CarTab(
@@ -473,7 +503,7 @@ fun MainScreen(
 
                 // Floating navigation and mini-player (hidden in the car)
                 AnimatedVisibility(
-                    visible = currentTab != MainTab.CAR,
+                    visible = tabKnown && currentTab != MainTab.CAR,
                     enter = fadeIn(HiFiMotion.standard()),
                     exit = fadeOut(HiFiMotion.quick()),
                     modifier = Modifier.fillMaxSize()
@@ -537,7 +567,7 @@ fun MainScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = isPlayerExpanded,
+                    visible = tabKnown && !permanentCar && isPlayerExpanded,
                     enter = fadeIn(HiFiMotion.large()) + slideInVertically(HiFiMotion.large()) { it / 6 },
                     exit = fadeOut(HiFiMotion.standard()) + slideOutVertically(HiFiMotion.standard()) { it / 6 },
                     modifier = Modifier.fillMaxSize()
@@ -607,15 +637,38 @@ fun MainScreen(
                 if (showCrashLog) CrashLogHost(crashVm) { showCrashLog = false }
                 qualityDetails?.let { details -> QualityDetailsDialog(details) { qualityDetails = null } }
                 shareTrack?.let { target -> com.korenskoy.yandexmusic.presentation.player.ShareTrackDialog(target) { shareTrack = null } }
+                historyRequest?.let { request ->
+                    if (profileId != null) HistoryWindow(
+                        viewModel, profileId, request,
+                        onMenu = { track, event -> trackMenu = TrackMenuRequest(track, null, false, event) },
+                        onDismiss = { historyRequest = null },
+                        onPicked = {
+                            historyRequest = null
+                            if (currentTab != MainTab.CAR) isPlayerExpanded = true
+                        }
+                    )
+                }
                 trackMenu?.let { request ->
                     TrackMenuHost(
                         request, viewModel, playlistsVm, catalogVm, likedTrackIds,
                         onDismiss = { trackMenu = null },
-                        onLeavePlayer = { isPlayerExpanded = false },
+                        onLeavePlayer = { isPlayerExpanded = false; historyRequest = null },
                         onShare = { shareTrack = it }
                     )
                 }
                 UpdateHost(updateVm)
+                com.korenskoy.yandexmusic.presentation.voice.AppVoiceHost(
+                    voice, viewModel, searchVm, playlistsVm, catalogVm, radioVm, currentTab, previousTab,
+                    switchTab = { chosenTab = it },
+                    expand = { isPlayerExpanded = it },
+                    share = { shareTrack = it },
+                    history = onVoiceHistory
+                ) {
+                    settingsHost(
+                        viewModel, accountVm, updateVm, crashVm, openAccounts,
+                        { showCrashLog = true }, onNavigateToAuth, hiltViewModel()
+                    )
+                }
                 if (onOpenAccounts == null) {
                     AccountHost(
                         accountVm,
@@ -688,7 +741,8 @@ private fun PlayerHost(
         isLiked = if (track.isRadio) stationId in favoriteStationIds else track.likeKey in now.likedTrackIds,
         progress = progress,
         queue = queue,
-        sourceLabel = playerSourceLabelRes(now.source, track.isRadio)?.let { stringResource(it) }.orEmpty(),
+        sourceLabel = if (viewModel.inOfflineMix.collectAsStateWithLifecycle().value) stringResource(com.korenskoy.yandexmusic.R.string.offline_mix_label)
+            else playerSourceLabelRes(now.source, track.isRadio)?.let { stringResource(it) }.orEmpty(),
         onPlayPauseClick = { viewModel.togglePlayPause() },
         onToggleLike = { viewModel.toggleLike(track) },
         onNextClick = { viewModel.playNext() },

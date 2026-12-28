@@ -70,8 +70,12 @@ class UiDesignAndFullscreenTest {
     fun dialogAndSheetSyncFullscreenMode() {
         val dialogText = File(mainJavaDir(), "presentation/hifi/HiFiDialog.kt").readText()
         val menuText = File(mainJavaDir(), "presentation/main/components/TrackContextMenu.kt").readText()
-        assertTrue("AppDialog must call SyncDialogWindowSystemBars()", dialogText.contains("SyncDialogWindowSystemBars()"))
-        assertTrue("TrackContextMenu sheet must call SyncDialogWindowSystemBars()", menuText.contains("SyncDialogWindowSystemBars()"))
+        val sync = Regex("""\bSyncDialogWindowSystemBars\s*\(\s*\)""")
+        val appDialog = dialogText.substringAfter("fun AppDialog(").substringBefore("\n}")
+        assertEquals("AppDialog must synchronize system bars exactly once", 1, sync.findAll(appDialog).count())
+        val menu = menuText.substringAfter("fun TrackContextMenu(").substringBefore("\n}")
+        assertEquals("TrackContextMenu must use the shared dialog", 1, Regex("""\bAppDialog\s*\(""").findAll(menu).count())
+        assertFalse("The menu must not synchronize the same window a second time", sync.containsMatchIn(menuText))
     }
 
     @Test

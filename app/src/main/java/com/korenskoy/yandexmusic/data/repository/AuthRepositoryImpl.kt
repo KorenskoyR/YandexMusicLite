@@ -269,6 +269,7 @@ class AuthRepositoryImpl @Inject constructor(
                 avatarUrl = account.avatarUrl ?: existing.avatarUrl,
                 lastActiveTimestamp = System.currentTimeMillis(),
                 // Only accept a fresher confirmed server answer (plusCheckedAt > 0); an unverified save keeps what was known.
+                activatedWithPlus = existing.activated || (acceptPlus && account.activated),
                 hasPlus = if (acceptPlus) account.hasPlus else existing.hasPlus,
                 plusCheckedAt = if (acceptPlus) account.plusCheckedAt else existing.plusCheckedAt,
                 plusExpiresAt = if (acceptPlus) account.plusExpiresAt else existing.plusExpiresAt
@@ -321,6 +322,7 @@ class AuthRepositoryImpl @Inject constructor(
                 token = candidate.token,
                 avatarUrl = candidate.avatarUrl ?: mergedBase.avatarUrl,
                 lastActiveTimestamp = maxOf(mergedBase.lastActiveTimestamp, existing.lastActiveTimestamp),
+                activatedWithPlus = mergedBase.activated || (acceptPlus && candidate.activated),
                 hasPlus = if (acceptPlus) candidate.hasPlus else mergedBase.hasPlus,
                 plusCheckedAt = if (acceptPlus) candidate.plusCheckedAt else mergedBase.plusCheckedAt,
                 plusExpiresAt = if (acceptPlus) candidate.plusExpiresAt else mergedBase.plusExpiresAt
@@ -331,6 +333,7 @@ class AuthRepositoryImpl @Inject constructor(
                 login = candidate.login.ifBlank { existing.login },
                 displayName = candidate.displayName.ifBlank { existing.displayName },
                 avatarUrl = candidate.avatarUrl ?: existing.avatarUrl,
+                activatedWithPlus = (existing.uid == candidate.uid && existing.activated) || (acceptPlus && candidate.activated),
                 hasPlus = if (acceptPlus) candidate.hasPlus else existing.hasPlus,
                 plusCheckedAt = if (acceptPlus) candidate.plusCheckedAt else existing.plusCheckedAt,
                 plusExpiresAt = if (acceptPlus) candidate.plusExpiresAt else existing.plusExpiresAt

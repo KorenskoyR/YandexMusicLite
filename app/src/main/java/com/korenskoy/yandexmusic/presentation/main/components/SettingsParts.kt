@@ -65,6 +65,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.TextAutoSize
@@ -155,6 +157,7 @@ internal fun SettingsRow(
     value: String? = null,
     danger: Boolean = false,
     chevron: Boolean = true,
+    inactive: Boolean = false,
     trailing: (@Composable () -> Unit)? = null
 ) {
     val palette = HiFi.palette
@@ -162,7 +165,11 @@ internal fun SettingsRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .then(when {
+                inactive -> Modifier.semantics(mergeDescendants = true) { disabled() }
+                onClick != null -> Modifier.clickable(role = Role.Button, onClick = onClick)
+                else -> Modifier
+            })
             .padding(start = 14.dp, end = if (trailing != null) 8.dp else 14.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -518,7 +525,7 @@ internal fun UiScaleRow(auto: Boolean, onAutoChange: (Boolean) -> Unit, manualSc
     val context = androidx.compose.ui.platform.LocalContext.current
     val window = com.korenskoy.yandexmusic.utils.currentWindowSizePx()
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val info = remember(resources, configuration, window, context) {
+    val info = com.korenskoy.yandexmusic.utils.LocalDisplayScaleInfo.current ?: remember(resources, configuration, window, context) {
         val (screenW, screenH) = DisplayScale.realDisplaySizePx(context)
         DisplayScale.analyze(resources.displayMetrics, screenW, screenH, window.width, window.height)
     }

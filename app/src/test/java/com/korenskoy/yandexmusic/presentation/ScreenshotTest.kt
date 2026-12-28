@@ -7,6 +7,13 @@ import com.korenskoy.yandexmusic.presentation.main.components.DockClearance
 import com.korenskoy.yandexmusic.presentation.main.components.DockBottomGap
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLinkState
 import com.korenskoy.yandexmusic.data.player.DeliveryLevel
+import com.korenskoy.yandexmusic.data.player.DeliverySnapshot
+import com.korenskoy.yandexmusic.data.player.DeliverySource
+import com.korenskoy.yandexmusic.data.player.DeliveryTransport
+import com.korenskoy.yandexmusic.data.player.SoundQuality
+import com.korenskoy.yandexmusic.presentation.voice.Listening
+import com.korenskoy.yandexmusic.presentation.voice.VoiceCommandWindow
+import com.korenskoy.yandexmusic.utils.LocalStreamQuality
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import android.app.Application
@@ -390,12 +397,12 @@ class ScreenshotTest {
         fetchingMore: Boolean = false,
         source: String = "Моя волна"
     ) {
-        CompositionLocalProvider(com.korenskoy.yandexmusic.utils.LocalStreamQuality provides quality) {
+        CompositionLocalProvider(LocalStreamQuality provides quality) {
             FullScreenPlayer(
                 track = track, isPlaying = isPlaying, isLiked = true, progress = { 82_000L }, queue = tracks,
                 onPlayPauseClick = {}, onToggleLike = {}, onNextClick = {}, onPrevClick = {}, onSeekTo = {},
                 onTrackSelect = {}, onRemoveFromQueue = {}, onCollapse = {}, onCloseAndClear = {}, onDislikeClick = {},
-                sourceLabel = source, isFetchingMoreQueue = fetchingMore, initialQueueOpen = queueOpen
+                onShareClick = {}, sourceLabel = source, isFetchingMoreQueue = fetchingMore, initialQueueOpen = queueOpen
             )
         }
     }
@@ -778,12 +785,51 @@ class ScreenshotTest {
     }
 
     @Composable
-    private fun Car(isLandscape: Boolean, steeringWheelOnLeft: Boolean = true, track: TrackDetailsDto = tracks[0]) = CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }) { CarScreen(
-        currentTrack = track, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
-        onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
-        onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = isLandscape, steeringWheelOnLeft = steeringWheelOnLeft, progress = { 82_000L }, durationMs = 286_000,
-        upcoming = listOf(tracks[2], tracks[1], tracks[0]), source = com.korenskoy.yandexmusic.data.player.PlaylistSource.VIBE
-    ) }
+    private fun Car(
+        isLandscape: Boolean,
+        steeringWheelOnLeft: Boolean = true,
+        track: TrackDetailsDto = tracks[0],
+        sourceBar: Boolean = true
+    ) {
+        val quality = if (track.isRadio) "MP3 · 128 кбит/с" else "MP3 · 320 кбит/с"
+        val level = LocalLinkState.current
+        CompositionLocalProvider(LocalCarClock provides { FIXED_TIME }, LocalStreamQuality provides quality) {
+            CarScreen(
+                currentTrack = track, isPlaying = true, likedTrackIds = setOf("1"), onPlayPauseClick = {}, onNextClick = {},
+                onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
+                onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = isLandscape,
+                steeringWheelOnLeft = steeringWheelOnLeft, progress = { 82_000L }, durationMs = 286_000,
+                upcoming = listOf(tracks[2], tracks[1], tracks[0]), source = com.korenskoy.yandexmusic.data.player.PlaylistSource.VIBE,
+                onOpenSettings = {}, onVoiceSearch = {}, onOpenSearch = {}, onQualityClick = {}, carSourceBar = sourceBar,
+                readDelivery = {
+                    DeliverySnapshot(
+                        level, DeliveryTransport.WIFI, null, SoundQuality.AUTO, quality,
+                        if (track.isRadio) DeliverySource.RADIO else DeliverySource.STREAM, 0
+                    )
+                }
+            )
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "+land")
+    fun carSearchRemainsWithoutTheSourceBar() {
+        show { Car(isLandscape = true, sourceBar = false) }
+        snap("v1178_car_without_sources")
+    }
+
+    @Test
+    fun voiceCommandsOnPhone() {
+        show { VoiceCommandWindow(Listening.Hearing("", 0.6f), null, car = false, bar = true, onPhrase = {}, onClose = {}) }
+        snapScreen("v1178_voice_commands_phone")
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
+    fun voiceCommandsInCar() {
+        show { VoiceCommandWindow(Listening.Hearing("", 0.6f), null, car = true, bar = false, onPhrase = {}, onClose = {}) }
+        snapScreen("v1178_voice_commands_car")
+    }
 
     /** Radio in the car: no timeline, the on-air line instead. */
     @Test

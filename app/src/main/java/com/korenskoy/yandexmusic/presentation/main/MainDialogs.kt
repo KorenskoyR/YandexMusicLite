@@ -29,7 +29,8 @@ import kotlinx.serialization.json.JsonPrimitive
 internal data class TrackMenuRequest(
     val track: TrackDetailsDto,
     val playlist: UserPlaylistDto?,
-    val pickPlaylist: Boolean
+    val pickPlaylist: Boolean,
+    val historyEvent: Long? = null
 )
 
 /** "⋮" on any track, or the player's "add to playlist". */
@@ -58,6 +59,7 @@ internal fun TrackMenuHost(
         onToggleLike = { viewModel.toggleLike(track) },
         onAddTo = { playlistsVm.addTrack(it, track) },
         onCreatePlaylist = { playlistsVm.create(it, thenAdd = track) },
+        onRemoveFromHistory = request.historyEvent?.let { { viewModel.removeListeningEvent(it) } },
         onRemoveFromPlaylist = { request.playlist?.let { playlistsVm.removeTrack(it, track.idString) } },
         onTrackWave = { viewModel.startTrackWave(track) },
         offline = offline.takeUnless { track.isRadio || track.isLocal },

@@ -71,6 +71,9 @@ import androidx.compose.ui.unit.sp
 import com.korenskoy.yandexmusic.presentation.hifi.AppDialog
 import androidx.compose.ui.window.DialogProperties
 import com.korenskoy.yandexmusic.R
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiSwitch
+import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 import com.korenskoy.yandexmusic.domain.model.WaveDiversity
 import com.korenskoy.yandexmusic.domain.model.WaveLanguage
 import com.korenskoy.yandexmusic.domain.model.WaveMood
@@ -136,6 +139,7 @@ private fun WaveStyle.label(): String = stringResource(
 /** "Незнакомое · Бодрое · Русский · Рок": only what differs from "any"; null when nothing does. */
 @Composable
 fun waveTuningSummary(tuning: WaveTuning): String? {
+    if (tuning.favoriteArtistsOnly) return stringResource(R.string.wave_favorite_artists_only)
     val parts = buildList {
         if (tuning.diversity != WaveDiversity.ANY) add(tuning.diversity.label())
         if (tuning.mood != WaveMood.ANY) add(tuning.mood.label())
@@ -280,8 +284,14 @@ fun WaveTuneChoices(
     optionHeight: Dp = 44.dp,
     fontSize: TextUnit = 15.sp,
     captionSize: TextUnit = 12.sp,
-    gap: Dp = 18.dp
+    gap: Dp = 18.dp,
+    onShake: () -> Unit = {},
+    refreshing: Boolean = false,
+    preview: List<TrackDetailsDto> = emptyList(),
+    waveActive: Boolean = true
 ) {
+    WaveRefreshActions(tuning, onChange, onShake, refreshing, preview, waveActive, optionHeight, fontSize, gap)
+    if (tuning.favoriteArtistsOnly) return
     val groups = listOf(
         TuneGroupSpec(
             title = stringResource(R.string.wave_group_diversity),
@@ -354,6 +364,64 @@ fun WaveTuneChoices(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WaveRefreshActions(
+    tuning: WaveTuning,
+    onChange: (WaveTuning) -> Unit,
+    onShake: () -> Unit,
+    refreshing: Boolean,
+    preview: List<TrackDetailsDto>,
+    waveActive: Boolean,
+    height: Dp,
+    fontSize: TextUnit,
+    gap: Dp
+) {
+    val palette = HiFi.palette
+    val favorites = tuning.favoriteArtistsOnly
+    val toggle: (Boolean) -> Unit = { onChange(tuning.copy(favoriteArtistsOnly = it)) }
+    Spacer(Modifier.height(gap))
+    MetalPillButton(
+        text = stringResource(if (refreshing) R.string.wave_shake_pending else R.string.wave_shake_action),
+        onClick = onShake, icon = Icons.Rounded.Waves, height = height, enabled = !refreshing,
+        modifier = Modifier.fillMaxWidth().testTag("wave_shake")
+    )
+    Text(
+        stringResource(when {
+            !waveActive -> R.string.wave_shake_inactive_hint
+            favorites -> R.string.wave_favorite_artists_hint
+            else -> R.string.wave_shake_hint
+        }),
+        color = palette.textSecondary, fontSize = 13.sp, lineHeight = 17.sp,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(vertical = gap)
+    )
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(palette.glassBorder).clickable { toggle(!favorites) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(stringResource(R.string.wave_favorite_artists_only), color = palette.textPrimary, fontSize = fontSize, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.wave_favorite_artists_note), color = palette.textSecondary, fontSize = 13.sp)
+        }
+        HiFiSwitch(favorites, toggle, Modifier.testTag("wave_favorites"))
+    }
+    if (favorites) {
+        Text(stringResource(R.string.wave_next_songs).uppercase(), style = HiFiType.SectionCaps, modifier = Modifier.padding(vertical = gap))
+        if (!refreshing) preview.take(3).forEach { track ->
+            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                Text(track.title.orEmpty(), color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.artists.mapNotNull { it.name }.joinToString(", "), color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(
+            stringResource(R.string.wave_favorite_artists_back), color = palette.textSecondary, fontSize = 13.sp,
+            modifier = Modifier.padding(top = gap)
+        )
     }
 }
 
@@ -454,7 +522,15 @@ fun sidePanelWidth(screenWidth: Dp): Dp = (screenWidth * 0.45f).coerceIn(360.dp,
  * on the right, so the wave stays in view.
  */
 @Composable
-fun WaveTuneSheet(tuning: WaveTuning, onChange: (WaveTuning) -> Unit, onDismiss: () -> Unit) {
+fun WaveTuneSheet(
+    tuning: WaveTuning,
+    onChange: (WaveTuning) -> Unit,
+    onDismiss: () -> Unit,
+    onShake: () -> Unit = {},
+    refreshing: Boolean = false,
+    preview: List<TrackDetailsDto> = emptyList(),
+    waveActive: Boolean = true
+) {
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     LaunchedEffect(visible.currentState, visible.targetState) {
         if (!visible.targetState && visible.isIdle) onDismiss()
@@ -478,7 +554,12 @@ fun WaveTuneSheet(tuning: WaveTuning, onChange: (WaveTuning) -> Unit, onDismiss:
             ) {
                 val veryNarrow = maxWidth < 380.dp
                 val narrow = maxWidth < 440.dp
-                val maxSafeHeight = (maxHeight * if (veryNarrow) 0.95f else 0.90f).coerceAtLeast(220.dp)
+                val heightFraction = when {
+                    veryNarrow -> 0.95f
+                    maxWidth >= 600.dp && maxHeight > maxWidth -> 0.68f
+                    else -> 0.88f
+                }
+                val maxSafeHeight = (maxHeight * heightFraction).coerceAtLeast(200.dp)
                 AnimatedVisibility(
                     visibleState = visible,
                     enter = HiFiMotion.windowEnter(),
@@ -501,7 +582,6 @@ fun WaveTuneSheet(tuning: WaveTuning, onChange: (WaveTuning) -> Unit, onDismiss:
                             .background(palette.sheetFill)
                             .border(1.dp, palette.glassBorder, shape)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                            .verticalScroll(rememberScrollState())
                             .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 18.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -514,27 +594,33 @@ fun WaveTuneSheet(tuning: WaveTuning, onChange: (WaveTuning) -> Unit, onDismiss:
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(8.dp))
+                            val reset = { onChange(if (tuning.favoriteArtistsOnly) tuning.copy(favoriteArtistsOnly = false) else WaveTuning()) }
                             if (narrow) {
-                                GlassCircleButton(onClick = { onChange(WaveTuning()) }, contentDescription = stringResource(R.string.wave_tune_reset)) {
+                                GlassCircleButton(onClick = reset, contentDescription = stringResource(R.string.wave_tune_reset)) {
                                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                                 }
                             } else {
-                                WavePill(Icons.Rounded.RestartAlt, stringResource(R.string.wave_tune_reset), active = false, height = 36.dp, fontSize = 14.sp, onClick = { onChange(WaveTuning()) })
+                                WavePill(Icons.Rounded.RestartAlt, stringResource(R.string.wave_tune_reset), active = false, height = 36.dp, fontSize = 14.sp, onClick = reset)
                             }
                             Spacer(Modifier.width(8.dp))
                             GlassCircleButton(onClick = close, contentDescription = stringResource(R.string.cd_zakryt)) {
                                 Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                             }
                         }
-                        // Options wrap onto the next line wherever the panel is: a strip of five cuts the words short
-                        WaveTuneChoices(tuning, onChange, segments = false, optionHeight = 44.dp, fontSize = 15.sp, gap = 12.dp)
-                        Text(
-                            stringResource(R.string.wave_tune_note),
-                            color = palette.textTertiary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
+                        // Only the choices scroll. Keep reset and close reachable at every scale.
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            WaveTuneChoices(
+                                tuning, onChange, segments = false, optionHeight = 44.dp, fontSize = 15.sp, gap = 12.dp,
+                                onShake = onShake, refreshing = refreshing, preview = preview, waveActive = waveActive
+                            )
+                            if (!tuning.favoriteArtistsOnly) Text(
+                                stringResource(R.string.wave_tune_note),
+                                color = palette.textTertiary,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(top = 12.dp)
+                            )
+                        }
                     }
                 }
             }

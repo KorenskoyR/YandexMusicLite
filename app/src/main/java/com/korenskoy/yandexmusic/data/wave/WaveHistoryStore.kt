@@ -59,6 +59,17 @@ class WaveHistoryStore @Inject constructor(
     fun isIdRecentlyPlayed(accountKey: String, id: String, nowMs: Long = System.currentTimeMillis()): Boolean =
         id in activeSnapshot(accountKey, nowMs).activeIds
 
+    /** Relative order is stable across a restart, including alternate releases identified by realId. */
+    fun ageLookup(accountKey: String, nowMs: Long = System.currentTimeMillis()): (TrackDetailsDto) -> Int? {
+        val entries = activeSnapshot(accountKey, nowMs).entries
+        val age = HashMap<String, Int>(entries.size)
+        entries.forEachIndexed { index, entry ->
+            age[entry.id] = entries.lastIndex - index
+            entry.realId?.let { age[it] = entries.lastIndex - index }
+        }
+        return { track -> listOfNotNull(age[track.idString], track.realId?.let(age::get)).minOrNull() }
+    }
+
     fun recentQueueIds(accountKey: String, limit: Int = 20, nowMs: Long = System.currentTimeMillis()): List<String> =
         activeSnapshot(accountKey, nowMs).entries.takeLast(limit).map { it.id }
 

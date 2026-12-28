@@ -19,7 +19,7 @@ internal object CarWide {
     const val MIN_COVER = 500f
     const val MAX_COVER = 600f
 
-    /** Narrower than this, the next tracks and the five sources would not read: the usual layout stays. */
+    /** Keep enough room for the queue and, when enabled, the four source buttons. */
     const val MIN_MIDDLE = 460f
 
     /** Between the three columns. */

@@ -46,7 +46,8 @@ data class CatalogPageState(
     val artist: ArtistBriefDto? = null,
     val album: AlbumDto? = null,
     val isLoading: Boolean = true,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val positionMs: Long? = null
 )
 
 /**
@@ -170,6 +171,10 @@ class CatalogViewModel @Inject constructor(
             playbackController.playShuffled(tracks, PlaylistSource.SEARCH)
             return
         }
+        if (tracks.first().isSpoken) {
+            playbackController.playSpoken(tracks, trackId)
+            return
+        }
         val start = trackId ?: tracks.first().idString
         playbackController.playTrack(start, tracks, PlaylistSource.SEARCH)
     }
@@ -187,6 +192,12 @@ class CatalogViewModel @Inject constructor(
                         val album = repository.album(page.id)
                         replace(page) { it.copy(album = album, isLoading = false) }
                         offline.sync(OfflineCollection.albumKey(page.id), album.title.orEmpty(), album.coverUri, album.tracks)
+                        if (album.kind != com.korenskoy.yandexmusic.data.dto.AlbumKind.MUSIC) {
+                            launch { playbackController.refreshSpoken(page.id, album.tracks) }
+                            playbackController.resumePosition(album.tracks).collect { position ->
+                                replace(page) { it.copy(positionMs = position) }
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {

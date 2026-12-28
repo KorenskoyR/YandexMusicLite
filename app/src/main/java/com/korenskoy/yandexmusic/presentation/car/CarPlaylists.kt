@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -45,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -69,7 +67,6 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.dto.UserPlaylistDto
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiActivityIndicator
-import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
 import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
 import com.korenskoy.yandexmusic.presentation.main.QuickAdd
 import com.korenskoy.yandexmusic.presentation.main.QuickMark
@@ -94,26 +91,6 @@ class CarPlaylists(
 
 /** Only a track of the catalogue goes into a playlist: not a station, not a file of the user's own. */
 internal fun canAddToPlaylist(track: TrackDetailsDto?): Boolean = track != null && !track.isRadio && !track.isLocal
-
-/** The round «В плейлист» beside the track's title; metal while its panel is open. */
-@Composable
-internal fun AddToPlaylistButton(size: androidx.compose.ui.unit.Dp, open: Boolean, onClick: () -> Unit) {
-    val palette = HiFi.palette
-    val description = stringResource(R.string.car_playlist_add_cd)
-    Box(
-        Modifier
-            .size(size)
-            .then(
-                if (open) Modifier.hifiAnodized(CircleShape)
-                else Modifier.hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
-            )
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, tint = if (open) palette.onMetal else palette.textPrimary, modifier = Modifier.size(size * 0.42f))
-    }
-}
 
 /**
  * «В плейлист» over the cover's place: «Новый плейлист» first, then the user's playlists. A tap adds the track and

@@ -75,7 +75,11 @@ class CarSizeReport(
         compose.mainClock.autoAdvance = false
         compose.setContent {
             val system = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(system.density * scale, system.fontScale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(system.density * scale, system.fontScale),
+                com.korenskoy.yandexmusic.utils.LocalInterfaceScale provides scale,
+                com.korenskoy.yandexmusic.utils.LocalStreamQuality provides "MP3 · 320 кбит/с"
+            ) {
                 YandexMusicTheme {
                     CompositionLocalProvider(LocalArtworkTint provides tint, LocalCarClock provides { 1_792_567_800_000L }) {
                         Box(Modifier.fillMaxSize()) {
@@ -85,7 +89,8 @@ class CarSizeReport(
                                 currentTrack = track, isPlaying = true, likedTrackIds = emptySet(), onPlayPauseClick = {}, onNextClick = {},
                                 onPrevClick = {}, onToggleLike = {}, onDislikeClick = {}, onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {},
                                 onPlayDownloaded = {}, onPlayRadio = {}, onExit = {}, isLandscape = landscape, progress = { 82_000L },
-                                durationMs = 215_000, onOpenSettings = {}, onVoiceSearch = {}
+                                durationMs = 215_000, onOpenSettings = {}, onVoiceSearch = {},
+                                onOpenSearch = {}, onQualityClick = {}
                             )
                         }
                     }
@@ -100,19 +105,24 @@ class CarSizeReport(
         fun mm(px: Float) = px / realDpi * 25.4f
         val wanted = linkedMapOf(
             "Пуск" to "Воспроизведение или пауза", "Назад" to "Предыдущий трек", "Вперёд" to "Следующий трек",
-            "Лайк" to "Нравится", "Дизлайк" to "Не нравится", "Настройки" to "Настройки", "Выход" to "Выйти из режима В авто"
+            "Лайк" to "Нравится", "Дизлайк" to "Не нравится", "Настройки" to "Настройки", "Меню" to "Меню"
         )
         val line = StringBuilder("$name ${widthPx}x$heightPx @${systemDpi}dpi (real ${realDpi.toInt()}) ×$scale:")
         for ((short, label) in wanted) {
             val node = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull() == label }
             line.append("  $short ").append(node?.let { "%.1f".format(mm(minOf(it.size.width, it.size.height).toFloat())) } ?: "—")
         }
-        // The sources: the first of the dock
-        val source = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == "Любимое" }
+        // Measure the clickable tile, not its text or the title in the player.
+        val source = nodes.firstOrNull {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Моя волна") == true
+        }
         line.append("  Источник ").append(source?.let { "%.1f×%.1f".format(mm(it.size.width.toFloat()), mm(it.size.height.toFloat())) } ?: "—")
         line.append(" мм")
+        check("—" !in line) { "Missing car controls: $line" }
         val dir = File("build/carsize").apply { mkdirs() }
-        File(dir, "report.txt").appendText(line.toString() + "\n")
+        val report = File(dir, "report.txt")
+        val previous = if (report.isFile) report.readLines().filterNot { it.startsWith("$name ") } else emptyList()
+        report.writeText((previous + line.toString()).joinToString("\n", postfix = "\n"))
         @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
         com.github.takahirom.roborazzi.captureScreenRoboImage(
             "build/carsize/$name.png",

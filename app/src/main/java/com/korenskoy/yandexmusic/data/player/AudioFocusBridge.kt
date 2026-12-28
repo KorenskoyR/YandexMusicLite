@@ -34,16 +34,24 @@ class AudioFocusBridge @Inject constructor(
         headUnitAsleep = false
     }
 
+    @Volatile
+    private var callBlockedHook: (() -> Unit)? = null
+
+    @Volatile
+    internal var onSleepBlocked: (() -> Unit)? = null
+
     fun attach(
         requestBeforePlay: () -> Boolean,
         releaseNow: () -> Unit,
         onAudioTrackReady: () -> Unit,
-        isScoActive: (() -> Boolean)? = null
+        isScoActive: (() -> Boolean)? = null,
+        onCallBlocked: (() -> Unit)? = null
     ) {
         requestBeforePlayHook = requestBeforePlay
         releaseNowHook = releaseNow
         audioTrackReadyHook = onAudioTrackReady
         scoActiveHook = isScoActive
+        callBlockedHook = onCallBlocked
     }
 
     fun detach() {
@@ -51,6 +59,8 @@ class AudioFocusBridge @Inject constructor(
         releaseNowHook = null
         audioTrackReadyHook = null
         scoActiveHook = null
+        callBlockedHook = null
+        onSleepBlocked = null
     }
 
     /** True when the device is actively in a phone call, ringtone, VoIP call, or HFP SCO call audio. */
@@ -68,7 +78,15 @@ class AudioFocusBridge @Inject constructor(
 
     /** Requests focus synchronously from the running service before audio starts, or blocks if a call is active. */
     fun ensureFocusBeforePlay(): Boolean {
-        if (headUnitAsleep || isCallActive()) return false
+        if (headUnitAsleep) {
+            onSleepBlocked?.invoke()
+            return false
+        }
+        if (isCallActive()) {
+            // The controller can see the new mode before Android delivers the service callback.
+            callBlockedHook?.invoke()
+            return false
+        }
         val hook = requestBeforePlayHook ?: return true
         return hook.invoke()
     }

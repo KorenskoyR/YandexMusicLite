@@ -5,6 +5,8 @@ import com.korenskoy.yandexmusic.data.download.DownloadStorage
 import com.korenskoy.yandexmusic.data.download.OfflineCollections
 import com.korenskoy.yandexmusic.data.download.OfflineRules
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.korenskoy.yandexmusic.utils.CoverSize
 import android.content.Context
@@ -46,9 +48,10 @@ class MediaLibraryTree @Inject constructor(
     private val downloadStorage: DownloadStorage,
     private val localMusic: LocalMusicRepository
 ) {
-    fun root(): MediaItem = folder(ROOT_ID, context.getString(R.string.app_name), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+    fun root(id: String = ROOT_ID): MediaItem = folder(id, context.getString(R.string.app_name), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
         .withExtras(Bundle().apply {
             putBoolean(CONTENT_STYLE_SUPPORTED, true)
+            putBoolean(CarCatalogue.SUPPORTS_SEARCH, true)
             putInt(CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_LIST)
             putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST)
         })
@@ -56,9 +59,113 @@ class MediaLibraryTree @Inject constructor(
     private suspend fun localLibrary(): LocalMusicRepository.Library =
         withTimeoutOrNull(LOCAL_SCAN_TIMEOUT_MS) { localMusic.current() } ?: localMusic.library.value
 
-    /** Children of [parentId], or null for an unknown node. Reads the cached library when nothing is loaded yet. */
+    private fun wave() = playable(
+        WAVE_ID, context.getString(R.string.auto_my_wave), context.getString(R.string.auto_my_wave_subtitle),
+        artwork = resourceUri(R.drawable.ic_notification), mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION
+    )
+
+    private fun section(id: String): MediaItem {
+        val (title, icon) = when (id) {
+            CarCatalogue.HOME, CarCatalogue.ALL -> R.string.auto_home to R.drawable.ic_auto_home
+            CarCatalogue.COLLECTION, CarCatalogue.MUSIC -> R.string.auto_music to R.drawable.ic_auto_music
+            CarCatalogue.OFFLINE -> R.string.auto_offline to R.drawable.ic_auto_offline
+            CarCatalogue.SOURCES -> R.string.auto_sources to R.drawable.ic_auto_offline
+            else -> R.string.auto_radio to R.drawable.ic_auto_radio
+        }
+        val type = if (id == RADIO_ID) MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+        val node = folder(id, context.getString(title), type).withArtwork(resourceUri(icon).toString())
+        return if (id != RADIO_ID) node else node.withExtras(Bundle().apply { putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_GRID) })
+    }
+
+    private fun collection() = listOf(
+        folder(LIKED_ID, context.getString(R.string.auto_liked), MediaMetadata.MEDIA_TYPE_PLAYLIST),
+        folder(PLAYLISTS_ID, context.getString(R.string.auto_playlists), MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS)
+    )
+
+    private fun offline(catalogue: Boolean) = buildList {
+        if (catalogue) add(folder(DOWNLOADED_APP_ID, context.getString(R.string.auto_downloaded_in_app), MediaMetadata.MEDIA_TYPE_PLAYLIST))
+        add(folder(LOCAL_ID, context.getString(R.string.local_title), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED))
+    }
+
+    private suspend fun recent(): MediaItem? {
+        val saved = playbackController.prepareResumption(startPlayback = false)?.first ?: return null
+        return playable(
+            CarCatalogue.RESUME, context.getString(R.string.settings_start_music_continue),
+            saved.mediaMetadata.title?.toString().orEmpty(), saved.mediaMetadata.artworkUri,
+            saved.mediaMetadata.mediaType ?: MediaMetadata.MEDIA_TYPE_MUSIC
+        )
+    }
+
+    private suspend fun home(catalogue: Boolean) =
+        listOfNotNull(wave().takeIf { catalogue }, recent(), queueFolder())
+
+    // The playback engine owns mutable Wave exclusions on the media thread. Building MediaItems remains on IO.
+    private suspend fun visibleQueue(limit: Int) = withContext(Dispatchers.Main.immediate) {
+        playbackController.visibleQueue(limit)
+    }
+
+    private suspend fun queueFolder(): MediaItem? {
+        val active = playbackController.currentTrack.value ?: return null
+        if (active.isRadio || !playbackController.canPlay(active) || visibleQueue(2).size < 2) return null
+        return folder(CarCatalogue.QUEUE, context.getString(R.string.player_queue_title), MediaMetadata.MEDIA_TYPE_PLAYLIST)
+    }
+
+    /** The engine owns the queue. Never replace its stream with a browser's metadata-only media items. */
+    internal suspend fun queue(): Search? {
+        val login = libraryRepository.session() ?: return null
+        val revision = playbackController.playbackRequestRevision
+        val playlist = playbackController.currentPlaylist.value
+        val active = playbackController.currentTrack.value ?: return null
+        if (active.isRadio || !playbackController.canPlay(active)) return null
+        val visible = visibleQueue(playlist.size.coerceAtLeast(1)).distinctBy { it.idString }
+        val prefix = CarCatalogue.queueId(revision, "")
+        val items = visible.map { track ->
+            if (track.isLocal) playable(
+                prefix + track.idString, track.title.orEmpty(), track.artists.joinToString(", ") { it.name.orEmpty() },
+                artwork = null, mediaType = MediaMetadata.MEDIA_TYPE_MUSIC
+            ) else trackItem(prefix, track)
+        }
+        fun current(): Boolean = login.current() && playbackController.currentPlaybackAllowed() &&
+            revision == playbackController.playbackRequestRevision && playbackController.currentPlaylist.value === playlist &&
+            playbackController.currentTrack.value?.idString == active.idString
+        return Search(items, ::current) { id ->
+            val selected = id.removePrefix(prefix)
+            val chosen = playbackController.visibleQueue(playlist.size.coerceAtLeast(1)).firstOrNull { it.idString == selected }
+            if (chosen != null && current() && playbackController.canPlay(chosen)) {
+                when {
+                    chosen.idString == active.idString -> playbackController.play()
+                    chosen.isSpoken -> playbackController.playSpoken(playlist, selected)
+                    else -> playbackController.playTrack(selected, playlist, respectShufflePin = false)
+                }
+            }
+        }
+    }
+
+    /** A suspended scanner, playlist load or query must not outlive the account that requested it. */
     suspend fun children(parentId: String): List<MediaItem>? {
-        if (playbackController.isPlusBlocked()) return null
+        if (!playbackController.activatedProfile()) return null
+        val login = libraryRepository.session() ?: return null
+        val catalogue = playbackController.catalogueAvailable()
+        val entries = browse(parentId, catalogue)
+        if (!login.current() || !playbackController.activatedProfile() || catalogue != playbackController.catalogueAvailable()) return null
+        return entries
+    }
+
+    private suspend fun browse(parentId: String, catalogue: Boolean): List<MediaItem>? {
+        CarCatalogue.limit(parentId)?.let { limit -> return CarCatalogue.tabs(limit, catalogue).map(::section) }
+        when (parentId) {
+            CarCatalogue.ALL -> return home(catalogue) + (if (catalogue) collection() else emptyList()) + offline(catalogue) + section(RADIO_ID)
+            CarCatalogue.HOME, CarCatalogue.SUGGESTED -> return home(catalogue)
+            CarCatalogue.RECENT -> return listOfNotNull(recent())
+            CarCatalogue.COLLECTION -> return if (catalogue) home(true) + collection() else null
+            CarCatalogue.MUSIC -> return collection().takeIf { catalogue }
+            CarCatalogue.SOURCES -> return offline(catalogue) + section(RADIO_ID)
+            CarCatalogue.OFFLINE -> return offline(catalogue)
+        }
+        val local = parentId == LOCAL_ID || parentId.startsWith(LOCAL_FOLDER_PREFIX)
+        if (!catalogue && parentId != RADIO_ID && !local) {
+            return if (parentId == ROOT_ID) offline(false) + section(RADIO_ID) else null
+        }
         if (parentId == LIKED_ID || parentId == DOWNLOADED_ID || parentId == DOWNLOADED_APP_ID) libraryRepository.loadCached()
         if (parentId == PLAYLISTS_ID) playlistsRepository.loadCached()
         if (parentId.startsWith(PLAYLIST_PREFIX)) {
@@ -71,10 +178,7 @@ class MediaLibraryTree @Inject constructor(
         }
         return when (parentId) {
             ROOT_ID -> listOf(
-                playable(
-                    WAVE_ID, context.getString(R.string.auto_my_wave), context.getString(R.string.auto_my_wave_subtitle),
-                    artwork = resourceUri(R.drawable.ic_notification), mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION
-                ),
+                wave(),
                 folder(LIKED_ID, context.getString(R.string.auto_liked), MediaMetadata.MEDIA_TYPE_PLAYLIST),
                 folder(DOWNLOADED_ID, context.getString(R.string.auto_downloaded), MediaMetadata.MEDIA_TYPE_PLAYLIST),
                 folder(PLAYLISTS_ID, context.getString(R.string.auto_playlists), MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
@@ -85,12 +189,7 @@ class MediaLibraryTree @Inject constructor(
             // With music on the device: what the app downloaded and the device's own, side by side
             DOWNLOADED_ID -> if (localLibrary().tracks.isEmpty()) {
                 downloaded().map { trackItem(DOWNLOADED_PREFIX, it) }
-            } else {
-                listOf(
-                    folder(DOWNLOADED_APP_ID, context.getString(R.string.auto_downloaded_in_app), MediaMetadata.MEDIA_TYPE_PLAYLIST),
-                    folder(LOCAL_ID, context.getString(R.string.local_title), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                )
-            }
+            } else offline(catalogue)
             DOWNLOADED_APP_ID -> downloaded().map { trackItem(DOWNLOADED_PREFIX, it) }
             // The device's folders, as on the drive; with one folder, its tracks at once
             LOCAL_ID -> {
@@ -114,19 +213,23 @@ class MediaLibraryTree @Inject constructor(
                 }
                 own + saved
             }
-            RADIO_ID -> radioRepository.getBuiltinStations().map { station ->
-                playable(
-                    RADIO_PREFIX + station.id, station.name, station.frequency,
-                    artwork = station.iconRes?.let { resourceUri(it) } ?: station.logoUrl.takeIf { it.isNotEmpty() }?.let(Uri::parse),
-                    mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION
-                )
-            }
+            RADIO_ID -> radioRepository.getBuiltinStations().map(::stationItem)
             else -> null
         }
     }
 
+    internal fun more(parent: String, offset: Int): MediaItem =
+        folder(CarCatalogue.more(parent, offset), context.getString(R.string.auto_more), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+
+    internal fun message(id: Int) = context.getString(id)
+
     suspend fun item(mediaId: String): MediaItem? {
-        if (mediaId == ROOT_ID) return root()
+        if (mediaId == ROOT_ID || CarCatalogue.limit(mediaId) != null) return root(mediaId)
+        if (!playbackController.activatedProfile()) return null
+        if (mediaId == CarCatalogue.RESUME) return children(CarCatalogue.RECENT)?.firstOrNull()
+        if (mediaId == CarCatalogue.QUEUE) return queueFolder()
+        if (mediaId in (1..4).flatMap { CarCatalogue.tabs(it, playbackController.catalogueAvailable()) }) return section(mediaId)
+        if (mediaId == DOWNLOADED_APP_ID || mediaId == LOCAL_ID) return offline(playbackController.catalogueAvailable()).firstOrNull { it.mediaId == mediaId }
         val parent = when {
             mediaId.startsWith(PLAYLIST_TRACK_PREFIX) ->
                 PLAYLIST_PREFIX + mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).substringBefore('/')
@@ -137,7 +240,6 @@ class MediaLibraryTree @Inject constructor(
                 if (key == Uri.encode(ALL_DEVICE)) LOCAL_ID else LOCAL_FOLDER_PREFIX + key
             }
             mediaId.startsWith(LOCAL_FOLDER_PREFIX) -> LOCAL_ID
-            mediaId == LOCAL_ID || mediaId == DOWNLOADED_APP_ID -> DOWNLOADED_ID
             mediaId.startsWith(RADIO_PREFIX) -> RADIO_ID
             else -> ROOT_ID
         }
@@ -151,71 +253,150 @@ class MediaLibraryTree @Inject constructor(
      * @return null for an id this tree does not know.
      */
     suspend fun startAction(mediaId: String, searchQuery: String? = null): (() -> Unit)? {
-        if (playbackController.isPlusBlocked()) return null
-        libraryRepository.loadCached()
-        val liked = libraryRepository.likedTracks.value
-        return when {
-            mediaId.isEmpty() && !searchQuery.isNullOrBlank() -> searchAction(searchQuery.trim())
-            mediaId.isEmpty() || mediaId == WAVE_ID -> ({ playbackController.playMyVibe() })
-            mediaId.startsWith(LIKED_PREFIX) -> queueAction(mediaId.removePrefix(LIKED_PREFIX), liked, liked)
-            mediaId.startsWith(DOWNLOADED_PREFIX) -> queueAction(mediaId.removePrefix(DOWNLOADED_PREFIX), downloaded(), liked)
-            mediaId.startsWith(PLAYLIST_TRACK_PREFIX) -> {
-                val (kind, trackId) = mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).split('/', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-                queueAction(trackId, playlistTracks(kind).orEmpty(), liked)
+        val login = libraryRepository.session() ?: return null
+        if (!playbackController.activatedProfile()) return null
+        val current = playbackController.currentTrack.value
+        val explicit = searchQuery?.trim()?.takeIf { it.isNotEmpty() }
+        val selection = when {
+            mediaId.isEmpty() && explicit != null -> search(explicit)?.let { it.action(it.items.firstOrNull()?.mediaId) }
+            mediaId.isEmpty() || mediaId == CarCatalogue.RESUME -> {
+                // A blank assistant request may resume, but a stale Continue button never starts a different source.
+                val resumable = playbackController.prepareResumption(startPlayback = false)
+                val saved = playbackController.currentTrack.value
+                if (resumable != null && saved != null) {
+                    guarded(saved.isLocal || saved.isRadio) {
+                        if (playbackController.currentTrack.value?.idString == saved.idString && playbackController.canPlay(saved)) {
+                            playbackController.play()
+                        }
+                    }
+                } else if (mediaId.isEmpty()) guarded(false) { playbackController.playMyVibe() } else null
             }
             mediaId.startsWith(LOCAL_TRACK_PREFIX) -> {
-                val (key, trackId) = mediaId.removePrefix(LOCAL_TRACK_PREFIX).split('|', limit = 2).let { Uri.decode(it[0]) to it.getOrElse(1) { "" } }
-                val queue = deviceQueue(key).orEmpty()
-                if (queue.none { it.idString == trackId }) null else ({ playbackController.playOnDevice(trackId, queue) })
+                val parts = mediaId.removePrefix(LOCAL_TRACK_PREFIX).split('|', limit = 2)
+                if (parts.size < 2) return null
+                val queue = deviceQueue(Uri.decode(parts[0])).orEmpty()
+                val track = queue.firstOrNull { it.idString == parts[1] && it.isLocal } ?: return null
+                guarded(true) { if (playbackController.canPlay(track)) playbackController.playOnDevice(track.idString, queue) }
             }
             mediaId.startsWith(RADIO_PREFIX) -> radioRepository.getBuiltinStations()
                 .firstOrNull { it.id == mediaId.removePrefix(RADIO_PREFIX) }
-                ?.let { station -> { playbackController.playRadioStation(station) } }
-            else -> null
+                ?.let { station -> guarded(true) { playbackController.playRadioStation(station) } }
+            !playbackController.catalogueAvailable() -> null
+            mediaId == WAVE_ID -> guarded(false) { playbackController.playMyVibe() }
+            else -> {
+                libraryRepository.loadCached()
+                val liked = libraryRepository.likedTracks.value
+                when {
+                    mediaId.startsWith(LIKED_PREFIX) -> queueAction(mediaId.removePrefix(LIKED_PREFIX), liked, liked)
+                    mediaId.startsWith(DOWNLOADED_PREFIX) -> queueAction(mediaId.removePrefix(DOWNLOADED_PREFIX), downloaded(), liked)
+                    mediaId.startsWith(PLAYLIST_TRACK_PREFIX) -> {
+                        val parts = mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).split('/', limit = 2)
+                        if (parts.size < 2) return null
+                        queueAction(parts[1], playlistTracks(parts[0]).orEmpty(), liked)
+                    }
+                    else -> null
+                }
+            }
+        } ?: return null
+        if (!login.current() || current != null && current.idString != playbackController.currentTrack.value?.idString) return null
+        return { if (login.current()) selection() }
+    }
+
+    /** Browser searches return an immutable, account-bound queue. Never parse app control commands here. */
+    internal class Search(
+        val items: List<MediaItem>,
+        val current: () -> Boolean,
+        private val play: (String) -> Unit
+    ) {
+        fun action(id: String?): (() -> Unit)? {
+            if (id == null || !current() || items.none { it.mediaId == id }) return null
+            return { if (current()) play(id) }
         }
     }
 
-    /**
-     * "Play <station>" picks the station, anything else what the search thinks was meant (as the car's
-     * microphone does); My Wave when nothing matches or there is no connection: something always plays.
-     */
-    private suspend fun searchAction(query: String): () -> Unit {
+    internal fun artwork(packageName: String): CarArtworkLease? {
+        val login = libraryRepository.session() ?: return null
+        if (!playbackController.catalogueAvailable()) return null
+        return CarArtworkLease.create(context, packageName) { login.current() && playbackController.catalogueAvailable() }
+    }
+
+    private fun guarded(independent: Boolean, block: () -> Unit): (() -> Unit)? {
+        val login = libraryRepository.session() ?: return null
+        fun allowed() = login.current() && playbackController.activatedProfile() && (independent || playbackController.catalogueAvailable())
+        if (!allowed()) return null
+        return { if (allowed()) block() }
+    }
+
+    internal suspend fun search(query: String): Search? {
+        if (!playbackController.activatedProfile() || query.isBlank() || query.length > 512) return null
+        val login = libraryRepository.session() ?: return null
+        val catalogue = playbackController.catalogueAvailable()
         val pick = try {
-            voiceSearch.pick(query)
+            voiceSearch.pick(query, allowCatalogue = catalogue)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w("MediaLibraryTree", "Voice search failed", e)
-            null
+        } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+            return null
         }
-        return when (pick) {
-            is VoiceSearch.Pick.Station -> ({ playbackController.playRadioStation(pick.station) })
-            is VoiceSearch.Pick.Tracks -> ({ playbackController.playTrack(pick.tracks.first().idString, pick.tracks, PlaylistSource.SEARCH) })
-            is VoiceSearch.Pick.Offline -> offlineAction(pick.target)
-            is VoiceSearch.Pick.Wave -> ({ playbackController.playMyVibe() })
-            is VoiceSearch.Pick.Liked -> ({ playbackController.playAllLikedTracks() })
-            is VoiceSearch.Pick.Nothing, null -> ({ playbackController.playMyVibe() })
+        if (!login.current() || !playbackController.activatedProfile()) return null
+        val independent = pick is VoiceSearch.Pick.Station ||
+            pick is VoiceSearch.Pick.Offline && pick.target != VoicePhrase.Offline.DOWNLOADED
+        fun current() = login.current() && playbackController.activatedProfile() && (independent || playbackController.catalogueAvailable())
+        if (!current()) return null
+        val result = when (pick) {
+            is VoiceSearch.Pick.Station -> {
+                val item = stationItem(pick.station)
+                Search(listOf(item), ::current) { playbackController.playRadioStation(pick.station) }
+            }
+            is VoiceSearch.Pick.Tracks -> {
+                val tracks = pick.tracks.distinctBy { it.idString }
+                Search(tracks.map { trackItem(SEARCH_PREFIX, it) }, ::current) {
+                    playbackController.playTrack(it.removePrefix(SEARCH_PREFIX), tracks, PlaylistSource.SEARCH)
+                }
+            }
+            is VoiceSearch.Pick.Offline -> {
+                if (pick.target == VoicePhrase.Offline.DOWNLOADED) {
+                    libraryRepository.loadCached()
+                    val tracks = downloaded()
+                    Search(tracks.map { trackItem(DOWNLOADED_PREFIX, it) }, ::current) {
+                        playbackController.playTrack(it.removePrefix(DOWNLOADED_PREFIX), tracks, PlaylistSource.LIBRARY)
+                    }
+                } else {
+                    val only = when (pick.target) {
+                        VoicePhrase.Offline.PHONE -> LocalSource.PHONE
+                        VoicePhrase.Offline.SD -> LocalSource.SD
+                        VoicePhrase.Offline.FLASH -> LocalSource.FLASH
+                        else -> null
+                    }
+                    val tracks = localLibrary().tracks.filter { only == null || it.source == only }
+                    val queue = localMusic.toDtos(LocalRules.folders(tracks).flatMap { it.tracks })
+                    // This search is scoped to the requested volume. A normal device browse id would silently
+                    // broaden that choice to every drive, including after this controller starts a new query.
+                    val prefix = "${SEARCH_PREFIX}device/${pick.target.name}/"
+                    val items = queue.map { localItem(ALL_DEVICE, it).buildUpon().setMediaId(prefix + it.idString).build() }
+                    Search(items, ::current) {
+                        playbackController.playOnDevice(it.removePrefix(prefix), queue)
+                    }
+                }
+            }
+            is VoiceSearch.Pick.Wave -> Search(listOf(wave()), ::current) { playbackController.playMyVibe() }
+            is VoiceSearch.Pick.Liked -> {
+                libraryRepository.loadCached()
+                val tracks = libraryRepository.likedTracks.value
+                Search(tracks.map { trackItem(LIKED_PREFIX, it) }, ::current) {
+                    playbackController.playTrack(it.removePrefix(LIKED_PREFIX), tracks, PlaylistSource.LIBRARY)
+                }
+            }
+            is VoiceSearch.Pick.Nothing -> Search(emptyList(), ::current) { }
         }
+        return result.takeIf { current() }
     }
 
-    /** "Включи с флешки", "включи скачанное": what lies there; the wave when nothing does. */
-    private suspend fun offlineAction(target: VoicePhrase.Offline): () -> Unit {
-        if (target == VoicePhrase.Offline.DOWNLOADED) {
-            val downloaded = downloaded()
-            val liked = libraryRepository.likedTracks.value
-            return downloaded.firstOrNull()?.let { queueAction(it.idString, downloaded, liked) } ?: { playbackController.playMyVibe() }
-        }
-        val only = when (target) {
-            VoicePhrase.Offline.PHONE -> LocalSource.PHONE
-            VoicePhrase.Offline.SD -> LocalSource.SD
-            VoicePhrase.Offline.FLASH -> LocalSource.FLASH
-            else -> null
-        }
-        val tracks = localLibrary().tracks.filter { only == null || it.source == only }
-        val queue = localMusic.toDtos(LocalRules.folders(tracks).flatMap { it.tracks })
-        val first = queue.firstOrNull() ?: return { playbackController.playMyVibe() }
-        return { playbackController.playOnDevice(first.idString, queue) }
-    }
+    private fun stationItem(station: com.korenskoy.yandexmusic.domain.model.RadioStation): MediaItem = playable(
+        RADIO_PREFIX + station.id, station.name, station.frequency,
+        artwork = station.iconRes?.let { resourceUri(it) } ?: station.logoUrl.takeIf { it.isNotEmpty() }?.let(Uri::parse),
+        mediaType = MediaMetadata.MEDIA_TYPE_RADIO_STATION
+    )
 
     /** The device's music in folder order: all of it ([ALL_DEVICE]) or one folder; null for a folder that is gone. */
     private suspend fun deviceQueue(folderKey: String): List<TrackDetailsDto>? {
@@ -243,7 +424,7 @@ class MediaLibraryTree @Inject constructor(
 
     private fun queueAction(trackId: String, playlist: List<TrackDetailsDto>, liked: List<TrackDetailsDto>): (() -> Unit)? {
         if (playlist.none { it.idString == trackId }) return null
-        return {
+        return guarded(false) {
             playbackController.updateLibrary(liked)
             playbackController.playTrack(trackId, playlist, PlaylistSource.LIBRARY)
         }
@@ -340,6 +521,7 @@ class MediaLibraryTree @Inject constructor(
         private const val PLAYLIST_TRACK_PREFIX = "pltrack/"
         private const val SAVED_PLAYLIST_TAG = "s:"
         private const val LOCAL_SCAN_TIMEOUT_MS = 4_000L
+        private const val SEARCH_PREFIX = "search/"
         private const val LIKED_PREFIX = "liked/"
         private const val DOWNLOADED_PREFIX = "downloaded/"
         private const val RADIO_PREFIX = "radio/"

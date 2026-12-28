@@ -276,6 +276,12 @@ class AccountSessionManager @Inject constructor(
                 return
             }
             val nowMs = TimeSync.currentTimeMillis()
+            if (UserAccount.isRealUid(requestUid) && UserAccount.isRealUid(status.uidString) &&
+                status.uidString != requestUid
+            ) {
+                _lastPlusOutcome.value = PlusCheckOutcome.NetworkOrServerError
+                return
+            }
             val plusRes = status.resolvePlusStatus(nowMs)
             val updated = authRepository.updateAccountIfPresent(requestUid, requestToken) { current ->
                 val resolvedUid = status.uidString.takeIf { !current.hasRealUid && UserAccount.isRealUid(it) } ?: current.uid
@@ -284,6 +290,8 @@ class AccountSessionManager @Inject constructor(
                     displayName = status.displayUserName.ifBlank { current.displayName },
                     login = status.account?.login?.ifBlank { current.login } ?: current.login,
                     avatarUrl = status.avatarUrl ?: current.avatarUrl,
+                    activatedWithPlus = current.activated || (UserAccount.isRealUid(resolvedUid) &&
+                        plusRes.known && plusRes.hasPlus && (plusRes.expiresAtMs?.let { it > nowMs } != false)),
                     hasPlus = if (plusRes.known) plusRes.hasPlus else current.hasPlus,
                     plusCheckedAt = if (plusRes.known) nowMs else current.plusCheckedAt,
                     plusExpiresAt = if (plusRes.known) plusRes.expiresAtMs else current.plusExpiresAt
@@ -458,6 +466,7 @@ class AccountSessionManager @Inject constructor(
         radioRepository.clearProfile(uid)
         waveTuningStore.clear(uid)
         waveHistoryStore.clear(uid)
+        com.korenskoy.yandexmusic.data.history.ListeningStore.get(context).clear(uid, profileRemoved = true)
         if (!folderName.isNullOrBlank()) {
             if (folderName != uid) {
                 waveTuningStore.clear(folderName)
@@ -495,7 +504,7 @@ class AccountSessionManager @Inject constructor(
 
     private suspend fun reloadAfterCacheClear() {
         resetUserData(clearBaselineFile = true)
-        playbackController.clearWaveKeepHistory()
+        playbackController.onDownloadsCleared()
         scope.launch { syncLikes() }
     }
 

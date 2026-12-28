@@ -13,7 +13,10 @@ import com.korenskoy.yandexmusic.data.ai.AiMarks
 import com.korenskoy.yandexmusic.data.cache.PlaybackStateStore
 import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
+import com.korenskoy.yandexmusic.data.dto.TrackAlbumDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.history.ListeningSync
+import com.korenskoy.yandexmusic.data.history.SpokenPoint
 import com.korenskoy.yandexmusic.data.local.LocalMusicRepository
 import com.korenskoy.yandexmusic.data.network.NetworkMonitor
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
@@ -55,7 +58,11 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,7 +163,11 @@ class StaleAfterRestRecoveryTest {
         val resolveCalls: AtomicInteger
     )
 
-    private fun createHarness(reserveLocation: Flow<Boolean> = flowOf(false), reserveMb: Int = 0): Harness {
+    private fun createHarness(
+        reserveLocation: Flow<Boolean> = flowOf(false),
+        reserveMb: Int = 0,
+        progress: (() -> String)? = null
+    ): Harness {
         val resolveCalls = AtomicInteger(0)
         val api = Proxy.newProxyInstance(
             YandexMusicApi::class.java.classLoader,
@@ -200,10 +211,21 @@ class StaleAfterRestRecoveryTest {
         val protectedWindow = ProtectedCacheWindow()
         val screen = ScreenInteractiveState(context)
         val library = LibraryRepository(api, auth, cache)
+        val sync = progress?.let { reply ->
+            val mediaType = "application/json".toMediaType()
+            val retrofit = Retrofit.Builder().baseUrl("https://example.test/").client(
+                client.newBuilder().addInterceptor { chain ->
+                    check(chain.request().url.encodedPath == "/streams/progress/sync")
+                    okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200).message("OK").body(reply().toResponseBody(mediaType)).build()
+                }.build()
+            ).addConverterFactory(json.asConverterFactory(mediaType)).build()
+            ListeningSync(retrofit, auth, context)
+        }
         val controller = PlaybackController(
             context, api, auth, player, downloads, preload, cache, radio, stateStore, settings,
             monitor, reserve, journal, localMusic, aiMarks, bypass, focusBridge, tuningStore,
-            historyStore, protectedWindow, soundMode, screen, library
+            historyStore, protectedWindow, soundMode, screen, library, spokenSync = sync
         ).also { controllers += it }
         return Harness(controller, player, preload, reserve, journal, resolveCalls)
     }
@@ -270,6 +292,158 @@ class StaleAfterRestRecoveryTest {
         h.player.item = null
         assertEquals(DeliverySource.UNKNOWN, h.controller.deliverySnapshot().source)
         assertEquals(0, h.resolveCalls.get())
+    }
+
+    private fun chapter(id: String) = TrackDetailsDto(
+        id = JsonPrimitive(id), title = "Part $id", durationMs = 120000,
+        albums = listOf(TrackAlbumDto(id = JsonPrimitive("21"), type = "audiobook"))
+    )
+
+    private suspend fun spokenQueue(reply: () -> String): Harness {
+        val folder = File(context.filesDir, "tracks").apply { mkdirs() }
+        for (id in listOf("51", "52")) File(folder, "$id.mp3").writeBytes(ByteArray(64) { 7 })
+        val h = createHarness(progress = reply)
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        // Room continuations from a preceding playback can still be queued on the paused
+        // Robolectric main looper. Pump it while seeding, just as when waiting for playback.
+        kotlinx.coroutines.coroutineScope {
+            val seed = async {
+                h.controller.listening.clear(account.uid, true)
+                h.controller.listening.save(SpokenPoint(account.uid, "51", "21", 7500, 120000, 10, false, false)) { true }
+            }
+            assertTrue("Bookmark setup did not finish", awaitUntil { seed.isCompleted })
+            seed.await()
+        }
+        return h
+    }
+
+    private val otherDevice = """{"result":{"trackStreams":[
+        {"trackId":51,"positionSec":2.5,"trackLengthSec":120,"finished":false,"timestamp":"2024-01-01T00:00:00Z"},
+        {"trackId":52,"positionSec":11.25,"trackLengthSec":120,"finished":false,"timestamp":"2024-01-01T00:00:01Z"}
+    ]}}"""
+
+    @Test
+    fun spokenStartWithoutOpeningAlbumUsesLatestRemoteChapter() = runBlocking {
+        val h = spokenQueue { otherDevice }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")))
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("52", h.player.playCalls.single().trackId)
+        assertEquals(11250L, h.player.playCalls.single().positionMs)
+    }
+
+    private val finishedFirst = """{"result":{"trackStreams":[
+        {"trackId":51,"positionSec":120,"trackLengthSec":120,"finished":true,"timestamp":"2024-01-01T00:00:02Z"}
+    ]}}"""
+
+    @Test
+    fun finishedFirstChapterOnAnotherDeviceStartsTheNextFromZero() = runBlocking {
+        val h = spokenQueue { finishedFirst }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")))
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("52", h.player.playCalls.single().trackId)
+        assertEquals(0L, h.player.playCalls.single().positionMs)
+    }
+
+    @Test
+    fun completedBookDoesNotRestartAtAnOlderStaleMinute() = runBlocking {
+        val h = spokenQueue { finishedFirst.replace(":51,", ":52,") }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")))
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("51", h.player.playCalls.single().trackId)
+        assertEquals(0L, h.player.playCalls.single().positionMs)
+    }
+
+    @Test
+    fun explicitReplayOfACompletedChapterNeverAdvances() = runBlocking {
+        val h = spokenQueue { finishedFirst }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")), "51")
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("51", h.player.playCalls.single().trackId)
+        assertEquals(0L, h.player.playCalls.single().positionMs)
+    }
+
+    @Test
+    fun finishedPodcastDoesNotHideAnotherHalfHeardEpisode() = runBlocking {
+        val h = spokenQueue { finishedFirst.replace(":51,", ":52,") }
+        val parent = TrackAlbumDto(id = JsonPrimitive("21"), type = "podcast")
+        h.controller.playSpoken(listOf("51", "52").map { chapter(it).copy(albums = listOf(parent)) })
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("51", h.player.playCalls.single().trackId)
+        assertEquals(7500L, h.player.playCalls.single().positionMs)
+    }
+
+    @Test
+    fun explicitChapterHonoursRewindFromAnotherDevice() = runBlocking {
+        val h = spokenQueue { otherDevice }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")), "51")
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("51", h.player.playCalls.single().trackId)
+        assertEquals(2500L, h.player.playCalls.single().positionMs)
+    }
+
+    @Test
+    fun offlineSpokenStartUsesLocalPositionWithoutNetwork() = runBlocking {
+        setNetworkOnline(false)
+        val requests = AtomicInteger()
+        val h = spokenQueue { requests.incrementAndGet(); otherDevice }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")))
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(7500L, h.player.playCalls.single().positionMs)
+        assertEquals(0, requests.get())
+    }
+
+    @Test
+    fun lossDuringRemoteBookmarkReadInvalidatesTheStart() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val entered = CompletableDeferred<Unit>()
+        val h = spokenQueue {
+            entered.complete(Unit)
+            check(gate.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            otherDevice
+        }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")))
+        try {
+            assertTrue(awaitUntil { entered.isCompleted })
+            assertTrue(h.controller.hasPendingStartForFocusLoss())
+            h.controller.pauseForFocus(StopCause.FOCUS_LOST, silent = true)
+        } finally {
+            gate.countDown()
+        }
+        assertTrue(awaitUntil { h.controller.field<Job>("spokenStart").isCompleted })
+        assertFalse(h.controller.hasPendingStartForFocusLoss())
+        assertTrue(h.player.playCalls.isEmpty())
+    }
+
+    @Test
+    fun manualPauseDuringSpokenRefreshCancelsTheLateStart() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val entered = CompletableDeferred<Unit>()
+        val h = spokenQueue {
+            entered.complete(Unit)
+            check(gate.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            otherDevice
+        }
+        h.controller.playSpoken(listOf(chapter("51"), chapter("52")))
+        try {
+            assertTrue(awaitUntil { entered.isCompleted })
+            h.controller.pause()
+        } finally {
+            gate.countDown()
+        }
+        assertTrue(awaitUntil { h.controller.field<Job>("spokenStart").isCompleted })
+        assertTrue(h.player.playCalls.isEmpty())
+        assertFalse(h.player.isPlaying.value)
+    }
+
+    @Test
+    fun aNewSpokenSelectionWinsOverTheFirstPendingClick() = runBlocking {
+        val h = spokenQueue { otherDevice }
+        val parts = listOf(chapter("51"), chapter("52"))
+        h.controller.playSpoken(parts, "51")
+        h.controller.playSpoken(parts, "52")
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals("52", h.player.playCalls.single().trackId)
+        assertEquals(11250L, h.player.playCalls.single().positionMs)
     }
 
     private suspend fun coldQueueWithPendingCache(gate: CompletableDeferred<Unit>): Harness {
@@ -511,6 +685,26 @@ class StaleAfterRestRecoveryTest {
         assertTrue(cold.player.playCalls.isEmpty())
         cold.controller.play()
         assertTrue(awaitUntil { cold.player.playCalls.any { it.trackId == "local_last" && it.positionMs == 0L } })
+    }
+
+    @Test
+    fun permanentLossInvalidatesTheQueuedEndAndNetworkRecovery() = runBlocking {
+        val h = finiteQueueAt(30_000L)
+        h.player.isPlaying.value = false
+        h.player.playWhenReady = true
+        val end = com.korenskoy.yandexmusic.data.repository.TrackEndGate()
+            .offer("local_last", 0L) { h.player.activePlayerState.value.playWhenReady }
+        assertTrue(h.controller.hasPendingStartForFocusLoss())
+        h.controller.pauseForFocus(StopCause.FOCUS_LOST, silent = true)
+        assertFalse(end.accept())
+        assertFalse(h.controller.hasPendingStartForFocusLoss())
+        h.controller.setField("waitingForConnection", true)
+        h.controller.setField("waitingForNext", true)
+        assertTrue(h.controller.hasPendingStartForFocusLoss())
+        h.controller.pauseForFocus(StopCause.FOCUS_LOST, silent = true)
+        assertFalse(h.controller.waitingForNetwork)
+        assertFalse(h.controller.field<Boolean>("waitingForNext"))
+        assertFalse(h.controller.hasPendingStartForFocusLoss())
     }
 
     @Test
@@ -818,7 +1012,9 @@ class StaleAfterRestRecoveryTest {
         override val skipNextEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipPrevEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val playbackErrorEvent = MutableSharedFlow<PlaybackFailure>(extraBufferCapacity = 4)
-        override val activePlayerState: StateFlow<ExoPlayer> = MutableStateFlow(unimplemented())
+        override var onSessionPlayerChanged: ((ExoPlayer) -> Unit)? = null
+        var playWhenReady = false
+        override val activePlayerState: StateFlow<ExoPlayer> = MutableStateFlow(unimplemented(ready = { playWhenReady }))
         override fun playTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, crossfade: Boolean, startPositionMs: Long, albumTitle: String?) {
             playCalls += PlayCall(trackId, url, startPositionMs)
             currentTrackId.value = trackId
@@ -829,7 +1025,10 @@ class StaleAfterRestRecoveryTest {
         override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) = Unit
         override fun setTrackGains(gains: Map<String, Float>) = Unit
         override fun dropStandby() = Unit
-        override fun pause() { isPlaying.value = false }
+        override fun pause() {
+            playWhenReady = false
+            isPlaying.value = false
+        }
         override fun fadeOutAndPause(durationMs: Long) { isPlaying.value = false }
         var resumes = 0
         override fun resume(): Boolean {
@@ -849,12 +1048,16 @@ class StaleAfterRestRecoveryTest {
     }
 
     companion object {
-        private inline fun <reified T> unimplemented(crossinline currentItem: () -> MediaItem? = { null }): T = Proxy.newProxyInstance(
+        private inline fun <reified T> unimplemented(
+            crossinline ready: () -> Boolean = { false },
+            crossinline currentItem: () -> MediaItem? = { null }
+        ): T = Proxy.newProxyInstance(
             T::class.java.classLoader,
             arrayOf(T::class.java)
         ) { _, method, _ ->
             when (method.name) {
                 "getCurrentMediaItem" -> currentItem()
+                "getPlayWhenReady" -> ready()
                 "getPlaybackState" -> Player.STATE_ENDED
                 "toString" -> "Unimplemented(${T::class.java.simpleName})"
                 "hashCode" -> 0

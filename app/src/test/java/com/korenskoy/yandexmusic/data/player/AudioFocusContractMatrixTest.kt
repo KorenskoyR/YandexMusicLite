@@ -352,14 +352,12 @@ class AudioFocusContractMatrixTest {
         )
 
         val musicService = readSrc("data/player/MusicService.kt")
-        assertTrue(
-            "MusicService must set .setWillPauseWhenDucked(false) so Geely/Flyme CarAudioService does not pause radar/nav alerts (#66)",
-            musicService.contains(".setWillPauseWhenDucked(false)")
-        )
-        assertFalse(
-            "MusicService must not call .setWillPauseWhenDucked(true)",
-            musicService.contains(".setWillPauseWhenDucked(true)")
-        )
+        val sharedFocus = readSrc("data/player/Media3PlaybackFocus.kt")
+        assertFalse("No parallel Android request", musicService.contains("requestAudioFocus("))
+        assertFalse("No parallel Android callback", musicService.contains("OnAudioFocusChangeListener"))
+        assertTrue("The shared output uses the Media3 manager", sharedFocus.contains("AudioFocusManager("))
+        assertTrue("Media3 must use music attributes for ducking", sharedFocus.contains("C.AUDIO_CONTENT_TYPE_MUSIC"))
+        assertTrue("Both players must use the same attributes", playerModule.contains("Media3PlaybackFocus.musicAttributes"))
         assertFalse(
             "MusicService must never let CallAndAssistantWatch drive focus via onExternalCallOrAssistantStarted",
             musicService.contains("onExternalCallOrAssistantStarted")

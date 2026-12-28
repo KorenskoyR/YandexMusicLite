@@ -5,6 +5,18 @@ import org.junit.Test
 
 class AuthEntryTest {
     @Test
+    fun startsWithYandexPageOnHealthyProviderAndCodeOnRiskyDevices() {
+        val entry = AuthEntry()
+        entry.openInitialPage(WebViewSupport.Route.INLINE, true) { WebViewSupport.State.Ready }
+        assertEquals(AuthEntry.Step.Page, entry.step)
+        for (route in listOf(WebViewSupport.Route.CODE_ONLY, WebViewSupport.Route.ISOLATED)) {
+            val safe = AuthEntry()
+            safe.openInitialPage(route, true) { error("unsafe WebView") }
+            assertEquals(AuthEntry.Step.Phone, safe.step)
+        }
+    }
+
+    @Test
     fun blockedProviderNeverRunsTheProbeEvenOnRepeatedSelection() {
         val entry = AuthEntry()
         repeat(3) {

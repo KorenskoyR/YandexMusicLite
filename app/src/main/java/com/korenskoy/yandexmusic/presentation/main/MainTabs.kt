@@ -40,8 +40,10 @@ import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import com.korenskoy.yandexmusic.presentation.car.CarPlaylists
 import com.korenskoy.yandexmusic.presentation.car.CarRadio
 import com.korenskoy.yandexmusic.presentation.local.LocalMusicUi
-import com.korenskoy.yandexmusic.data.player.VoicePhrase
-import com.korenskoy.yandexmusic.presentation.voice.rememberVoiceInput
+import com.korenskoy.yandexmusic.presentation.voice.LocalAppVoice
+import com.korenskoy.yandexmusic.presentation.voice.VoiceCarOverlayEffect
+import com.korenskoy.yandexmusic.presentation.voice.VoiceDestination
+import com.korenskoy.yandexmusic.presentation.voice.VoiceDestinationEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsSheet
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsUiState
@@ -115,8 +117,15 @@ internal fun HomeTab(
     contentBottom: Dp,
     onOpenPlayer: (() -> Unit)?,
     /** The mini-player shows over this page (the "Мини-плеер на «Моей волне»" setting). */
-    miniShown: Boolean = false
+    miniShown: Boolean = false,
+    onRadio: () -> Unit = {},
+    onLibrary: (String) -> Unit = {}
 ) {
+    val blocked by viewModel.plusBlocked.collectAsStateWithLifecycle()
+    if (blocked) {
+        LimitedAccess(viewModel, contentBottom, onRadio, onLibrary)
+        return
+    }
     val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
     val wavePreview by viewModel.wavePreview.collectAsStateWithLifecycle()
     val isFetchingWave by viewModel.isFetchingMoreQueue.collectAsStateWithLifecycle()
@@ -133,8 +142,15 @@ internal fun HomeTab(
     val tuning by viewModel.waveTuning.collectAsStateWithLifecycle()
     val seed by viewModel.waveSeed.collectAsStateWithLifecycle()
     var tuneOpen by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    VoiceDestinationEffect(VoiceDestination.TUNE) { tuneOpen = true }
     if (tuneOpen) {
-        WaveTuneSheet(tuning, onChange = viewModel::setWaveTuning, onDismiss = { tuneOpen = false })
+        WaveTuneSheet(
+            tuning, onChange = viewModel::setWaveTuning, onDismiss = { tuneOpen = false },
+            onShake = viewModel::shakeWave,
+            refreshing = viewModel.waveRefreshing.collectAsStateWithLifecycle().value,
+            preview = viewModel.wavePreview.collectAsStateWithLifecycle().value,
+            waveActive = waveActive
+        )
     }
     HomeScreen(
         waveTrack = if (waveActive) now.track else null,
@@ -181,14 +197,7 @@ internal fun SearchTab(
     val weeklyHits by searchVm.weeklyHits.collectAsStateWithLifecycle()
     val topChart by searchVm.topChart.collectAsStateWithLifecycle()
     val trendTracks by searchVm.trendTracks.collectAsStateWithLifecycle()
-    // What was said goes into the field without "включи" and the like, and the search runs at once
-    val voice = rememberVoiceInput(
-        onBeforeListen = viewModel::pauseForVoice,
-        onAfterListen = { _, paused -> viewModel.resumeAfterVoice(paused) }
-    ) { phrase ->
-        searchVm.searchImmediate(VoicePhrase.query(phrase))
-        searchVm.rememberQuery()
-    }
+    val voice = LocalAppVoice.current?.search
     SearchScreen(
         query = query,
         onQueryChange = { searchVm.onQueryChange(it) },
@@ -252,8 +261,11 @@ internal fun LibraryTab(
     onAddAccount: () -> Unit,
     onOpenAlbum: (id: String, title: String) -> Unit = { _, _ -> },
     contentBottom: Dp? = null,
-    settingsVm: SettingsViewModel = hiltViewModel()
+    settingsVm: SettingsViewModel = hiltViewModel(),
+    initialSection: String? = null,
+    consumeSection: () -> Unit = {}
 ) {
+    LaunchedEffect(initialSection) { if (initialSection != null) consumeSection() }
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
     val offlineCollections by viewModel.offlineCollections.collectAsStateWithLifecycle()
@@ -296,6 +308,7 @@ internal fun LibraryTab(
     val (settings, settingsActions) = settingsHost(viewModel, accountVm, updateVm, crashVm, onOpenAccounts, onOpenCrashLog, onAddAccount, settingsVm)
 
     LibraryScreen(
+        initialSection = initialSection,
         tracks = tracks,
         isLoading = isLoading,
         loadFailed = loadFailed,
@@ -399,6 +412,11 @@ internal fun CarTab(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showLibrary by rememberSaveable { mutableStateOf(false) }
+    VoiceCarOverlayEffect { search, library ->
+        showSearch = search
+        showLibrary = library
+        showSettings = false
+    }
     BackHandler(enabled = showSearch) { showSearch = false }
     BackHandler(enabled = showLibrary) { showLibrary = false }
     val (settings, settingsActions) = settingsHost(viewModel, accountVm, updateVm, crashVm, onOpenAccounts, onOpenCrashLog, onAddAccount, settingsVm)
@@ -434,11 +452,7 @@ internal fun CarTab(
     val carPlaylists = remember(ownPlaylists, quickAdd) {
         CarPlaylists(ownPlaylists, quickAdd, onOpen = playlistsVm::quickAddOpened, onAdd = playlistsVm::quickAdd, onCreate = playlistsVm::quickCreate)
     }
-    // Said in the car, played at once: no list to pick from while driving
-    val voice = rememberVoiceInput(
-        onBeforeListen = viewModel::pauseForVoice,
-        onAfterListen = { text, paused -> if (text == null) viewModel.resumeAfterVoice(paused) }
-    ) { phrase -> viewModel.playByVoice(phrase) }
+    val voice = LocalAppVoice.current?.play
     val sessionRestored by viewModel.isSessionRestored.collectAsStateWithLifecycle()
     val track = now.track
     // What will really play next, by the player's own rule (explicit passed over, RepeatMode.OFF stops at end)
@@ -467,6 +481,16 @@ internal fun CarTab(
             onPlayDownloaded = { viewModel.playDownloaded() },
             onPlayRadio = { radioVm.playFirst() },
             onExit = onExit,
+            carOnlyMode = settings.carOnlyMode,
+            carSourceBar = settings.carSourceBar,
+            onExitPermanent = {
+                settingsActions.onCarOnlyModeChange(false)
+                onExit()
+            },
+            onShake = viewModel::shakeWave,
+            refreshing = viewModel.waveRefreshing.collectAsStateWithLifecycle().value,
+            preview = viewModel.wavePreview.collectAsStateWithLifecycle().value,
+            inOfflineMix = viewModel.inOfflineMix.collectAsStateWithLifecycle().value,
             isLandscape = isLandscape,
             steeringWheelOnLeft = steeringWheelOnLeft,
             progress = progress,
@@ -521,18 +545,25 @@ internal fun CarTab(
             )
         }
         if (showLibrary) {
-            CarLibraryOverlay(
-                viewModel = viewModel,
-                playlistsVm = playlistsVm,
-                catalogVm = catalogVm,
-                now = now,
-                settings = settings,
-                settingsActions = settingsActions,
-                onClose = {
-                    playlistsVm.close()
-                    showLibrary = false
-                }
-            )
+            val history = LocalOpenHistory.current
+            androidx.compose.runtime.CompositionLocalProvider(LocalOpenHistory provides {
+                playlistsVm.close()
+                showLibrary = false
+                history()
+            }) {
+                CarLibraryOverlay(
+                    viewModel = viewModel,
+                    playlistsVm = playlistsVm,
+                    catalogVm = catalogVm,
+                    now = now,
+                    settings = settings,
+                    settingsActions = settingsActions,
+                    onClose = {
+                        playlistsVm.close()
+                        showLibrary = false
+                    }
+                )
+            }
         }
     }
 }
@@ -615,13 +646,7 @@ private fun CarSearchOverlay(
     val weeklyHits by searchVm.weeklyHits.collectAsStateWithLifecycle()
     val topChart by searchVm.topChart.collectAsStateWithLifecycle()
     val trendTracks by searchVm.trendTracks.collectAsStateWithLifecycle()
-    val searchVoice = rememberVoiceInput(
-        onBeforeListen = viewModel::pauseForVoice,
-        onAfterListen = { _, paused -> viewModel.resumeAfterVoice(paused) }
-    ) { phrase ->
-        searchVm.searchImmediate(VoicePhrase.query(phrase))
-        searchVm.rememberQuery()
-    }
+    val searchVoice = LocalAppVoice.current?.search
     CarModalOverlay(onClose = onClose) {
         SearchScreen(
             query = query,
@@ -840,7 +865,13 @@ internal fun settingsHost(
     val defaultAccountName by accountVm.defaultAccountName.collectAsStateWithLifecycle()
     val updateStatusMessage by updateVm.statusMessage.collectAsStateWithLifecycle()
     val crashReports by crashVm.reports.collectAsStateWithLifecycle()
+    val navigation by viewModel.navigation.collectAsStateWithLifecycle()
+    val nav = navigation?.takeIf { it.uid == activeAccount?.uid }
     val settings = settingsState.copy(
+        profileKey = activeAccount?.uid.orEmpty(),
+        carOnlyMode = nav?.carOnly ?: settingsState.carOnlyMode,
+        carSourceBar = nav?.sourceBar ?: settingsState.carSourceBar,
+        hideCarTab = nav?.hiddenCarTab ?: settingsState.hideCarTab,
         accountName = accountName,
         avatarUrl = accountAvatarUrl,
         hasPlus = activeAccount?.hasPlus == true,
@@ -858,6 +889,8 @@ internal fun settingsHost(
             onOpenCrashLog = onOpenCrashLog,
             onSoundQualityChange = settingsVm::setSoundQuality,
             onHideCarTabChange = settingsVm::setHideCarTab,
+            onCarOnlyModeChange = settingsVm::setCarOnlyMode,
+            onCarSourceBarChange = settingsVm::setCarSourceBar,
             onCompatibleSoundChange = settingsVm::setCompatibleSound,
             onCrossfadeChange = settingsVm::setCrossfade,
             onNormalizeVolumeChange = settingsVm::setNormalizeVolume,

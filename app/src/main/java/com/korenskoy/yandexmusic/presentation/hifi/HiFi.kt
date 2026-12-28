@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -26,7 +27,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 
 @Immutable
@@ -229,6 +229,8 @@ object HiFi {
     val MetalEdge = listOf(Color(0xFFC9CED8), Color(0xFF2A2C33), Color(0xFF7C8291))
 }
 
+internal val LocalWindowAnimationsEnabled = compositionLocalOf { true }
+
 /** Four speeds and one curve for the whole app (board "Переходы и плавность"). */
 object HiFiMotion {
     const val QUICK = 100
@@ -242,19 +244,61 @@ object HiFiMotion {
     fun <T> quick(): TweenSpec<T> = tween(QUICK, easing = Easing)
     fun <T> standard(): TweenSpec<T> = tween(STANDARD, easing = Easing)
     fun <T> large(): TweenSpec<T> = tween(LARGE, easing = Easing)
-    fun <T> windowSize(): TweenSpec<T> = tween(220, easing = Easing)
     fun <T> tint(): TweenSpec<T> = tween(TINT, easing = Easing)
     fun <T> spring(): SpringSpec<T> = spring(dampingRatio = 0.88f, stiffness = 620f)
 
-    fun scrimEnter(): EnterTransition = fadeIn(standard())
-    fun scrimExit(): ExitTransition = fadeOut(quick())
-    fun windowEnter(): EnterTransition = fadeIn(standard()) + scaleIn(standard(), initialScale = 0.96f, transformOrigin = TransformOrigin.Center)
-    fun windowExit(): ExitTransition = fadeOut(quick()) + scaleOut(quick(), targetScale = 0.97f, transformOrigin = TransformOrigin.Center)
-    fun windowContentTransition(): ContentTransform = ContentTransform(
-        targetContentEnter = fadeIn(standard()),
-        initialContentExit = fadeOut(quick()),
-        sizeTransform = SizeTransform(clip = true) { _, _ -> windowSize() }
-    )
+    private enum class Pace(val enter: Int, val exit: Int, val resize: Int) {
+        FULL(STANDARD, QUICK, 220), MINIMUM(QUICK, 70, 120), OFF(0, 0, 0);
+
+        fun fadeInWindow(): EnterTransition =
+            if (this == OFF) EnterTransition.None else fadeIn(tween(enter, easing = Easing))
+
+        fun fadeOutWindow(): ExitTransition =
+            if (this == OFF) ExitTransition.None else fadeOut(tween(exit, easing = Easing))
+    }
+
+    @Composable
+    private fun pace() = when {
+        !LocalWindowAnimationsEnabled.current -> Pace.OFF
+        LocalHiFiLite.current -> Pace.MINIMUM
+        else -> Pace.FULL
+    }
+
+    @Composable
+    fun <T> windowSize(): TweenSpec<T> = tween(pace().resize, easing = Easing)
+
+    @Composable
+    fun scrimEnter(): EnterTransition =
+        if (LocalReplacingDialog.current) EnterTransition.None else pace().fadeInWindow()
+
+    @Composable
+    fun scrimExit(): ExitTransition = pace().fadeOutWindow()
+
+    @Composable
+    fun windowEnter(): EnterTransition {
+        val fade = scrimEnter()
+        return if (pace() == Pace.FULL) fade + scaleIn(standard(), initialScale = 0.96f) else fade
+    }
+
+    @Composable
+    fun windowExit(): ExitTransition {
+        val fade = scrimExit()
+        return if (pace() == Pace.FULL) fade + scaleOut(quick(), targetScale = 0.97f) else fade
+    }
+
+    @Composable
+    fun <S> windowContentTransition(): AnimatedContentTransitionScope<S>.() -> ContentTransform {
+        val timing = pace()
+        return {
+            ContentTransform(
+                targetContentEnter = timing.fadeInWindow(),
+                initialContentExit = timing.fadeOutWindow(),
+                sizeTransform = if (timing == Pace.OFF) null else SizeTransform(clip = true) { _, _ ->
+                    tween(timing.resize, easing = Easing)
+                }
+            )
+        }
+    }
 }
 
 /**

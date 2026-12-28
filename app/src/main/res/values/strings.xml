@@ -330,7 +330,6 @@
     <string name="radio_favorites_empty_title">Избранных станций пока нет</string>
     <string name="radio_favorites_empty_message">Нажмите сердечко рядом со станцией, чтобы быстро возвращаться к ней здесь.</string>
     <string name="radio_all_stations">Все станции</string>
-    <string name="car_label">В АВТО</string>
     <string name="car_next">Далее</string>
     <string name="car_source_wave">Моя волна</string>
     <string name="car_source_radio">Радио</string>
@@ -425,9 +424,6 @@
     <string name="update_skip_hint">Окно больше не появится для этой версии — напомним, когда выйдет следующая. Обновиться можно в настройках.</string>
     <string name="update_status_skipped">Доступна %1$s · пропущена — нажмите, чтобы показать</string>
     <string name="playlist_error_code">Код ошибки: %1$s</string>
-    <string name="settings_bottom_menu">Нижнее меню</string>
-    <string name="settings_hide_car">Скрыть «В авто»</string>
-    <string name="settings_hide_car_hint">Выбор режима при запуске останется доступен</string>
     <string name="link_checking">Проверка связи</string>
     <string name="link_medium">Средняя связь</string>
     <string name="link_good">Хорошая связь</string>
@@ -450,7 +446,6 @@
     <string name="settings_g_sound">Звук</string>
     <string name="settings_g_start">При запуске</string>
     <string name="settings_g_content">Содержание</string>
-    <string name="settings_g_player">Плеер</string>
     <string name="settings_g_look">Внешний вид</string>
     <string name="settings_g_version">Версия</string>
     <string name="settings_g_help">Помощь</string>
@@ -612,7 +607,6 @@
     <string name="settings_car_under">Под обложкой</string>
     <string name="settings_car_under_queue">Кнопка «Очередь»</string>
     <string name="settings_car_under_next">Ряд «Далее»</string>
-    <string name="settings_car_under_hint">С кнопкой обложка самая крупная, очередь открывается по нажатию. С рядом видно четыре следующих трека, обложка меньше.</string>
     <string name="car_queue">Очередь</string>
     <string name="car_queue_cd">Очередь, %1$s</string>
     <string name="car_queue_more">дальше %1$s</string>
@@ -716,7 +710,6 @@
     <string name="settings_car_layout_three">Три колонки</string>
     <string name="settings_car_layout_two">Две колонки</string>
     <string name="settings_car_layout_hint">На широкой магнитоле: плеер, «Далее» списком и обложка — или плеер и обложка. «Авто» выбирает по месту и не переключается от мелких изменений.</string>
-    <string name="car_playlist_add_cd">Добавить в плейлист</string>
     <string name="car_playlists_title">В плейлист</string>
     <string name="car_playlist_new">Новый плейлист</string>
     <string name="car_playlist_added">Добавлен</string>
@@ -804,7 +797,6 @@
     <string name="journal_event_error">%1$s — ошибка %2$s: %3$s</string>
     <string name="journal_event_link_renewed">Ссылка на поток обновлена без остановки</string>
     <string name="journal_event_underrun">%1$s — краткий провал буфера звука: %2$d раз</string>
-    <string name="journal_event_killed">Android закрыл приложение во время музыки: %1$s</string>
     <string name="journal_event_slow_start">%1$s — старт за %2$s с</string>
     <string name="journal_cause_user_app">вы в приложении</string>
     <string name="journal_cause_user_device">команда извне — %1$s</string>
@@ -841,13 +833,8 @@
     <string name="journal_exit_anr">приложение зависло</string>
     <string name="journal_exit_user">закрыто вручную</string>
     <string name="journal_exit_updated">обновление приложения</string>
-    <string name="journal_exit_battery">экономия батареи</string>
     <string name="journal_exit_system">система телефона</string>
     <string name="journal_exit_unknown">причину Android не сообщил</string>
-    <string name="journal_maker_hint">Android разрешает приложению работать в фоне, но %1$s всё равно его закрывает: у телефона есть свой запрет. Разрешите приложению автозапуск и работу без ограничений.</string>
-    <string name="journal_maker_open">Открыть настройки телефона</string>
-    <string name="journal_background_hint">Телефон ограничивает работу приложения в фоне — из-за этого звук может прерываться, а приложение закрываться. Разрешите приложению работать в фоне.</string>
-    <string name="journal_allow_background">Разрешить работу в фоне</string>
     <string name="msg_closed_in_background">Android закрыл приложение во время музыки. Разрешите ему работать в фоне: Настройки → Помощь → Журнал воспроизведения</string>
     <string name="journal_env_device">Телефон: %1$s, Android %2$s, приложение %3$s</string>
     <string name="journal_env_network">Сеть: %1$s</string>
@@ -860,14 +847,11 @@
     <string name="journal_env_data_saver">Экономия трафика: %1$s</string>
     <string name="journal_env_on">вкл</string>
     <string name="journal_env_off">выкл</string>
-    <string name="journal_env_allowed">разрешена</string>
-    <string name="journal_env_restricted">ограничена</string>
     <string name="voice_again">Ещё раз</string>
     <string name="voice_open_settings">Открыть настройки</string>
     <string name="voice_cancel">Отмена</string>
     <string name="voice_by_service">Распознаёт служба речи устройства · говорите по-русски</string>
     <string name="voice_speak">Говорите</string>
-    <string name="voice_speak_hint">Например: «включи Земфиру» или «радио Маяк»</string>
     <string name="voice_heard">«%1$s»</string>
     <string name="voice_heard_hint">Ищу…</string>
     <string name="voice_missed">Не расслышал</string>
@@ -878,7 +862,6 @@
     <string name="voice_failed_network">Службе речи нужна связь, а её нет</string>
     <string name="voice_failed_language">Служба речи на этом устройстве не знает русского</string>
     <string name="voice_failed_other">Служба речи не ответила — попробуйте ещё раз</string>
-    <string name="settings_g_voice">Голосовой поиск</string>
     <string name="settings_voice_title">Микрофон</string>
     <string name="settings_voice_works">Работает</string>
     <string name="settings_voice_none">Недоступен</string>
@@ -1014,13 +997,10 @@
     <string name="settings_pause_hu_sleep_desc">Останавливать музыку при выключении зажигания или экрана магнитолы</string>
     <string name="settings_safe_zone_title">Безопасная зона экрана</string>
     <string name="settings_safe_zone_desc">Дополнительные отступы от боковых панелей автомобиля (например, Li Auto)</string>
-    <string name="settings_safe_zone_auto">Авто (0 dp)</string>
-    <string name="settings_safe_zone_liauto">Li Auto (974 dp слева)</string>
     <string name="settings_safe_zone_left">Отступ слева: %1$d dp</string>
     <string name="settings_safe_zone_right">Отступ справа: %1$d dp</string>
     <string name="settings_safe_zone_top">Отступ сверху: %1$d dp</string>
     <string name="settings_safe_zone_bottom">Отступ снизу: %1$d dp</string>
-    <string name="settings_safe_zone_reset">Сбросить отступы</string>
     <string name="share_track_title">Поделиться треком</string>
     <string name="share_track_qr_hint">Наведите камеру телефона, чтобы открыть трек</string>
     <string name="share_track_copy">Копировать ссылку</string>

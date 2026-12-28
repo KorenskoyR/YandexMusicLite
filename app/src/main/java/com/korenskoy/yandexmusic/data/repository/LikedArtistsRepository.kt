@@ -48,21 +48,26 @@ class LikedArtistsRepository @Inject constructor(
     private val activeFolder: String
         get() = authRepository.getActiveAccount()?.folderName ?: "default"
 
-    suspend fun loadCached() {
+    suspend fun loadCached() = mutex.withLock {
         val folder = activeFolder
-        if (loadedFolder == folder) return
+        if (loadedFolder == folder) return@withLock
+        val login = libraryRepository.session()
+        val saved = cacheManager.loadLikedArtists(folder)
+        if (activeFolder != folder || login?.current() == false) return@withLock
+        server = saved
         loadedFolder = folder
-        server = cacheManager.loadLikedArtists(folder)
         show()
     }
 
     suspend fun refresh(): Boolean = mutex.withLock {
         val folder = activeFolder
         try {
-            val uid = libraryRepository.resolveUid()
-            val raw = api.getLikedArtistsRaw(uid, withTimestamps = true).result
-            val fresh = parseLikedArtists(raw)
-            if (activeFolder != folder) return@withLock false
+            val login = libraryRepository.session() ?: return@withLock false
+            val uid = libraryRepository.resolveUid(login)
+            val response = api.getLikedArtistsRaw(uid, withTimestamps = true)
+            if (response.error != null) return@withLock false
+            val fresh = parseLikedArtists(response.result) ?: return@withLock false
+            if (activeFolder != folder || !login.current()) return@withLock false
             if (loadedFolder == folder && fresh == server) return@withLock true
             publish(folder, fresh)
             true
@@ -153,14 +158,15 @@ class LikedArtistsRepository @Inject constructor(
         _likedIds.value = emptySet()
     }
 
-    private fun parseLikedArtists(element: JsonElement?): List<ArtistDto> {
-        val array = element as? JsonArray ?: return emptyList()
-        return array.mapNotNull { item ->
-            runCatching {
-                val obj = item as? JsonObject ?: return@mapNotNull null
-                val artistEl = obj["artist"] ?: obj
-                json.decodeFromJsonElement(ArtistDto.serializer(), artistEl).takeIf { it.idString != null }
-            }.getOrNull()
+    // Only a valid empty array means the last heart was removed. A failed or partial
+    // response must never replace a usable collection with a shorter one.
+    private fun parseLikedArtists(element: JsonElement?): List<ArtistDto>? {
+        val array = element as? JsonArray ?: return null
+        return array.map { item ->
+            val obj = item as? JsonObject ?: return null
+            val artist = json.decodeFromJsonElement(ArtistDto.serializer(), obj["artist"] ?: obj)
+            if (artist.idString.isNullOrBlank()) return null
+            artist
         }.distinctBy { it.idString }
     }
 

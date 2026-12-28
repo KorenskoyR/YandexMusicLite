@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * TDD regressions for Comment 2 (minimum volume / silence after head-unit sleep):
- * - FocusPolicy.requestBeforePlay() clears stuck duckFactor when hasFocus && isDucked;
+ * - Head-unit sleep clears ducking before the next requestBeforePlay();
  * - PlayerRepositoryImpl restores logicalVolume[activeIdx] = 1f and player.volume after pauseImmediatelySilent()
  *   on resume(), playTrack(), and onPlayingStateChanged(isPlaying = true) (when not crossfading);
  * - AfterRest stale-sleep + player.volume == 0f recovery restores volume and emits STALE_AFTER_REST reopen;
@@ -177,7 +177,11 @@ class VolumeAfterSleepRecoveryTest {
         assertTrue(policy.isDucked)
         assertTrue(world.ducked)
 
-        // User wakes device and explicitly resumes playback via requestBeforePlay() -> stuck 20% duckFactor must be cleared.
+        // The head-unit sleep hook releases focus, even if Android omits GAIN.
+        policy.abandon()
+        assertFalse(policy.isDucked)
+        assertFalse(world.ducked)
+        // Wake starts a new session. Changing tracks in the old one must preserve ducking.
         world.events.clear()
         assertTrue(policy.requestBeforePlay())
         assertFalse("Stuck isDucked must clear on requestBeforePlay()", policy.isDucked)

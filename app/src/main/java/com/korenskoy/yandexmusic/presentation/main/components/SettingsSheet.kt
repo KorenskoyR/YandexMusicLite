@@ -1,16 +1,14 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
 import android.app.TimePickerDialog
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Refresh
-import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
-import com.korenskoy.yandexmusic.presentation.hifi.GlassPillButton
-import com.korenskoy.yandexmusic.presentation.hifi.HiFiFilterPill
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import com.korenskoy.yandexmusic.domain.model.AppThemeMode
 import com.korenskoy.yandexmusic.domain.model.AutoStartMode
@@ -21,16 +19,17 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.WindowInsets
 import com.korenskoy.yandexmusic.data.player.BackgroundWork
+import com.korenskoy.yandexmusic.presentation.voice.LocalVoiceOverlays
+import com.korenskoy.yandexmusic.presentation.voice.VoicePage
+import com.korenskoy.yandexmusic.presentation.voice.VoiceSectionAnchor
 import com.korenskoy.yandexmusic.data.player.SoundQuality
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Usb
 import com.korenskoy.yandexmusic.data.download.RemovableDrives
-import com.korenskoy.yandexmusic.utils.currentWindowSizeDp
 import com.korenskoy.yandexmusic.presentation.car.carWidePossible
 import androidx.compose.material.icons.rounded.ViewColumn
 import com.korenskoy.yandexmusic.domain.model.CarLayout
@@ -53,7 +52,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -100,7 +98,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwipeLeft
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.UploadFile
@@ -187,8 +184,10 @@ fun SettingsSheet(
 
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    var pageName by rememberSaveable { mutableStateOf(initialPage?.name) }
-    val page = pageName?.let { SettingsPage.valueOf(it) }
+    var pageName by rememberSaveable(initialPage, state.profileKey) { mutableStateOf(initialPage?.name) }
+    val selectedPage = pageName?.let { SettingsPage.valueOf(it) }
+    val overlayPage = selectedPage?.takeIf { it.isDisplayPage }
+    val page = if (overlayPage == null) selectedPage else SettingsPage.INTERFACE
     // On a side there is always an open section; in portrait Back first returns to the root list
 
     val pageActions = actions.copyWith(onLogout = { confirmLogout = true }, onClearDownloads = { confirmClear = true }, close = close)
@@ -299,12 +298,13 @@ fun SettingsSheet(
                                 Spacer(Modifier.width(16.dp))
                                 AnimatedContent(
                                     targetState = open,
-                                    transitionSpec = { HiFiMotion.windowContentTransition() },
+                                    transitionSpec = HiFiMotion.windowContentTransition(),
                                     label = "settings_section",
                                     modifier = Modifier.weight(1f).wrapContentHeight().focusRequester(details)
                                 ) { shown ->
                                     Column(
                                         Modifier
+                                            .settingsPageActive(shown == open)
                                             .fillMaxWidth()
                                             .onPreviewKeyEvent { key ->
                                                 shown == SettingsPage.SOUND && key.type == KeyEventType.KeyDown &&
@@ -325,12 +325,13 @@ fun SettingsSheet(
                         } else {
                             AnimatedContent(
                                 targetState = page,
-                                transitionSpec = { HiFiMotion.windowContentTransition() },
+                                transitionSpec = HiFiMotion.windowContentTransition(),
                                 label = "settings_page",
                                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
                             ) { shown ->
                                 Column(
                                     Modifier
+                                        .settingsPageActive(shown == page)
                                         .fillMaxWidth()
                                         .verticalScroll(rememberScrollState())
                                         .animateContentSize(HiFiMotion.windowSize())
@@ -345,6 +346,17 @@ fun SettingsSheet(
                 }
             }
         }
+    }
+
+    if (overlayPage != null) {
+        DisplayOptionsWindow(
+            page = overlayPage,
+            state = state,
+            actions = actions,
+            onOpen = { pageName = it.name },
+            onBack = { pageName = overlayPage.parent?.name },
+            onClose = { pageName = SettingsPage.INTERFACE.name }
+        )
     }
 
     if (confirmLogout) {
@@ -384,6 +396,9 @@ private val SettingsPage.titleRes: Int
         SettingsPage.EQUALIZER -> R.string.settings_equalizer
         SettingsPage.TASTES -> R.string.settings_tastes_title
         SettingsPage.SOUND -> R.string.settings_sound_quality
+        SettingsPage.SCALE_INSETS -> R.string.interface_scale_insets
+        SettingsPage.SAFE_ZONE -> R.string.settings_safe_zone_title
+        SettingsPage.UI_SCALE -> R.string.settings_ui_scale_title
     }
 
 private val SettingsPage.icon: ImageVector
@@ -396,6 +411,7 @@ private val SettingsPage.icon: ImageVector
         SettingsPage.EQUALIZER -> Icons.Rounded.Equalizer
         SettingsPage.TASTES -> Icons.Rounded.AutoAwesome
         SettingsPage.SOUND -> Icons.Rounded.GraphicEq
+        SettingsPage.SCALE_INSETS, SettingsPage.UI_SCALE, SettingsPage.SAFE_ZONE -> Icons.Rounded.AspectRatio
     }
 
 /** The actions a page uses, with the ones that need the sheet (confirmations, closing) wired to it. */
@@ -427,7 +443,7 @@ private fun playbackSummary(state: SettingsUiState): String {
 @Composable
 private fun interfaceSummary(state: SettingsUiState): String {
     val open = stringResource(
-        when (state.startPage) {
+        when (if (state.carOnlyMode) StartPage.CAR else state.startPage) {
             StartPage.LAST -> R.string.settings_open_last
             StartPage.WAVE -> R.string.settings_open_wave
             StartPage.CAR -> R.string.settings_open_car
@@ -534,7 +550,8 @@ private fun ColumnScope.SettingsPageContent(page: SettingsPage, state: SettingsU
                 onOpen(SettingsPage.TASTES)
             }
         )
-        SettingsPage.INTERFACE -> InterfacePage(state, actions)
+        SettingsPage.INTERFACE, SettingsPage.SCALE_INSETS, SettingsPage.UI_SCALE, SettingsPage.SAFE_ZONE ->
+            InterfacePage(state, actions) { onOpen(SettingsPage.SCALE_INSETS) }
         SettingsPage.ABOUT -> AboutPage(state, actions, onSupport = { onOpen(SettingsPage.SUPPORT) })
         SettingsPage.SUPPORT -> SupportPage()
         SettingsPage.EQUALIZER -> EqualizerPage(
@@ -621,6 +638,7 @@ private fun ColumnScope.PlaybackPage(
         else -> AutoStartMode.OFF
     }
     val autoStartEnabled = activeAutoStartMode != AutoStartMode.OFF
+    VoiceSectionAnchor(VoicePage.LAUNCH)
     SettingsGroup(stringResource(R.string.settings_g_start)) {
         SegmentedRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.settings_start_music)) {
             HiFiSegmented(
@@ -650,6 +668,7 @@ private fun ColumnScope.PlaybackPage(
         SwitchRow(Icons.Rounded.PowerSettingsNew, stringResource(R.string.settings_pause_hu_sleep), stringResource(R.string.settings_pause_hu_sleep_desc), state.pauseOnHeadUnitSleep, actions.onPauseOnHeadUnitSleepChange)
     }
     if (autoStartEnabled) SettingsNote(stringResource(R.string.settings_autostart_note))
+    VoiceSectionAnchor(VoicePage.CONTENT)
     SettingsGroup(stringResource(R.string.settings_g_content)) {
         SwitchRow(Icons.Rounded.Explicit, stringResource(R.string.settings_explicit), stringResource(R.string.settings_explicit_hint), state.skipExplicit, actions.onSkipExplicitChange)
         SwitchRow(Icons.Rounded.AutoAwesome, stringResource(R.string.settings_skip_ai), stringResource(R.string.settings_skip_ai_hint), state.skipAi, actions.onSkipAiChange)
@@ -675,6 +694,7 @@ private fun ColumnScope.PlaybackPage(
     }
     SettingsNote(stringResource(R.string.settings_skip_ai_note))
     SettingsNote(stringResource(R.string.settings_wave_tuning_note))
+    VoiceSectionAnchor(VoicePage.RESERVE)
     SettingsGroup(stringResource(R.string.settings_group_reserve)) {
         val palette = HiFi.palette
         SwitchRow(Icons.Rounded.Timeline, stringResource(R.string.settings_smooth), stringResource(R.string.settings_smooth_hint), state.smoothPlayback, actions.onSmoothPlaybackChange)
@@ -700,6 +720,7 @@ private fun ColumnScope.PlaybackPage(
             )
         }
     }
+    VoiceSectionAnchor(VoicePage.DOWNLOADS, VoicePage.STORAGE)
     SettingsGroup(stringResource(R.string.settings_group_downloads)) {
         val palette = HiFi.palette
         SwitchRow(Icons.Rounded.Download, stringResource(R.string.settings_auto_download), stringResource(R.string.settings_auto_download_hint), state.autoDownload, actions.onAutoDownloadChange)
@@ -751,42 +772,55 @@ private fun ColumnScope.PlaybackPage(
 }
 
 @Composable
-private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsActions) {
-    SettingsGroup(stringResource(R.string.settings_bottom_menu)) {
-        SwitchRow(Icons.Rounded.DirectionsCar, stringResource(R.string.settings_hide_car), stringResource(R.string.settings_hide_car_hint), state.hideCarTab, actions.onHideCarTabChange)
+private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsActions, onDisplayOptions: () -> Unit) {
+    val carOnly = state.carOnlyMode
+    val voiceOverlays = LocalVoiceOverlays.current
+    var manualUndo by remember(state.profileKey) { mutableStateOf(false) }
+    val undoVisible = manualUndo || voiceOverlays?.undoTab == true
+    androidx.compose.runtime.DisposableEffect(voiceOverlays) {
+        onDispose { voiceOverlays?.undoTab = false }
     }
-    SettingsGroup(stringResource(R.string.settings_g_start)) {
-        RadioListRow(
-            icon = Icons.Rounded.Home,
-            title = stringResource(R.string.settings_open_page),
-            options = listOf(
-                stringResource(R.string.settings_open_last) to stringResource(R.string.settings_open_last_hint),
-                stringResource(R.string.settings_open_wave) to null,
-                stringResource(R.string.settings_open_car) to stringResource(R.string.settings_open_car_hint)
-            ),
-            selectedIndex = state.startPage.ordinal,
-            onSelect = { actions.onStartPageChange(StartPage.entries[it]) }
-        )
-    }
-    SettingsGroup(stringResource(R.string.settings_g_player)) {
-        SegmentedRow(Icons.Rounded.Waves, stringResource(R.string.settings_mini_on_wave)) {
+    SettingsGroup(null) {
+        SegmentedRow(Icons.Rounded.Dashboard, stringResource(R.string.interface_mode)) {
             HiFiSegmented(
-                options = listOf(
-                    stringResource(R.string.settings_mini_always),
-                    stringResource(R.string.settings_mini_portrait),
-                    stringResource(R.string.settings_mini_landscape)
-                ),
-                selectedIndex = state.miniOnWave.ordinal,
-                onSelect = { actions.onMiniOnWaveChange(MiniOnWave.entries[it]) },
-                fontSize = 13.sp
+                options = listOf(stringResource(R.string.interface_classic), stringResource(R.string.settings_group_car)),
+                selectedIndex = if (carOnly) 1 else 0,
+                onSelect = { actions.onCarOnlyModeChange(it == 1) }
             )
-            Spacer(Modifier.heightIn(min = 10.dp))
-            SettingsHint(stringResource(R.string.settings_mini_on_wave_hint))
+            Spacer(Modifier.height(8.dp))
+            SettingsHint(
+                stringResource(
+                    when {
+                        carOnly -> R.string.interface_car_only_desc
+                        state.hideCarTab -> R.string.interface_car_hidden
+                        undoVisible -> R.string.interface_car_restored
+                        else -> R.string.interface_classic_desc
+                    }
+                )
+            )
+            if (!carOnly && (state.hideCarTab || undoVisible)) {
+                TextButton(onClick = {
+                    manualUndo = state.hideCarTab
+                    voiceOverlays?.undoTab = false
+                    actions.onHideCarTabChange(!state.hideCarTab)
+                }) {
+                    Text(
+                        stringResource(if (state.hideCarTab) R.string.interface_show_car else R.string.interface_undo_show_car),
+                        color = HiFi.palette.textPrimary
+                    )
+                }
+            }
         }
-        SwitchRow(Icons.Rounded.MusicNote, stringResource(R.string.settings_expand_player), stringResource(R.string.settings_expand_player_hint), state.expandPlayerOnPlay, actions.onExpandPlayerChange)
-        SwitchRow(Icons.Rounded.SwipeLeft, stringResource(R.string.settings_swipe_close), stringResource(R.string.settings_swipe_close_hint), state.swipeToCloseMiniPlayer, actions.onSwipeToCloseChange)
     }
+    VoiceSectionAnchor(VoicePage.LAYOUT)
     SettingsGroup(stringResource(R.string.settings_group_car)) {
+        SwitchRow(
+            Icons.Rounded.Dashboard,
+            stringResource(R.string.interface_sources),
+            stringResource(R.string.interface_sources_hint),
+            state.carSourceBar,
+            actions.onCarSourceBarChange
+        )
         SegmentedRow(Icons.Rounded.DirectionsCar, stringResource(R.string.settings_steering)) {
             HiFiSegmented(
                 options = listOf(stringResource(R.string.settings_steering_left_short), stringResource(R.string.settings_steering_right_short)),
@@ -809,11 +843,11 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
                 fontSize = 13.sp
             )
             Spacer(Modifier.heightIn(min = 10.dp))
-            SettingsHint(stringResource(R.string.settings_car_under_hint))
+            SettingsHint(stringResource(R.string.interface_car_under_hint))
         }
         // Only where three columns can be at all: a flat head unit, not a phone or a tablet
-        val window = currentWindowSizeDp()
-        if (carWidePossible(maxOf(window.widthDp, window.heightDp).dp, minOf(window.widthDp, window.heightDp).dp)) {
+        val window = carAvailableWindowDp()
+        if (carWidePossible(window.widthDp.dp, window.heightDp.dp, com.korenskoy.yandexmusic.utils.LocalInterfaceScale.current)) {
             SegmentedRow(Icons.Rounded.ViewColumn, stringResource(R.string.settings_car_layout)) {
                 HiFiSegmented(
                     options = listOf(
@@ -830,8 +864,11 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
             }
         }
     }
+    ClassicSettings(state, actions)
     // Beside the car: the microphone of "В авто" is where it is asked for most
+    VoiceSectionAnchor(VoicePage.VOICE)
     VoiceSearchGroup()
+    VoiceSectionAnchor(VoicePage.THEME)
     SettingsGroup(stringResource(R.string.settings_g_look)) {
         SwitchRow(
             Icons.Rounded.Fullscreen,
@@ -841,8 +878,12 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
             actions.onFullscreenModeChange
         )
         ThemeAppearanceRow(state, actions)
-        UiScaleRow(state.uiScaleAuto, actions.onUiScaleAutoChange, state.uiScaleManual, actions.onUiScaleManualChange)
-        SafeZoneRow(state, actions)
+        SettingsRow(
+            icon = Icons.Rounded.AspectRatio,
+            title = stringResource(R.string.interface_scale_insets),
+            onClick = onDisplayOptions,
+            value = displayScaleSummary(state)
+        )
         SegmentedRow(Icons.Rounded.Animation, stringResource(R.string.settings_animations)) {
             HiFiSegmented(
                 options = listOf(
@@ -861,79 +902,54 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
 }
 
 @Composable
-private fun SafeZoneRow(state: SettingsUiState, actions: SettingsActions) {
-    val palette = HiFi.palette
-    val left = state.safeInsetLeftDp
-    val right = state.safeInsetRightDp
-    val top = state.safeInsetTopDp
-    val bottom = state.safeInsetBottomDp
-    val isAuto = left == 0 && right == 0 && top == 0 && bottom == 0
-    val isLiAuto = left == 974 && right == 0 && top == 0 && bottom == 0
-
-    Column(Modifier.fillMaxWidth().padding(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconPlaque(Icons.Rounded.AspectRatio, size = 32.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.settings_safe_zone_title), color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                Text(stringResource(R.string.settings_safe_zone_desc), color = palette.textSecondary, fontSize = 13.sp, lineHeight = 17.sp)
+private fun ColumnScope.ClassicSettings(state: SettingsUiState, actions: SettingsActions) {
+    val disabled = state.carOnlyMode
+    val startPages = listOf(
+        stringResource(R.string.settings_open_last) to stringResource(R.string.settings_open_last_hint),
+        stringResource(R.string.settings_open_wave) to null,
+        stringResource(R.string.settings_open_car) to stringResource(R.string.settings_open_car_hint)
+    )
+    val miniModes = listOf(
+        stringResource(R.string.settings_mini_always),
+        stringResource(R.string.settings_mini_portrait),
+        stringResource(R.string.settings_mini_landscape)
+    )
+    SettingsGroup(stringResource(if (disabled) R.string.interface_classic_only else R.string.interface_classic_options)) {
+        if (disabled) {
+            Column(Modifier.alpha(0.55f).semantics { disabled() }) {
+                SettingsRow(Icons.Rounded.Home, stringResource(R.string.settings_open_page), null, chevron = false, inactive = true, value = startPages[state.startPage.ordinal].first)
+                SettingsRow(Icons.Rounded.Waves, stringResource(R.string.settings_mini_on_wave), null, chevron = false, inactive = true, value = miniModes[state.miniOnWave.ordinal])
+                SettingsRow(Icons.Rounded.MusicNote, stringResource(R.string.settings_expand_player), null, chevron = false, inactive = true, value = switchLabel(state.expandPlayerOnPlay))
+                SettingsRow(Icons.Rounded.SwipeLeft, stringResource(R.string.settings_swipe_close), null, chevron = false, inactive = true, value = switchLabel(state.swipeToCloseMiniPlayer))
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            HiFiFilterPill(
-                text = stringResource(R.string.settings_safe_zone_auto),
-                selected = isAuto,
-                onClick = { actions.onSafeInsetsChange(0, 0, 0, 0) }
+        } else {
+            RadioListRow(
+                icon = Icons.Rounded.Home,
+                title = stringResource(R.string.settings_open_page),
+                options = startPages,
+                selectedIndex = state.startPage.ordinal,
+                onSelect = { actions.onStartPageChange(StartPage.entries[it]) }
             )
-            HiFiFilterPill(
-                text = stringResource(R.string.settings_safe_zone_liauto),
-                selected = isLiAuto,
-                onClick = { actions.onSafeInsetsChange(974, 0, 0, 0) }
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        SafeInsetStepper(stringResource(R.string.settings_safe_zone_left, left), left) { next ->
-            actions.onSafeInsetsChange(next, right, top, bottom)
-        }
-        SafeInsetStepper(stringResource(R.string.settings_safe_zone_right, right), right) { next ->
-            actions.onSafeInsetsChange(left, next, top, bottom)
-        }
-        SafeInsetStepper(stringResource(R.string.settings_safe_zone_top, top), top) { next ->
-            actions.onSafeInsetsChange(left, right, next, bottom)
-        }
-        SafeInsetStepper(stringResource(R.string.settings_safe_zone_bottom, bottom), bottom) { next ->
-            actions.onSafeInsetsChange(left, right, top, next)
-        }
-        if (!isAuto) {
-            Spacer(Modifier.height(6.dp))
-            GlassPillButton(
-                text = stringResource(R.string.settings_safe_zone_reset),
-                onClick = { actions.onSafeInsetsChange(0, 0, 0, 0) },
-                height = 40.dp
-            )
+            SegmentedRow(Icons.Rounded.Waves, stringResource(R.string.settings_mini_on_wave)) {
+                HiFiSegmented(
+                    options = miniModes,
+                    selectedIndex = state.miniOnWave.ordinal,
+                    onSelect = { actions.onMiniOnWaveChange(MiniOnWave.entries[it]) },
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.heightIn(min = 10.dp))
+                SettingsHint(stringResource(R.string.settings_mini_on_wave_hint))
+            }
+            SwitchRow(Icons.Rounded.MusicNote, stringResource(R.string.settings_expand_player), stringResource(R.string.settings_expand_player_hint), state.expandPlayerOnPlay, actions.onExpandPlayerChange)
+            SwitchRow(Icons.Rounded.SwipeLeft, stringResource(R.string.settings_swipe_close), stringResource(R.string.settings_swipe_close_hint), state.swipeToCloseMiniPlayer, actions.onSwipeToCloseChange)
         }
     }
+    if (disabled) SettingsNote(stringResource(R.string.interface_classic_locked))
 }
 
 @Composable
-private fun SafeInsetStepper(label: String, value: Int, onChange: (Int) -> Unit) {
-    val palette = HiFi.palette
-    val step = 16
-    val max = SettingsRepository.MAX_SAFE_INSET_DP
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(label, color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        GlassPillButton("−$step", onClick = { onChange((value - step).coerceIn(0, max)) }, height = 40.dp, enabled = value > 0)
-        GlassPillButton("+$step", onClick = { onChange((value + step).coerceIn(0, max)) }, height = 40.dp, enabled = value < max)
-    }
-}
+private fun switchLabel(value: Boolean): String =
+    stringResource(if (value) R.string.interface_player_on else R.string.interface_player_off)
 
 @Composable
 private fun ThemeAppearanceRow(state: SettingsUiState, actions: SettingsActions) {
@@ -1152,18 +1168,11 @@ private fun ColumnScope.AboutPage(state: SettingsUiState, actions: SettingsActio
     }
     if (journalOpen) {
         val context = LocalContext.current
-        // Asked again on coming back from the system's screen: the hint goes once it is allowed
-        var restricted by remember { mutableStateOf(BackgroundWork.restricted(context)) }
-        LifecycleResumeEffect(Unit) {
-            restricted = BackgroundWork.restricted(context)
-            onPauseOrDispose { }
-        }
         PlaybackJournalDialog(
             state.journal,
             onShare = actions.onShareJournal,
             onClear = actions.onClearJournal,
             onDismiss = { journalOpen = false },
-            backgroundRestricted = restricted,
             onAllowBackground = {
                 runCatching { context.startActivity(BackgroundWork.settingsIntent(context)) }
                     .recoverCatching { context.startActivity(BackgroundWork.appDetailsIntent(context)) }
@@ -1229,7 +1238,7 @@ private fun RadioListRow(icon: ImageVector, title: String, options: List<Pair<St
 }
 
 @Composable
-private fun RadioMark(selected: Boolean) {
+internal fun RadioMark(selected: Boolean) {
     val palette = HiFi.palette
     Box(
         Modifier

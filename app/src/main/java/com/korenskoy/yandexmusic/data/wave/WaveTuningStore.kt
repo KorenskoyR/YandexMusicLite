@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,6 +47,22 @@ class WaveTuningStore @Inject constructor(
             if (ok) cache[accountKey] = tuning
             ok
         }
+    }
+
+    /** A prepared favorite-only shelf exists even when the player has never started a track. */
+    @Suppress("UseKtx", "ApplySharedPref")
+    internal suspend fun saveShelfArtists(accountKey: String, owners: Map<String, String>) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val key = keyFor(accountKey) + TRACK_KEY_SEPARATOR + "artists"
+            val encoded = owners.takeIf { it.isNotEmpty() }?.let { Json.encodeToString(it) }
+            if (prefs.getString(key, null) != encoded) prefs.edit().putString(key, encoded).commit()
+        }
+    }
+
+    internal suspend fun shelfArtists(accountKey: String): Map<String, String> = withContext(Dispatchers.IO) {
+        val key = keyFor(accountKey) + TRACK_KEY_SEPARATOR + "artists"
+        val encoded = prefs.getString(key, null) ?: return@withContext emptyMap()
+        runCatching { Json.decodeFromString<Map<String, String>>(encoded) }.getOrDefault(emptyMap())
     }
 
     /** Migrates provisional `temp_*` key and any per-track keys when the real Yandex UID arrives. */

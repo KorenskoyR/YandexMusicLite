@@ -36,7 +36,7 @@ class VoiceSearch @Inject constructor(
     }
 
     /** Throws on a network error, so the caller can tell "nothing found" from "no connection". */
-    suspend fun pick(phrase: String): Pick {
+    suspend fun pick(phrase: String, allowCatalogue: Boolean = true): Pick {
         val trimmed = phrase.trim()
         VoicePhrase.offline(phrase)?.let { return Pick.Offline(trimmed, it) }
         if (VoicePhrase.wave(phrase)) return Pick.Wave(trimmed)
@@ -54,7 +54,10 @@ class VoiceSearch @Inject constructor(
             }
             return if (station != null) Pick.Station(trimmed, station) else Pick.Nothing(trimmed)
         }
-        VoicePhrase.station(query, spoken.wantsRadio, radio.getBuiltinStations())?.let { return Pick.Station(query, it) }
+        if (!spoken.explicitMedia) {
+            VoicePhrase.station(query, spoken.wantsRadio, radio.getBuiltinStations())?.let { return Pick.Station(query, it) }
+        }
+        if (!allowCatalogue || spoken.wantsRadio) return Pick.Nothing(query)
         val found = search.search(query)
         val tracks = when (val best = found.best) {
             is SearchRepository.Best.Track -> (listOf(best.track) + found.tracks).distinctBy { it.idString }
@@ -80,11 +83,11 @@ class VoiceSearch @Inject constructor(
 
 /** A spoken phrase made into a search: the words of asking dropped. Pure; unit-tested. */
 object VoicePhrase {
-    data class Spoken(val query: String, val wantsRadio: Boolean)
+    data class Spoken(val query: String, val wantsRadio: Boolean, val explicitMedia: Boolean = false)
 
     /** "включи", "поставь пожалуйста", "найди мне песню" … at the start; "пожалуйста" at the end. */
     private val asking = Regex(
-        "^(?:(?:пожалуйста|алиса|окей|ок|слушай|давай|включи(?:те)?|включить|поставь(?:те)?|поставить|найди(?:те)?|найти|" +
+        "^(?:(?:пожалуйста|алиса|окей|ок|слушай|давай|включи(?:те)?|включить|поставь(?:те)?|поставить|найди(?:те)?|найти|поищи|поиск|" +
             "сыграй(?:те)?|играй|запусти(?:те)?|хочу|послушать|послушаем)[\\s,]+)+",
         RegexOption.IGNORE_CASE
     )
@@ -103,7 +106,7 @@ object VoicePhrase {
         var text = stripAsking(phrase)
         val askedForMedia = explicitMedia.containsMatchIn(text)
         text = what.replace(text, "").trim()
-        if (askedForMedia) return Spoken(text.ifEmpty { phrase.trim() }, wantsRadio = false)
+        if (askedForMedia) return Spoken(text.ifEmpty { phrase.trim() }, wantsRadio = false, explicitMedia = true)
         val wantsRadio = radioWords.containsMatchIn(text)
         text = radioWords.replace(text, "").trim()
         return Spoken(text.ifEmpty { if (wantsRadio) "" else phrase.trim() }, wantsRadio)
@@ -206,7 +209,7 @@ object VoicePhrase {
         stations.firstOrNull {
             part in stationAliases[it.id].orEmpty() || part in shortRadioAliases[it.id].orEmpty()
         }?.let { return it }
-        return stations.firstOrNull { withoutRadio(normalize(it.name)).contains(part) }
+        return stations.singleOrNull { withoutRadio(normalize(it.name)).contains(part) }
     }
 
     private fun normalize(text: String): String =

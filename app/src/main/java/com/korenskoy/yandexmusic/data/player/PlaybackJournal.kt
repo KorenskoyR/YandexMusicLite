@@ -22,13 +22,14 @@ class PlaybackJournal private constructor(
     /** How the app's previous run ended, if it ended after the given time; null when Android does not say. */
     private val exitSince: (Long) -> ProcessExit?,
     loadAsync: Boolean,
+    private val elapsed: () -> Long,
     private val streamVolumeProvider: () -> Pair<Int, Int>? = { null }
 ) {
     constructor(
         now: () -> Long = System::currentTimeMillis,
         store: JournalStore? = null,
         exitSince: (Long) -> ProcessExit? = { null }
-    ) : this(now, store, exitSince, loadAsync = false, streamVolumeProvider = { null })
+    ) : this(now, store, exitSince, loadAsync = false, elapsed = now, streamVolumeProvider = { null })
 
     @Inject
     constructor(@ApplicationContext context: Context) : this(
@@ -36,6 +37,7 @@ class PlaybackJournal private constructor(
         FileJournalStore(File(context.filesDir, FILE_NAME)),
         ProcessExits(context)::lastSince,
         loadAsync = true,
+        elapsed = android.os.SystemClock::elapsedRealtime,
         streamVolumeProvider = {
             runCatching {
                 val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
@@ -180,12 +182,26 @@ class PlaybackJournal private constructor(
         fun isOutputBlip(nowMs: Long): Boolean = cause == StopCause.OUTPUT_GONE && nowMs - atMs in 0..OUTPUT_BLIP_MS
     }
 
+    internal val focusTrace = FocusTrace(now, elapsed) { store?.requestSave(urgent = false, ::encode) }
+
+    internal fun focusReport(): String = focusTrace.report()
+
     private val events = ArrayDeque<Event>()
     private val played = ArrayDeque<Pair<Long, Long>>()
     private val _state = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
-    private var expected: Triple<StopCause, String?, Long>? = null
+    /** One request, one player callback. The ticket is never persisted or matched by timestamp. */
+    class PauseTicket internal constructor(
+        internal val cause: StopCause,
+        internal val detail: String?,
+        internal val issued: Long
+    ) {
+        internal var event: Event? = null
+    }
+
+    private var cleared = false
+    private var expected: PauseTicket? = null
     private var lastPause: Pause? = null
     private var playing = false
     private var playingSince = 0L
@@ -212,6 +228,7 @@ class PlaybackJournal private constructor(
 
     private fun mergeRestored(text: String) {
         val needsSave = synchronized(this) {
+            if (cleared) return
             val liveEvents = events.toList()
             val livePlayed = played.toList()
             events.clear()
@@ -252,8 +269,15 @@ class PlaybackJournal private constructor(
 
     /** The next pause is for [cause]: said just before the player is paused. */
     @Synchronized
-    fun expectPause(cause: StopCause, detail: String? = null) {
-        expected = Triple(cause, detail, now())
+    fun expectPause(cause: StopCause, detail: String? = null): PauseTicket {
+        val at = now()
+        // When A2DP disappeared first, a second pause will not generate another player callback.
+        // Keep the original event, but revoke its short-lived permission to restart.
+        if (lastPause?.cause == StopCause.OUTPUT_GONE && (cause.byListener || cause == StopCause.FOCUS_LOST)) {
+            lastPause = Pause(cause, at)
+        }
+        focusTrace.note(FocusEvent.PAUSE, cause = cause)
+        return PauseTicket(cause, detail, elapsed()).also { expected = it }
     }
 
     /**
@@ -262,11 +286,15 @@ class PlaybackJournal private constructor(
      */
     @Synchronized
     fun onPaused(title: String?, outputGone: Boolean = false) {
-        val said = expected?.takeIf { now() - it.third <= EXPECT_MS }
+        val said = expected?.takeIf { !outputGone && elapsed() - it.issued in 0..EXPECT_MS }
         expected = null
-        val cause = if (outputGone) StopCause.OUTPUT_GONE else said?.first ?: StopCause.UNKNOWN
+        val cause = if (outputGone) StopCause.OUTPUT_GONE else said?.cause ?: StopCause.UNKNOWN
         lastPause = Pause(cause, now())
-        record(Kind.PAUSED, title, count = cause.ordinal, detail = if (outputGone) null else said?.second)
+        focusTrace.note(FocusEvent.PAUSED, cause = cause)
+        val event = Event(now(), Kind.PAUSED, title, count = cause.ordinal, detail = said?.detail)
+        said?.event = event
+        events.addLast(event)
+        publish()
     }
 
     /** Records an explicit stop() / stopAndClear() while playing so stops by NO_PLUS or car transport are visible. */
@@ -274,6 +302,7 @@ class PlaybackJournal private constructor(
     fun recordExplicitStop(cause: StopCause, title: String?, detail: String? = null) {
         expected = null
         lastPause = Pause(cause, now())
+        focusTrace.note(FocusEvent.STOP, cause = cause)
         record(Kind.PAUSED, title, count = cause.ordinal, detail = detail)
     }
 
@@ -302,12 +331,15 @@ class PlaybackJournal private constructor(
     @Synchronized
     fun lastPause(): Pause? = lastPause
 
-    /** Adds what was learned a moment later (who took the sound) to the last pause. */
+    /** Ignore cancelled, expired, evicted or cleared pauses, including identical events in the same millisecond. */
     @Synchronized
-    fun amendLastPause(detail: String) {
-        val index = events.indexOfLast { it.kind == Kind.PAUSED }
-        if (index < 0 || events[index].detail != null) return
-        events[index] = events[index].copy(detail = detail)
+    fun amendPause(ticket: PauseTicket, detail: String) {
+        val event = ticket.event ?: return
+        if (event.detail != null || elapsed() - ticket.issued !in 0..ATTRIBUTION_MS) return
+        val index = events.indexOfFirst { it === event }
+        if (index < 0) return
+        ticket.event = null
+        events[index] = event.copy(detail = detail)
         publish()
     }
 
@@ -357,8 +389,13 @@ class PlaybackJournal private constructor(
         events.clear()
         played.clear()
         lastPause = null
+        expected = null
+        killNotice = null
+        cleared = true
+        focusTrace.clear()
         eqAnnounces = 0
-        publish()
+        publish(save = false)
+        store?.requestSave(urgent = true, ::encode)
     }
 
     private fun publish(save: Boolean = true) {
@@ -432,6 +469,7 @@ class PlaybackJournal private constructor(
             snap.events.forEach { e ->
                 appendLine(listOf("E", e.atMs, e.kind.name, e.valueMs, e.count, clean(e.title), clean(e.detail)).joinToString(SEP))
             }
+            append(focusTrace.encode())
         }
     }
 
@@ -445,6 +483,7 @@ class PlaybackJournal private constructor(
     private fun restore(text: String): Boolean {
         val lines = text.lines()
         if (lines.firstOrNull() != VERSION) return false
+        focusTrace.restore(lines)
         var wasPlaying = false
         var since = 0L
         var savedAt = 0L
@@ -491,6 +530,7 @@ class PlaybackJournal private constructor(
         private const val PLAYED_STEP_MS = 10_000L
         /** A pause said this long before the player paused is still the one meant. */
         const val EXPECT_MS = 2_000L
+        private const val ATTRIBUTION_MS = 8_000L
         const val UNDERRUN_MERGE_MS = 60_000L
         const val VOLUME_SNAPSHOT_PAUSE_MS = 60_000L
 

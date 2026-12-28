@@ -52,6 +52,34 @@ class AudioSessionAndFocusChaosTest {
     }
 
     @Test
+    fun permanentLossDuringOutputChangeCancelsBluetoothRecovery() {
+        val world = FakeWorld()
+        val policy = FocusPolicy(world)
+        world.playing = true
+        policy.onWantsToPlay(true)
+        world.playing = false
+        world.outputInterruptedRecently = true
+        policy.onFocusChange(AUDIOFOCUS_LOSS)
+        assertTrue("A disconnected output must not resume after LOSS", "pause:FOCUS_LOST" in world.actions)
+    }
+
+    @Test
+    fun reconnectMustNotTakeSoundFromAnotherPlayer() {
+        assertFalse(BluetoothAutoplayRules.canResumeBlip(
+            AudioManager.MODE_NORMAL, canStartPlayback = true, externalMusicActive = true
+        ))
+    }
+
+    @Test
+    fun sleepTimerCannotBeUndoneByBluetoothReconnect() {
+        assertFalse(BluetoothAutoplayRules.canAutoPlay(
+            isBluetooth = true, autoplayEnabled = true, canStartPlayback = true,
+            audioMode = AudioManager.MODE_NORMAL, externalMusicActive = false,
+            lastStopCause = StopCause.SLEEP_TIMER
+        ))
+    }
+
+    @Test
     fun permanentFocusLossAbandonsSessionImmediatelyForOtherPlayer() {
         val world = FakeWorld()
         val policy = FocusPolicy(world)
@@ -142,9 +170,9 @@ class AudioSessionAndFocusChaosTest {
         )
         assertTrue(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP in BluetoothAutoplay.BLUETOOTH_OUTPUTS)
 
-        assertFalse(BluetoothAutoplayRules.canResumeBlip(AudioManager.MODE_IN_CALL, canStartPlayback = true))
-        assertFalse(BluetoothAutoplayRules.canResumeBlip(AudioManager.MODE_RINGTONE, canStartPlayback = true))
-        assertTrue(BluetoothAutoplayRules.canResumeBlip(AudioManager.MODE_NORMAL, canStartPlayback = true))
+        assertFalse(BluetoothAutoplayRules.canResumeBlip(AudioManager.MODE_IN_CALL, canStartPlayback = true, externalMusicActive = false))
+        assertFalse(BluetoothAutoplayRules.canResumeBlip(AudioManager.MODE_RINGTONE, canStartPlayback = true, externalMusicActive = false))
+        assertTrue(BluetoothAutoplayRules.canResumeBlip(AudioManager.MODE_NORMAL, canStartPlayback = true, externalMusicActive = false))
 
         assertFalse(
             BluetoothAutoplayRules.canAutoPlay(

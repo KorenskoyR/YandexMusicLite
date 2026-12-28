@@ -31,13 +31,15 @@ enum class SettingsPage {
     EQUALIZER,
 
     /** Musical preferences (genres & liked artists), opened from [PLAYBACK]: Back leads there (#14). */
-    TASTES, SOUND;
+    TASTES, SOUND, SCALE_INSETS, UI_SCALE, SAFE_ZONE;
 
     /** The page a sub-page returns to; null — the root list. */
     val parent: SettingsPage?
         get() = when (this) {
             SUPPORT -> ABOUT
             EQUALIZER, TASTES, SOUND -> PLAYBACK
+            SCALE_INSETS -> INTERFACE
+            UI_SCALE, SAFE_ZONE -> SCALE_INSETS
             else -> null
         }
 }
@@ -134,7 +136,10 @@ data class SettingsUiState(
     val safeInsetRightDp: Int = 0,
     val safeInsetTopDp: Int = 0,
     val safeInsetBottomDp: Int = 0,
-    val tastes: TastesUiState = TastesUiState()
+    val tastes: TastesUiState = TastesUiState(),
+    val carOnlyMode: Boolean = false,
+    val carSourceBar: Boolean = true,
+    val profileKey: String = ""
 )
 
 /** What the settings can do. Every action has a harmless default, so previews and tests pass only what they need. */
@@ -202,5 +207,7 @@ data class SettingsActions(
     val onToggleTasteGenre: (String) -> Unit = {},
     val onToggleTasteArtist: (ArtistDto) -> Unit = {},
     val onTasteArtistQueryChange: (String) -> Unit = {},
-    val onSaveTastes: (onDone: () -> Unit) -> Unit = { it() }
+    val onSaveTastes: (onDone: () -> Unit) -> Unit = { it() },
+    val onCarOnlyModeChange: (Boolean) -> Unit = {},
+    val onCarSourceBarChange: (Boolean) -> Unit = {}
 )

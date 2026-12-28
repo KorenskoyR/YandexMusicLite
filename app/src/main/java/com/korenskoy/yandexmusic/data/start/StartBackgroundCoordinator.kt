@@ -383,7 +383,7 @@ class StartBackgroundCoordinator internal constructor(
             playbackController.get().isPlaying.filter { it }.map { Unit }
         )
 
-        override fun isPlusBlocked(): Boolean = playbackController.get().isPlusBlocked()
+        override fun isPlusBlocked(): Boolean = !playbackController.get().currentPlaybackAllowed()
 
         override fun playbackRevision(): Long = playbackController.get().playbackRequestRevision
 

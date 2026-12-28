@@ -9,8 +9,10 @@ import com.korenskoy.yandexmusic.data.cache.ValueEntity
 import com.korenskoy.yandexmusic.data.dto.AlbumDto
 import com.korenskoy.yandexmusic.data.dto.AlbumKind
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.history.ListeningSync
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.domain.model.UserAccount
+import com.korenskoy.yandexmusic.domain.repository.AccountSession
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -21,6 +23,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
@@ -48,6 +51,7 @@ class SavedCollectionsTest {
     private var serverDown = false
     private var albumIds = listOf(5, 6)
     private var likeRefused = false
+    private var albumReply: ((Request) -> String?)? = null
     private var partStatus = 200
     private var conditionalStatus = 200
     private val requestedRevisions = mutableListOf<String?>()
@@ -60,6 +64,9 @@ class SavedCollectionsTest {
         if (path == "/users/$ME/likes/tracks") requestedRevisions += request.url.queryParameter("if-modified-since-revision")
         requested += path + (rich?.let { "?rich=$it" } ?: "")
         request.body?.let { body -> posted += Buffer().also(body::writeTo).readUtf8() }
+        if (path.startsWith("/users/$ME/likes/albums") || path == "/non-music/bookshelf/liked") {
+            albumReply?.invoke(request)?.let { return@Interceptor respond(chain, 200, it) }
+        }
         when {
             serverDown -> respond(chain, 503, """{"error":{"name":"unavailable","message":""}}""")
             path == "/users/$ME/likes/tracks" && request.url.queryParameter("if-modified-since-revision") != null &&
@@ -94,12 +101,12 @@ class SavedCollectionsTest {
         .body(body.toResponseBody("application/json".toMediaType()))
         .build()
 
-    private val api = Retrofit.Builder()
+    private val retrofit = Retrofit.Builder()
         .baseUrl("https://api.music.yandex.net/")
         .client(OkHttpClient.Builder().addInterceptor(server).build())
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
-        .create(YandexMusicApi::class.java)
+    private val api = retrofit.create(YandexMusicApi::class.java)
 
     private val cache = PlaylistCacheManager(ApplicationProvider.getApplicationContext(), json)
     private val auth = FakeAuth(UserAccount(uid = ME, login = "saved_" + System.nanoTime(), token = "token"))
@@ -146,6 +153,185 @@ class SavedCollectionsTest {
         assertTrue(library.likesSyncFailed.value)
         assertEquals(listOf("/users/$ME/likes/tracks"), requested)
         assertEquals(setOf("100"), library.likedIds.value)
+    }
+
+    private fun albumsWithShelf(): LikedAlbumsRepository {
+        val account = requireNotNull(auth.getActiveAccount())
+        auth.saveOrUpdateAccount(account.copy(hasPlus = true, plusCheckedAt = System.currentTimeMillis()))
+        val sync = ListeningSync(retrofit, auth, ApplicationProvider.getApplicationContext())
+        return LikedAlbumsRepository(api, auth, library, cache, sync)
+    }
+
+    @Test
+    fun albumSyncRetainsBookAndPodcastKindsWhenRichAlbumsAreIncomplete() = runBlocking {
+        val albums = albumsWithShelf()
+        albumReply = { request ->
+            when {
+                request.url.encodedPath == "/non-music/bookshelf/liked" -> """{"result":{"entities":[
+                    {"album":{"id":5,"title":"Book","type":"audiobook"}},
+                    {"album":{"id":6,"title":"Show","type":"podcast"}},
+                    {"album":{"id":7,"title":"Shelf only","type":"audiobook"}}
+                ],"pager":{"total":3}}}"""
+                request.url.queryParameter("rich") == "true" ->
+                    """{"result":[{"id":5,"album":{"id":5,"title":"Book"}},{"id":6}]}"""
+                else -> null
+            }
+        }
+        assertTrue(albums.refresh())
+        assertEquals(listOf("7", "5", "6"), albums.albums.value.map { it.idString })
+        assertEquals(listOf(AlbumKind.BOOK, AlbumKind.BOOK, AlbumKind.PODCAST), albums.albums.value.map { it.kind })
+        val restored = albumsWithShelf()
+        restored.loadCached()
+        assertEquals(albums.albums.value, restored.albums.value)
+        assertFalse(restored.refresh())
+        assertTrue(library.likedParts.value.isEmpty())
+    }
+
+    @Test
+    fun albumSyncAppliesTypeFromShelfEvenWithUnchangedAlbumIds() = runBlocking {
+        val albums = albumsWithShelf()
+        var entities = "[]"
+        albumReply = { request ->
+            if (request.url.encodedPath == "/non-music/bookshelf/liked") """{"result":{"entities":$entities}}""" else null
+        }
+        assertTrue(albums.refresh())
+        assertEquals(AlbumKind.MUSIC, albums.albums.value.first().kind)
+        entities = """[{"album":{"id":5,"type":"audiobook","title":"Book"}}]"""
+        assertTrue(albums.refresh())
+        assertEquals(AlbumKind.BOOK, albums.albums.value.first().kind)
+        assertEquals(1, requested.count { it.endsWith("likes/albums?rich=true") })
+        entities = "[]"
+        assertFalse(albums.refresh())
+        assertEquals(AlbumKind.BOOK, albums.albums.value.first().kind)
+        albumIds = listOf(6)
+        assertTrue(albums.refresh())
+        assertEquals(listOf("6"), albums.albums.value.map { it.idString })
+    }
+
+    @Test
+    fun aMissingShelfCannotConfirmRemovalOfAShowListedInBothFeeds() = runBlocking {
+        val albums = albumsWithShelf()
+        var shelf = """{"result":{"entities":[{"album":{"id":"5","title":"Show","type":"podcast"}}]}}"""
+        albumReply = { request -> if (request.url.encodedPath == "/non-music/bookshelf/liked") shelf else null }
+        assertTrue(albums.refresh())
+        assertEquals(listOf(AlbumKind.PODCAST, AlbumKind.MUSIC), albums.albums.value.map { it.kind })
+
+        albumIds = listOf(8)
+        shelf = """{"error":{"name":"unavailable"}}"""
+        assertTrue(albums.refresh())
+        assertEquals(listOf("5", "8"), albums.albums.value.map { it.idString })
+        val restored = albumsWithShelf()
+        restored.loadCached()
+        assertEquals(albums.albums.value, restored.albums.value)
+        assertFalse(restored.refresh())
+
+        shelf = """{"result":{"entities":[]}}"""
+        assertTrue(restored.refresh())
+        assertEquals(listOf("8"), restored.albums.value.map { it.idString })
+        assertFalse(restored.refresh())
+    }
+
+    @Test
+    fun oneIncompleteShelfEntryCannotEraseAnotherBookOnRefresh() = runBlocking {
+        val albums = albumsWithShelf()
+        val show = """{"album":{"id":7,"title":"Show","type":"podcast"}}"""
+        var other = """{"album":{"id":9,"title":"Book","type":"audiobook"}}"""
+        albumReply = { request ->
+            if (request.url.encodedPath == "/non-music/bookshelf/liked")
+                """{"result":{"entities":[$show,$other]}}""" else null
+        }
+        assertTrue(albums.refresh())
+        val initial = albums.albums.value
+        assertEquals(listOf("7", "9", "5", "6"), initial.map { it.idString })
+        for (incomplete in listOf("{}", """{"album":{"id":9}}""", """{"album":{"type":"audiobook","id":""}}""")) {
+            other = incomplete
+            assertFalse(albums.refresh())
+            assertEquals(initial, albums.albums.value)
+        }
+        other = """{"album":{"id":11,"title":"New book","type":"audiobook"}},{}"""
+        assertTrue(albums.refresh())
+        assertEquals(listOf("7", "11", "9", "5", "6"), albums.albums.value.map { it.idString })
+        other = """{"track":{"id":99,"type":"podcast-episode"}}"""
+        assertTrue(albums.refresh())
+        assertEquals(listOf("7", "5", "6"), albums.albums.value.map { it.idString })
+    }
+
+    @Test
+    fun albumSyncPinsSessionForBothListsAndHeartChanges() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        val tagged = mutableListOf<String?>()
+        albumReply = { request ->
+            tagged += request.tag(AccountSession::class.java)?.takeIf { it.current() }?.uid
+            null
+        }
+        assertTrue(albums.refresh())
+        val book = AlbumDto(JsonPrimitive(7), "Book", type = "audiobook")
+        albums.setLiked(book, true)
+        albums.setLiked(book, false)
+        assertEquals(List(4) { ME }, tagged)
+    }
+
+    @Test
+    fun albumSyncIgnoresDelayedListFromPreviousSessionWithSameFolder() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        assertTrue(albums.refresh())
+        val original = albums.albums.value
+        albumIds = listOf(7)
+        albumReply = { request ->
+            if (request.url.queryParameter("rich") == "true") auth.sessionGeneration++
+            null
+        }
+        assertFalse(albums.refresh())
+        assertEquals(original, albums.albums.value)
+        assertEquals(original, cache.loadLikedAlbums(requireNotNull(auth.getActiveAccount()).folderName))
+    }
+
+    @Test
+    fun albumSyncIgnoresDelayedHeartFromPreviousSessionWithSameFolder() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        assertTrue(albums.refresh())
+        val original = albums.albums.value
+        albumReply = { auth.sessionGeneration++; null }
+        val book = AlbumDto(JsonPrimitive(7), "Book", type = "audiobook")
+        val failure = runCatching { albums.setLiked(book, true) }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+        assertEquals(original, albums.albums.value)
+        assertEquals(original, cache.loadLikedAlbums(requireNotNull(auth.getActiveAccount()).folderName))
+    }
+
+    @Test
+    fun albumSyncRejectsErrorWithResultWithoutReplacingTheCollection() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        assertTrue(albums.refresh())
+        val original = albums.albums.value
+        albumIds = listOf(7)
+        for (rich in listOf("false", "true")) {
+            albumReply = { request ->
+                if (request.url.queryParameter("rich") == rich) """{"error":{"name":"refused"},"result":[]}""" else null
+            }
+            assertFalse(albums.refresh())
+            assertEquals(original, albums.albums.value)
+        }
+    }
+
+    @Test
+    fun albumSyncExplicitFalseDoesNotConfirmAddingOrRemovingAHeart() = runBlocking {
+        val albums = LikedAlbumsRepository(api, auth, library, cache)
+        assertTrue(albums.refresh())
+        val original = albums.albums.value
+        val book = AlbumDto(JsonPrimitive(7), "Book", type = "audiobook")
+        val refusals = listOf(
+            """{"result":false}""",
+            """{"error":{"name":"refused"},"result":"ok"}""",
+            """{"result":{"success":false}}""",
+            """{"result":null}"""
+        )
+        for (body in refusals) {
+            albumReply = { body }
+            assertTrue(runCatching { albums.setLiked(book, true) }.exceptionOrNull() is java.io.IOException)
+            assertTrue(runCatching { albums.setLiked(original.first(), false) }.exceptionOrNull() is java.io.IOException)
+            assertEquals(original, albums.albums.value)
+        }
     }
 
     @Test
@@ -402,6 +588,7 @@ class SavedCollectionsTest {
     }
 
     private class FakeAuth(account: UserAccount) : AuthRepository {
+        @Volatile override var sessionGeneration = 0L
         override val activeAccount = MutableStateFlow<UserAccount?>(account)
         override val allAccounts = MutableStateFlow(listOf(account))
         override val defaultAccountUid = MutableStateFlow<String?>(null)

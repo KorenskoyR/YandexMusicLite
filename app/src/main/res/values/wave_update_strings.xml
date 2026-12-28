@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wave_shake_action">Встряхнуть</string>
+    <string name="wave_shake_pending">Подбираем треки…</string>
+    <string name="wave_shake_hint">Текущий трек доиграет. Дальше — новая подборка.</string>
+    <string name="wave_shake_inactive_hint">Обновим подборку к следующему запуску волны.</string>
+    <string name="wave_favorite_artists_only">Только любимые исполнители</string>
+    <string name="wave_favorite_artists_note">Из раздела «Популярное» у каждого</string>
+    <string name="wave_favorite_artists_hint">Трек доиграет. Дальше — любимые исполнители.</string>
+    <string name="wave_favorite_artists_back">Обычные настройки волны сохранятся. Чтобы вернуться к ним, выключите фильтр.</string>
+    <string name="wave_next_songs">Дальше в волне</string>
+    <string name="wave_updated_playing">Волна обновлена. Текущий трек доиграет</string>
+    <string name="wave_updated_ready">Волна обновлена. Включите её, когда захотите</string>
+    <string name="wave_updated_failure">Не удалось обновить волну. Сохранена прежняя подборка</string>
+    <string name="wave_style_failure">Стиль не изменён. Сохранена прежняя подборка</string>
+    <string name="wave_artists_empty">Отметьте исполнителя сердцем на его странице</string>
+    <string name="wave_artists_unavailable">Нет доступных песен любимых исполнителей</string>
+    <string name="wave_artists_child">Для детской волны доступны только детские рекомендации</string>
+    <string name="wave_artists_error">Не удалось получить песни любимых исполнителей. Попробуйте ещё раз</string>
+    <string name="wave_refresh_offline">Для обновления волны нужна сеть. Очередь сохранена</string>
+    <string name="wave_filters_no_songs">В очереди нет треков, подходящих под настройки содержания</string>
+    <string name="player_reserved_network_required">Для продолжения нужна сеть. Очередь сохранена</string>
+    <string name="player_reserve_cleanup_failure">Часть кэша не удалось удалить. Проверьте накопитель</string>
+    <string name="player_reserve_cleanup_done">Кэш очищен. Очередь сохранена</string>
+    <string name="player_cannot_play_song">Не удалось воспроизвести «%1$s»</string>
+</resources>

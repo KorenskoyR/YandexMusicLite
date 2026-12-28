@@ -318,6 +318,32 @@ class LibraryRepository @Inject constructor(
     fun dislike(track: TrackDetailsDto, onDone: (Boolean) -> Unit = {}) =
         mutate(track, PendingReaction.Kind.DISLIKE, onDone)
 
+    /** Undo never implies a like. The server must actually show this dislike for the same account. */
+    internal suspend fun removeDislike(track: TrackDetailsDto): Boolean {
+        if (track.isRadio || track.isLocal || track.isSpoken) return false
+        val id = track.idString.takeIf { it.isNotBlank() } ?: return false
+        val login = session() ?: return false
+        return try {
+            likeMutationMutex.withLock {
+                fun current() = login.current() && !changes.containsKey(id)
+                if (!current() || pendingMutex.withLock { pending(login).any { it.trackId == id } }) return@withLock false
+                val response = api.getReactionState(login.uid, "dislikes", login)
+                val state = response.result?.takeIf { response.error == null } ?: return@withLock false
+                val owner = (state.library?.uid ?: state.uid) as? JsonPrimitive
+                if (owner != null && owner.contentOrNull != login.uid) return@withLock false
+                if (!current() || state.allTracks.none { it.idString == id }) return@withLock false
+                val removed = api.removeDislikeTrack(login.uid, id, login)
+                current() && removed.result != null && removed.error == null
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: HttpException) {
+            false
+        } catch (_: kotlinx.serialization.SerializationException) {
+            false
+        }
+    }
+
     /** Record taps in order before waiting for the network. A later tap may replace an in-flight one. */
     private fun mutate(track: TrackDetailsDto, kind: PendingReaction.Kind, onDone: (Boolean) -> Unit) {
         val login = session() ?: return onDone(false)

@@ -23,6 +23,7 @@ import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
+import com.korenskoy.yandexmusic.domain.repository.SafeInsets
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -256,6 +257,30 @@ class SettingsRepositoryImpl(
         }
     }
 
+    private val carModePref = profileBool("car_only_mode", false)
+    override val carOnlyMode = carModePref.first
+    override suspend fun setCarOnlyMode(enabled: Boolean) = carModePref.second(enabled)
+    private val carBarPref = profileBool("car_source_bar", true)
+    override val carSourceBar = carBarPref.first
+    override suspend fun setCarSourceBar(enabled: Boolean) = carBarPref.second(enabled)
+
+    // One DataStore snapshot per profile. Combining independent flows can show another user's navigation.
+    override val navigation = activeUidFlow.flatMapLatest { uid ->
+        ensureMigrated(uid)
+        val prefix = profilePrefix(uid)
+        context.dataStore.data.map { prefs ->
+            com.korenskoy.yandexmusic.domain.repository.ProfileNavigation(
+                uid = uid,
+                carOnly = prefs[booleanPreferencesKey(prefix + "car_only_mode")] ?: false,
+                hiddenCarTab = prefs[booleanPreferencesKey(prefix + "hide_car_tab")] ?: false,
+                sourceBar = prefs[booleanPreferencesKey(prefix + "car_source_bar")] ?: true,
+                start = StartPage.entries.firstOrNull { it.name == prefs[stringPreferencesKey(prefix + "start_page")] }
+                    ?: StartPage.WAVE,
+                last = prefs[stringPreferencesKey(prefix + "last_tab")]
+            )
+        }
+    }
+
     private val hideCarTabPref = profileBool("hide_car_tab", false)
     override val hideCarTab = hideCarTabPref.first
     override suspend fun setHideCarTab(enabled: Boolean) = hideCarTabPref.second(enabled)
@@ -422,6 +447,29 @@ class SettingsRepositoryImpl(
     override val safeInsetBottomDp = safeBottomPref.first
     override suspend fun setSafeInsetBottomDp(dp: Int) = safeBottomPref.second(dp)
 
+    override val safeInsets: Flow<SafeInsets> = profileFlow { prefs, prefix ->
+        SafeInsets(
+            left = prefs[intPreferencesKey(prefix + "safe_inset_left_dp")] ?: 0,
+            right = prefs[intPreferencesKey(prefix + "safe_inset_right_dp")] ?: 0,
+            top = prefs[intPreferencesKey(prefix + "safe_inset_top_dp")] ?: 0,
+            bottom = prefs[intPreferencesKey(prefix + "safe_inset_bottom_dp")] ?: 0
+        ).clamped()
+    }.distinctUntilChanged()
+
+    override suspend fun setSafeInsets(value: SafeInsets) {
+        val uid = currentUid()
+        ensureMigrated(uid)
+        val prefix = profilePrefix(uid)
+        val insets = value.clamped()
+        context.dataStore.edit { prefs ->
+            if (currentUid() != uid) return@edit
+            prefs[intPreferencesKey(prefix + "safe_inset_left_dp")] = insets.left
+            prefs[intPreferencesKey(prefix + "safe_inset_right_dp")] = insets.right
+            prefs[intPreferencesKey(prefix + "safe_inset_top_dp")] = insets.top
+            prefs[intPreferencesKey(prefix + "safe_inset_bottom_dp")] = insets.bottom
+        }
+    }
+
     override val preferredGenres: Flow<Set<String>> = profileFlow { prefs, prefix ->
         prefs[stringSetPreferencesKey(prefix + "preferred_genres")] ?: emptySet()
     }
@@ -524,7 +572,7 @@ class SettingsRepositoryImpl(
             "compatible_sound", "hide_car_tab", "economy_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
             "normalize_volume", "bluetooth_autoplay", "auto_start_with_device", "skip_explicit",
             "skip_ai", "smooth_playback", "fullscreen_mode", "pause_on_hu_sleep",
-            "shuffle_pinned", "censor_bypass_enabled"
+            "shuffle_pinned", "censor_bypass_enabled", "car_only_mode", "car_source_bar"
         )
         val PROFILE_INT_KEYS = listOf(
             "road_reserve_mb", "crossfade_seconds", "theme_light_minutes", "theme_dark_minutes",

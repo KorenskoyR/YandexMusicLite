@@ -23,6 +23,17 @@ internal class AuthEntry(phoneSelected: Boolean = false) {
         return page(route == WebViewSupport.Route.ISOLATED, check)
     }
 
+    fun openInitialPage(route: WebViewSupport.Route, codeAvailable: Boolean, check: () -> WebViewSupport.State) {
+        if (route == WebViewSupport.Route.INLINE) {
+            selectPage(route, check)
+            if (step == Step.Unavailable && codeAvailable) phone()
+        } else if (codeAvailable) {
+            phone()
+        } else {
+            selectPage(route, check)
+        }
+    }
+
     fun phone() { step = Step.Phone }
     fun back() { step = Step.Choose }
 

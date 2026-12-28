@@ -38,6 +38,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +89,32 @@ object HiFiDialogDefaults {
 
 enum class HiFiDialogActionKind { Primary, Danger, Quiet }
 
+internal val LocalDialogGroup = staticCompositionLocalOf<DialogGroup?> { null }
+internal val LocalReplacingDialog = compositionLocalOf { false }
+
+/** Mark a same-frame dialog swap, independently of the order in which effects are disposed.
+ * Each theme owns its markers. No Android windows or contexts are retained. */
+internal class DialogGroup {
+    private val open = linkedSetOf<Any>()
+
+    @Composable
+    fun replacement(): State<Boolean?> {
+        val prior = remember(this) { open.lastOrNull() }
+        val replaces = remember(this) { mutableStateOf<Boolean?>(if (prior == null) false else null) }
+        DisposableEffect(this) {
+            val marker = Any()
+            open.add(marker)
+            onDispose { open.remove(marker) }
+        }
+        // At commit all additions and removals are complete. A nested window leaves its parent
+        // registered and keeps its normal entrance, even if the parent closes at a later time.
+        if (prior != null) SideEffect {
+            if (replaces.value == null) replaces.value = prior !in open
+        }
+        return replaces
+    }
+}
+
 /**
  * A window over the app that keeps the app's own scale. A dialog is a separate window: Compose gives it the
  * system's density, so "Масштаб интерфейса" (the app's density) did not reach it — on a head unit that
@@ -98,9 +130,11 @@ fun AppDialog(
     val appDensity = LocalDensity.current
     val appScale = LocalInterfaceScale.current
     val extraInsets = LocalExtraSafeInsets.current
+    val replacement = LocalDialogGroup.current?.replacement()
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
         SyncDialogWindowSystemBars()
         CompositionLocalProvider(
+            LocalReplacingDialog provides (replacement?.value == true),
             LocalDensity provides appDensity,
             LocalInterfaceScale provides appScale,
             LocalExtraSafeInsets provides extraInsets

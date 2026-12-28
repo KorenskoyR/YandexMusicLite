@@ -72,9 +72,14 @@ class NewPlaybackRulesTest {
     }
 
     @Test
-    fun aQueueOfOnlySkippedTracksStillPlays() {
+    fun allFilteredTracksStopAutomaticPlaybackWithoutLeakingThroughRepeatOrPreview() {
         val queue = listOf(t("a", explicit = true), t("b", explicit = true))
-        assertEquals(NextAction.PlayIndex(1), PlaybackQueue.nextAction(queue, 0, PlaylistSource.LIBRARY) { it.isExplicit })
+        assertEquals(NextAction.Stop, PlaybackQueue.nextAction(queue, 0, PlaylistSource.LIBRARY) { it.isExplicit })
+        assertEquals(NextAction.FetchMoreWave, PlaybackQueue.nextAction(queue, 0, PlaylistSource.VIBE) { it.isExplicit })
+        for (repeat in com.korenskoy.yandexmusic.domain.model.RepeatMode.entries) {
+            assertEquals(NextAction.Stop, PlaybackQueue.nextActionForRepeat(queue, 0, PlaylistSource.LIBRARY, repeat, true) { it.isExplicit })
+            assertTrue(PlaybackQueue.upcoming(queue, 0, PlaylistSource.LIBRARY, 10, repeat) { it.isExplicit }.isEmpty())
+        }
     }
 
     @Test

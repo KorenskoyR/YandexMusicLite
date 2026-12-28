@@ -18,7 +18,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Log
 import android.app.Activity
 import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.Context
 import androidx.core.content.FileProvider
@@ -26,8 +25,10 @@ import java.io.File
 import kotlinx.coroutines.withContext
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -60,12 +61,45 @@ import com.korenskoy.yandexmusic.domain.model.StartMusic
 import com.korenskoy.yandexmusic.domain.model.StartPage
 import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
+import com.korenskoy.yandexmusic.domain.repository.SafeInsets
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.presentation.main.components.SettingsUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+// Sharing can outlive a settings window. Every window uses the same export lifecycle.
+private val journalExports = JournalExports()
+
+internal fun journalChooser(context: Context, summary: String, file: File?): Intent {
+    val streamUri = file?.let {
+        runCatching { FileProvider.getUriForFile(context, "${context.packageName}.update_provider", it) }.getOrNull()
+    }
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, summary)
+    if (streamUri != null) {
+        send.putExtra(Intent.EXTRA_STREAM, streamUri)
+        send.clipData = ClipData.newRawUri("Playback journal", streamUri)
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return Intent.createChooser(send, null).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (streamUri != null) {
+            clipData = send.clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+}
+
+internal fun openJournalChooser(context: Context, chooser: Intent): Boolean = try {
+    context.startActivity(chooser)
+    true
+} catch (_: Exception) {
+    Log.w("SettingsViewModel", "Journal share sheet unavailable")
+    false
+}
 
 /**
  * The settings: one [state] for the sheet and one function per change. The account, update and crash
@@ -113,7 +147,6 @@ class SettingsViewModel @Inject constructor(
     private val censorRefreshing = MutableStateFlow(false)
     private val tastesState = MutableStateFlow(TastesUiState())
     private var tasteSearchJob: Job? = null
-    private data class SafeInsets(val left: Int = 0, val right: Int = 0, val top: Int = 0, val bottom: Int = 0)
     private data class Look(
         val startPage: StartPage,
         val expand: Boolean,
@@ -172,20 +205,13 @@ class SettingsViewModel @Inject constructor(
         s.copy(censorEnabled = censorEnabled, censorTrackCount = censorCount, censorRefreshing = refreshing)
     }
 
-    private val safeInsetsFlow: Flow<SafeInsets> = combine(
-        settings.safeInsetLeftDp,
-        settings.safeInsetRightDp,
-        settings.safeInsetTopDp,
-        settings.safeInsetBottomDp,
-        ::SafeInsets
-    )
 
     private val look: Flow<Look> = combine(
         combine(settings.startPage, settings.expandPlayerOnPlay, settings.swipeToCloseMiniPlayer, settings.steeringWheelOnLeft, settings.carClock, ::Look),
         settings.carUnderCover,
         settings.miniOnWave,
         settings.carLayout,
-        safeInsetsFlow
+        settings.safeInsets
     ) { look, under, mini, carLayout, safe -> look.copy(under = under, mini = mini, carLayout = carLayout, safeInsets = safe) }
 
     private val themePref: Flow<ThemePref> = combine(
@@ -265,8 +291,9 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
-    val state: StateFlow<SettingsUiState> = combine(baseState, tastesState, soundMode.quality, settings.hideCarTab) { ui, tastes, quality, hide ->
-        ui.copy(tastes = tastes, soundQuality = quality, hideCarTab = hide)
+    private val carOptions = combine(settings.hideCarTab, settings.carOnlyMode, settings.carSourceBar, ::Triple)
+    val state: StateFlow<SettingsUiState> = combine(baseState, tastesState, soundMode.quality, carOptions) { ui, tastes, quality, (hide, only, bar) ->
+        ui.copy(tastes = tastes, soundQuality = quality, hideCarTab = hide, carOnlyMode = only, carSourceBar = bar)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     private fun save(block: suspend SettingsRepository.() -> Unit) {
@@ -274,6 +301,8 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setHideCarTab(enabled: Boolean) = save { setHideCarTab(enabled) }
+    fun setCarOnlyMode(enabled: Boolean) = save { setCarOnlyMode(enabled) }
+    fun setCarSourceBar(enabled: Boolean) = save { setCarSourceBar(enabled) }
 
     fun setSoundQuality(quality: SoundQuality) = save { setSoundQuality(quality) }
     fun setCompatibleSound(enabled: Boolean) = save { setCompatibleSound(enabled) }
@@ -304,11 +333,17 @@ class SettingsViewModel @Inject constructor(
 
     fun setSmoothPlayback(enabled: Boolean) = save { setSmoothPlayback(enabled) }
 
-    fun clearJournal() = journal.clear()
+    fun clearJournal() {
+        journalExports.clear(journal::clear)
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable + Dispatchers.IO) { journalExports.removeCleared { context.cacheDir } }
+        }
+    }
 
     /** The journal as a file attachment + short summary (avoids Binder TransactionTooLarge), to a messenger or mail. */
     fun shareJournal(text: String) {
-        viewModelScope.launch {
+        val request = journalExports.current
+        viewModelScope.launch(Dispatchers.IO) {
             val s = state.value
             val eq = s.appEqualizer
             val audioMode = runCatching {
@@ -324,31 +359,13 @@ class SettingsViewModel @Inject constructor(
                 "Режим аудио: $audioMode · Подписка Плюс: $plusStatus",
                 storage.diagnosticSummary()
             )
-            val full = (text + "\n\n" + runCatching { PlaybackEnvironment.describe(context, sound) }.getOrDefault("")).trimEnd()
-            val summary = full.take(3_500)
-            val streamUri = withContext(Dispatchers.IO) {
-                runCatching {
-                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                    val file = File(dir, "playback_journal.txt")
-                    file.writeText(full)
-                    FileProvider.getUriForFile(context, "${context.packageName}.update_provider", file)
-                }.getOrNull()
-            }
-            val send = Intent(Intent.ACTION_SEND)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, summary)
-            if (streamUri != null) {
-                send.putExtra(Intent.EXTRA_STREAM, streamUri)
-                send.clipData = ClipData.newRawUri("Playback journal", streamUri)
-                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            runCatching {
-                context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.onFailure { err ->
-                Log.w("SettingsViewModel", "Journal not shared", err)
-                runCatching {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Playback journal", summary))
+            val ordinary = (text + "\n\n" + runCatching { PlaybackEnvironment.describe(context, sound) }.getOrDefault("")).trimEnd()
+            val focus = journal.focusReport()
+            journalExports.share(request, { context.cacheDir }, ordinary, focus) { summary, file ->
+                val chooser = journalChooser(context, summary, file)
+                withContext(Dispatchers.Main.immediate) {
+                    // A clear can run while FileProvider resolves the URI or while this callback waits.
+                    request === journalExports.current && openJournalChooser(context, chooser) && chooser.clipData != null
                 }
             }
         }
@@ -400,7 +417,7 @@ class SettingsViewModel @Inject constructor(
     /** The cache moves between the phone's memory and the drive: it fills afresh at the new place. */
     fun setReserveOnDrive(onDrive: Boolean) = save { setRoadReserveOnDrive(onDrive) }
     fun clearReserve() {
-        viewModelScope.launch { roadReserve.clear() }
+        viewModelScope.launch { playbackController.clearReserve() }
     }
 
     fun setAutoDownload(enabled: Boolean) {
@@ -460,10 +477,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setSafeInsets(left: Int, right: Int, top: Int, bottom: Int) = save {
-        setSafeInsetLeftDp(left)
-        setSafeInsetRightDp(right)
-        setSafeInsetTopDp(top)
-        setSafeInsetBottomDp(bottom)
+        setSafeInsets(SafeInsets(left, right, top, bottom))
     }
 
     /** Loads genres, currently liked artists, and similar artists for «Уточнить музыкальные предпочтения» (#14). */

@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,6 +69,8 @@ import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.SleepTimerState
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
+import com.korenskoy.yandexmusic.presentation.voice.VoiceDestination
+import com.korenskoy.yandexmusic.presentation.voice.VoiceDestinationEffect
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiLiveLine
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
@@ -169,7 +170,6 @@ fun FullScreenPlayer(
     onCancelSleepTimer: () -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
     onTrackWave: (() -> Unit)? = null,
-    /** The track on the device: the download button beside "add to playlist"; null hides it. */
     offline: TrackOfflineState? = null,
     onDownload: () -> Unit = {},
     onRemoveDownload: () -> Unit = {},
@@ -197,6 +197,9 @@ fun FullScreenPlayer(
 ) {
     val palette = HiFi.palette
     var showQueue by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialQueueOpen) }
+    // Actions always target the track named by the dialog. Auto-advance dismisses that menu.
+    var menuOpen by remember(track.idString) { mutableStateOf(false) }
+    var timerOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // Taking a downloaded track off the device is asked first; pin the track so auto-advance cannot delete the next one
     var askRemoveTrack by remember { mutableStateOf<TrackDetailsDto?>(null) }
     LaunchedEffect(track.idString) { askRemoveTrack = null }
@@ -256,13 +259,11 @@ fun FullScreenPlayer(
         PlayerHeader(
             sourceLabel = sourceLabel,
             isRadio = track.isRadio,
-            sleepTimer = sleepTimer,
             onCollapse = onCollapse,
             queueOpen = showQueue,
             onQueue = { showQueue = true },
-            onSleepTimer = onSleepTimer,
-            onSleepAtEndOfTrack = onSleepAtEndOfTrack,
-            onCancelSleepTimer = onCancelSleepTimer,
+            onMenu = { menuOpen = true },
+            menuOpen = menuOpen || timerOpen || askRemoveTrack != null || lyricsOpen,
             onShare = onShareClick?.takeUnless { track.isRadio || track.isLocal }
         )
         SleepTimerCaption(state = sleepTimer)
@@ -270,6 +271,50 @@ fun FullScreenPlayer(
     // The words of the track take the cover's place while asked for; auto-retry only while open
     val lyrics = rememberLyrics(track, autoRetry = lyricsOpen)
     LaunchedEffect(lyrics == null, lyrics?.answer) { if (lyricsClose(lyrics)) lyricsOpen = false }
+    if (expanded) {
+        VoiceDestinationEffect(
+            VoiceDestination.MENU, VoiceDestination.QUEUE, VoiceDestination.LYRICS,
+            VoiceDestination.TIMER, VoiceDestination.QUALITY, VoiceDestination.DELIVERY
+        ) { target ->
+            showQueue = false
+            menuOpen = false
+            timerOpen = false
+            askRemoveTrack = null
+            when (target) {
+                VoiceDestination.MENU -> menuOpen = true
+                VoiceDestination.QUEUE -> if (!track.isRadio) showQueue = true
+                VoiceDestination.LYRICS -> if (lyrics?.offered == true) lyricsOpen = true
+                VoiceDestination.TIMER -> timerOpen = true
+                VoiceDestination.QUALITY -> onQualityClick()
+                VoiceDestination.DELIVERY -> onDeliveryClick()
+                else -> Unit
+            }
+        }
+        if (menuOpen) {
+            val catalog = !track.isRadio && !track.isLocal
+            PlayerMenu(
+                title = track.title ?: stringResource(R.string.bez_nazvaniya),
+                offline = offline.takeIf { catalog }, onDownload = onDownloadClick,
+                onAddToPlaylist = onAddToPlaylist.takeIf { catalog },
+                onTrackWave = onTrackWave.takeIf { catalog },
+                lyricsOpen = lyricsOpen,
+                onLyrics = if (lyrics?.offered == true) ({ lyricsOpen = !lyricsOpen }) else null,
+                repeatMode = repeatMode,
+                onRepeat = onCycleRepeat.takeIf { showRepeatAndShuffle || (!track.isRadio && source == PlaylistSource.VIBE) },
+                shuffled = shuffled,
+                onShuffle = onToggleShuffle.takeIf { showRepeatAndShuffle },
+                timerActive = sleepTimer != null, onTimer = { timerOpen = true },
+                onClose = { menuOpen = false }
+            )
+        }
+        if (timerOpen) {
+            SleepTimerWindow(
+                active = sleepTimer != null, allowEndOfTrack = !track.isRadio,
+                onMinutes = onSleepTimer, onEndOfTrack = onSleepAtEndOfTrack,
+                onCancel = onCancelSleepTimer, onClose = { timerOpen = false }
+            )
+        }
+    }
     val cover = @Composable { modifier: Modifier ->
         PlayerCover(track, direction, isPlaying, coverModifier, onPrevClick, onNextClick, modifier, swipeEnabled = !lyricsOpen) {
             AnimatedVisibility(
@@ -287,31 +332,11 @@ fun FullScreenPlayer(
             }
         }
     }
-    val title = @Composable { compact: Boolean, strip: Boolean ->
-        TitleRow(
-            track = track,
-            direction = direction,
-            compact = compact,
-            onAddToPlaylist = onAddToPlaylist,
-            onTrackWave = onTrackWave,
-            offline = offline,
-            onDownloadClick = onDownloadClick,
-            lyrics = lyrics,
-            lyricsOpen = lyricsOpen,
-            onLyrics = { lyricsOpen = !lyricsOpen },
-            repeatMode = repeatMode,
-            onCycleRepeat = onCycleRepeat,
-            shuffled = shuffled,
-            onToggleShuffle = onToggleShuffle,
-            showRepeatAndShuffle = showRepeatAndShuffle,
-            strip = strip
-        )
-    }
     @OptIn(ExperimentalLayoutApi::class)
     val soundBadges = @Composable { mod: Modifier ->
         val originalLabel = stringResource(R.string.original_version_badge)
-        val rawQuality = LocalStreamQuality.current?.takeIf { it.isNotBlank() }
-            ?: if (track.isRadio) stringResource(R.string.radio_title) else null
+        val measuredQuality = LocalStreamQuality.current?.takeIf { it.isNotBlank() }
+        val rawQuality = measuredQuality ?: if (track.isRadio) stringResource(R.string.radio_title) else null
         val (qualityToShow, showOriginalBadge) = resolveOriginalChips(
             streamQuality = rawQuality,
             isOriginalVersion = isOriginalVersion,
@@ -328,8 +353,7 @@ fun FullScreenPlayer(
             // Keep format and network together. Only the format shrinks in a narrow split.
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (qualityToShow != null) QualityChip(
-                    isRadio = track.isRadio,
-                    onClick = onQualityClick,
+                    onClick = onQualityClick.takeIf { measuredQuality != null },
                     text = qualityToShow,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -369,42 +393,9 @@ fun FullScreenPlayer(
         }
     }
     val details = @Composable { compact: Boolean, tightLandscape: Boolean ->
-        title(compact, false)
+        TitleRow(track, direction, compact)
         Spacer(Modifier.height(if (tightLandscape) 4.dp else 10.dp))
-        val playbackModes: @Composable () -> Unit = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RepeatActionButton(repeatMode = repeatMode, onClick = onCycleRepeat, size = 40.dp)
-                ShuffleActionButton(shuffled = shuffled, onClick = onToggleShuffle, size = 40.dp)
-            }
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Reserve room for a readable format, the fixed network button, and both playback modes.
-            val stackModesBelow = showRepeatAndShuffle && maxWidth < 268.dp
-            if (stackModesBelow) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    soundBadges(Modifier.fillMaxWidth())
-                    playbackModes()
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = if (showRepeatAndShuffle) 40.dp else 28.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    soundBadges(Modifier.weight(1f))
-                    if (showRepeatAndShuffle) {
-                        Spacer(Modifier.width(8.dp))
-                        playbackModes()
-                    }
-                }
-            }
-        }
+        soundBadges(Modifier.fillMaxWidth())
         Spacer(Modifier.height(if (tightLandscape) 2.dp else if (compact) 4.dp else 12.dp))
         if (track.isRadio) {
             HiFiLiveLine(height = 44f, isPlaying = isPlaying)
@@ -537,9 +528,12 @@ fun FullScreenPlayer(
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
                     ) {
                         header()
-                        title(true, true)
+                        TitleRow(track, direction, compact = true)
                         soundBadges(Modifier.fillMaxWidth())
-                        if (track.isRadio) HiFiLiveLine(height = 34f, isPlaying = isPlaying) else PlayerTimeline(progress, durationMs, isPlaying, onSeekTo, height = 34f)
+                        if (track.isRadio) HiFiLiveLine(height = 34f, isPlaying = isPlaying) else {
+                            PlayerTimeline(progress, durationMs, isPlaying, onSeekTo, height = 34f)
+                            if (nextTrack != null) NextPlate(nextTrack, queueOpen = showQueue, onClick = { showQueue = true })
+                        }
                     }
                     Box(Modifier.width(stripControlsW)) {
                         PlayerControls(
@@ -555,7 +549,8 @@ fun FullScreenPlayer(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val tightScroll = tightLandscape && innerHeight < 360.dp
-                val scrollableControls = innerHeight < PLAYER_STRIP_HEIGHT || tightScroll
+                val scrollableControls = innerHeight < PLAYER_STRIP_HEIGHT || tightScroll ||
+                    (!track.isRadio && innerHeight < 455.dp)
                 val controls = @Composable {
                     Column(
                         Modifier
@@ -569,6 +564,11 @@ fun FullScreenPlayer(
                         header()
                         if (scrollableControls) Spacer(Modifier.height(6.dp)) else Spacer(Modifier.weight(1f))
                         details(true, tightLandscape)
+                        if (!track.isRadio) {
+                            Spacer(Modifier.height(10.dp))
+                            if (nextTrack != null) NextPlate(nextTrack, queueOpen = showQueue, onClick = { showQueue = true })
+                            else Spacer(Modifier.height(64.dp))
+                        }
                     }
                 }
                 val coverBox = @Composable { cover(Modifier.size(coverSide)) }
@@ -586,26 +586,30 @@ fun FullScreenPlayer(
             ) {
                 val portraitCompact = maxHeight < 560.dp
                 val portraitScrollable = maxHeight < 480.dp
+                // Leave room for the cover on short phones without shrinking the transport controls.
+                // Gradual spacing also avoids a jump when a split gains or loses a single pixel.
+                val room = ((maxHeight.value - 620f) / 100f).coerceIn(0f, 1f)
+                val coverGap = (10f + room * 10f).dp
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (portraitScrollable) Modifier.verticalScroll(portraitScroll) else Modifier)
-                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = if (portraitCompact) 10.dp else 16.dp)
+                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = (10f + room * 6f).dp)
                 ) {
                     header()
                     val coverMod = if (portraitScrollable) {
                         Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 220.dp).padding(top = 10.dp, start = 16.dp, end = 16.dp)
                     } else {
-                        Modifier.weight(1f).fillMaxWidth().padding(top = if (portraitCompact) 10.dp else 20.dp, start = 22.dp, end = 22.dp)
+                        Modifier.weight(1f).fillMaxWidth().padding(top = coverGap, start = 22.dp, end = 22.dp)
                     }
                     cover(coverMod)
-                    Spacer(Modifier.height(if (portraitCompact) 10.dp else 22.dp))
+                    Spacer(Modifier.height((10f + room * 12f).dp))
                     details(portraitCompact, false)
                     if (!track.isRadio) {
-                        Spacer(Modifier.height(if (portraitCompact) 10.dp else 20.dp))
+                        Spacer(Modifier.height(coverGap))
                         // The plate's place is kept while the queue loads, so the controls do not jump
                         if (nextTrack != null) NextPlate(nextTrack, queueOpen = showQueue, onClick = { showQueue = true })
-                        else Spacer(Modifier.height(if (portraitCompact) 48.dp else 64.dp))
+                        else Spacer(Modifier.height(64.dp))
                     }
                 }
             }

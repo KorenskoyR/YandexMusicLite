@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -88,6 +89,7 @@ import com.korenskoy.yandexmusic.presentation.splash.SplashScreen
 import com.korenskoy.yandexmusic.presentation.voice.VoiceInput
 import com.korenskoy.yandexmusic.ui.theme.YandexMusicTheme
 import com.korenskoy.yandexmusic.utils.DisplayScale
+import com.korenskoy.yandexmusic.utils.WindowScaleHistory
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -301,10 +303,9 @@ class MainActivity : ComponentActivity() {
         val lightMinutes by settingsRepository.themeLightMinutes.collectAsStateWithLifecycle(initialValue = ThemePolicy.DEFAULT_LIGHT_MINUTES)
         val darkMinutes by settingsRepository.themeDarkMinutes.collectAsStateWithLifecycle(initialValue = ThemePolicy.DEFAULT_DARK_MINUTES)
         val fullscreenMode by settingsRepository.fullscreenMode.collectAsStateWithLifecycle(initialValue = false)
-        val safeLeftDp by settingsRepository.safeInsetLeftDp.collectAsStateWithLifecycle(initialValue = 0)
-        val safeRightDp by settingsRepository.safeInsetRightDp.collectAsStateWithLifecycle(initialValue = 0)
-        val safeTopDp by settingsRepository.safeInsetTopDp.collectAsStateWithLifecycle(initialValue = 0)
-        val safeBottomDp by settingsRepository.safeInsetBottomDp.collectAsStateWithLifecycle(initialValue = 0)
+        val safeInsets by settingsRepository.safeInsets.collectAsStateWithLifecycle(
+            initialValue = com.korenskoy.yandexmusic.domain.repository.SafeInsets()
+        )
         val tampered by AppIntegrity.tampered.collectAsStateWithLifecycle()
 
         var nowMinutes by remember { mutableIntStateOf(currentMinuteOfDay()) }
@@ -347,15 +348,15 @@ class MainActivity : ComponentActivity() {
         val resources = LocalResources.current
         val baseDensity = LocalDensity.current
         val rawDrawn = LocalAppWindowSize.current
-        val extraSafeInsets = remember(rawDrawn, baseDensity.density, safeLeftDp, safeRightDp, safeTopDp, safeBottomDp) {
+        val extraSafeInsets = remember(rawDrawn, baseDensity.density, safeInsets) {
             val minUsable = (240f * baseDensity.density).toInt()
             clampExtraSafeInsetsPx(
                 windowWidthPx = rawDrawn.width,
                 windowHeightPx = rawDrawn.height,
-                leftPx = (safeLeftDp * baseDensity.density).roundToInt(),
-                topPx = (safeTopDp * baseDensity.density).roundToInt(),
-                rightPx = (safeRightDp * baseDensity.density).roundToInt(),
-                bottomPx = (safeBottomDp * baseDensity.density).roundToInt(),
+                leftPx = (safeInsets.left * baseDensity.density).roundToInt(),
+                topPx = (safeInsets.top * baseDensity.density).roundToInt(),
+                rightPx = (safeInsets.right * baseDensity.density).roundToInt(),
+                bottomPx = (safeInsets.bottom * baseDensity.density).roundToInt(),
                 minUsablePx = minUsable
             )
         }
@@ -370,12 +371,16 @@ class MainActivity : ComponentActivity() {
         // in place (the activity is not recreated for a new size), so read again on every change
         val window = if (usableDrawn.width > 0 && usableDrawn.height > 0) usableDrawn else com.korenskoy.yandexmusic.utils.currentWindowSizePx()
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-        val uiScale = remember(uiScaleAuto, uiScaleManual, resources, configuration, window, baseDensity.density, configTick) {
+        val measuredScale = remember(resources, configuration, window, baseDensity.density, configTick) {
             val (screenW, screenH) = DisplayScale.realDisplaySizePx(this@MainActivity)
-            val info = DisplayScale.analyze(resources.displayMetrics, screenW, screenH, window.width, window.height)
-            DisplayScale.effectiveScale(uiScaleAuto, uiScaleManual, info)
+            DisplayScale.analyze(resources.displayMetrics, screenW, screenH, window.width, window.height)
         }
+        val scaleHistory = remember { WindowScaleHistory() }
+        val scaleInfo = scaleHistory.choose(measuredScale)
+        SideEffect { scaleHistory.displayed(measuredScale, scaleInfo) }
+        val uiScale = DisplayScale.effectiveScale(uiScaleAuto, uiScaleManual, scaleInfo)
         CompositionLocalProvider(
+            com.korenskoy.yandexmusic.utils.LocalDisplayScaleInfo provides scaleInfo,
             LocalDensity provides Density(density = baseDensity.density * uiScale, fontScale = baseDensity.fontScale),
             LocalInterfaceScale provides uiScale,
             LocalExtraSafeInsets provides extraSafeInsets,
@@ -425,68 +430,57 @@ class MainActivity : ComponentActivity() {
         applySystemUi(latestDarkTheme, latestFullscreenMode, force = needsRehide)
     }
 
-    private val wheelVoiceTimeout = android.os.Handler(android.os.Looper.getMainLooper())
-    private var wheelVoiceHeld = false
-    private var wheelPausedMusic = false
+    // The app, not an external intent, starts a one-shot recognition request. A dedicated code lets
+    // us close a provider that otherwise keeps its "try again" screen up indefinitely in the car.
+    private var voiceResult: kotlinx.coroutines.CompletableDeferred<String?>? = null
+    private var voiceRequest = -1
 
-    private fun releaseWheelVoiceHold() {
-        if (wheelVoiceHeld) {
-            wheelVoiceHeld = false
-            VoiceListeningState.end()
-        }
-    }
-
-    /**
-     * The steering wheel asked to listen and the system's voice window is the way: it is opened from here, so that
-     * with no words heard it is closed after [WHEEL_VOICE_TIMEOUT_MS] instead of waiting on the screen of a moving
-     * car (the window offers "try again" and stays). What is heard plays, as from the microphone button.
-     */
-    fun listenFromWheel() {
-        if (wheelVoiceHeld) return
-        wheelPausedMusic = mainViewModel.pauseForVoice()
+    internal suspend fun awaitVoiceInput(prompt: String, timeoutMillis: Long, onUnavailable: () -> Unit): String? {
+        if (voiceResult != null || isDestroyed || isFinishing) return null
+        val answer = kotlinx.coroutines.CompletableDeferred<String?>()
+        // Never consume an old activity's answer as a confirmation for a later request.
+        val request = REQUEST_WHEEL_VOICE + nextVoiceRequest.getAndIncrement().mod(20_000)
+        voiceResult = answer
+        voiceRequest = request
         VoiceListeningState.begin()
-        wheelVoiceHeld = true
         try {
             @Suppress("DEPRECATION")
-            startActivityForResult(VoiceInput.intent(getString(R.string.voice_prompt)), REQUEST_WHEEL_VOICE)
-        } catch (e: android.content.ActivityNotFoundException) {
-            releaseWheelVoiceHold()
-            mainViewModel.resumeAfterVoice(wheelPausedMusic)
-            wheelPausedMusic = false
-            android.util.Log.w("MainActivity", "No voice window after all", e)
-            return
+            startActivityForResult(VoiceInput.intent(prompt), request)
+            return kotlinx.coroutines.withTimeoutOrNull(timeoutMillis.coerceIn(1L, WHEEL_VOICE_TIMEOUT_MS)) {
+                answer.await()
+            }
+        } catch (_: android.content.ActivityNotFoundException) {
+            onUnavailable()
+            return null
+        } catch (_: SecurityException) {
+            onUnavailable()
+            return null
+        } finally {
+            voiceRequest = -1
+            voiceResult = null
+            VoiceListeningState.end()
+            if (!answer.isCompleted) {
+                answer.cancel()
+                runCatching { finishActivity(request) }
+            }
         }
-        wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        wheelVoiceTimeout.postDelayed({ finishActivity(REQUEST_WHEEL_VOICE) }, WHEEL_VOICE_TIMEOUT_MS)
     }
 
     @Deprecated("The steering wheel's voice window needs its own request code to be closed")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_WHEEL_VOICE) return
-        wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        releaseWheelVoiceHold()
-        val paused = wheelPausedMusic
-        wheelPausedMusic = false
+        if (requestCode != voiceRequest || requestCode < REQUEST_WHEEL_VOICE) return
         val phrase = if (resultCode == RESULT_OK) {
             data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }
         } else {
             null
         }
-        if (phrase == null) {
-            mainViewModel.resumeAfterVoice(paused)
-            return
-        }
-        mainViewModel.playByVoice(phrase)
+        voiceResult?.complete(phrase)
     }
 
-    /** The same model as the screens' (the activity's own store). */
-    private val mainViewModel: MainViewModel by lazy { androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java] }
-
     override fun onDestroy() {
-        wheelVoiceTimeout.removeCallbacksAndMessages(null)
-        releaseWheelVoiceHold()
+        voiceResult?.complete(null)
         super.onDestroy()
     }
 
@@ -534,8 +528,13 @@ class MainActivity : ComponentActivity() {
         if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
         val query = intent.getStringExtra(SearchManager.QUERY)
         lifecycleScope.launch {
-            libraryTree.startAction(mediaId = "", searchQuery = query)?.invoke()
-            openPlayerSignal++
+            val start = libraryTree.startAction(mediaId = "", searchQuery = query)
+            if (start != null) {
+                start()
+                openPlayerSignal++
+            } else {
+                android.widget.Toast.makeText(this@MainActivity, R.string.auto_empty_search, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -582,6 +581,7 @@ class MainActivity : ComponentActivity() {
         const val ACTION_START_VOICE = "YandexMusicLite.KorenskoyR.START_VOICE"
 
         private const val REQUEST_WHEEL_VOICE = 7401
+        private val nextVoiceRequest = java.util.concurrent.atomic.AtomicInteger()
 
         /** The voice window listens about 5 s and answers within a few more: no answer by then — nothing was said. */
         private const val WHEEL_VOICE_TIMEOUT_MS = 15_000L
@@ -649,6 +649,7 @@ fun AppNavigation(
             val checking by mainViewModel.plusChecking.collectAsStateWithLifecycle()
             val plusOutcome by mainViewModel.plusCheckOutcome.collectAsStateWithLifecycle()
             val activeAccount by mainViewModel.activeAccount.collectAsStateWithLifecycle()
+            val activationRequired = activeAccount?.activated != true
             val needsVerification = activeAccount?.plusMissing != true
             // A failed check brings the retry screen back. Its composition must not
             // start another check until a real resume, reconnect or explicit retry.
@@ -664,7 +665,7 @@ fun AppNavigation(
             var startupPickerHandled by rememberSaveable { mutableStateOf(false) }
             Box(Modifier.fillMaxSize()) {
                 when {
-                    plusBlocked && needsVerification && checking && plusOutcome == null -> {
+                    activationRequired && needsVerification && checking && plusOutcome == null -> {
                         val palette = HiFi.palette
                         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                             com.korenskoy.yandexmusic.presentation.hifi.HiFiBackdrop()
@@ -680,7 +681,7 @@ fun AppNavigation(
                             }
                         }
                     }
-                    plusBlocked -> {
+                    activationRequired -> {
                         val account by accountVm.accountName.collectAsStateWithLifecycle()
                         NoPlusScreen(
                             account = account,

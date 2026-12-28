@@ -58,8 +58,15 @@ fun AuthScreen(
     LaunchedEffect(signedIn) { if (signedIn) onAuthSuccess() }
     DisposableEffect(viewModel) { onDispose { viewModel.stopPhoneSignIn() } }
 
-    val entry = rememberSaveable(saver = AuthEntry.saver) { AuthEntry() }
     val context = LocalContext.current
+    // A fresh launch goes straight to the provider. A restored task does not re-open a failed renderer.
+    val entry = rememberSaveable(saver = AuthEntry.saver) {
+        AuthEntry().apply {
+            if (!signedIn) openInitialPage(WebViewSupport.route(), viewModel.phoneSignInAvailable) {
+                WebViewSupport.state(context)
+            }
+        }
+    }
     val codeMisconfigured = phoneState == PhoneSignInState.Misconfigured
     val onCode: (() -> Unit)? = if (viewModel.phoneSignInAvailable && !codeMisconfigured) entry::phone else null
     LaunchedEffect(entry.step, onCode != null) {
@@ -87,7 +94,7 @@ fun AuthScreen(
     }
     BackHandler(enabled = entry.step != AuthEntry.Step.Choose) {
         viewModel.stopPhoneSignIn()
-        entry.back()
+        if (entry.step == AuthEntry.Step.Phone) onPage() else entry.back()
     }
 
     // A crash before signing in never reaches the journal in the settings: offer it here, once

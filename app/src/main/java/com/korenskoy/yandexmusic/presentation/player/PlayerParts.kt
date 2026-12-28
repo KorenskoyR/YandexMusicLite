@@ -1,35 +1,21 @@
 package com.korenskoy.yandexmusic.presentation.player
 
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shuffle
-import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.presentation.hifi.LocalTrackLinks
 import com.korenskoy.yandexmusic.presentation.hifi.hasArtistPage
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackHeadline
 import com.korenskoy.yandexmusic.presentation.hifi.toArtist
 import com.korenskoy.yandexmusic.presentation.hifi.toAlbum
-import com.korenskoy.yandexmusic.presentation.hifi.TrackLyrics
 import com.korenskoy.yandexmusic.presentation.hifi.remoteOpener
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.ui.unit.TextUnit
 import com.korenskoy.yandexmusic.presentation.hifi.rememberAiMark
 import com.korenskoy.yandexmusic.presentation.hifi.AiChip
 import androidx.compose.ui.unit.Dp
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.foundation.Canvas
-import androidx.compose.animation.Crossfade
-import com.korenskoy.yandexmusic.data.download.TrackOfflineState
+import androidx.compose.material.icons.rounded.MoreVert
 import android.os.SystemClock
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import com.korenskoy.yandexmusic.presentation.hifi.AppScale
-import androidx.compose.material.icons.rounded.Waves
 import com.korenskoy.yandexmusic.utils.cover
 import com.korenskoy.yandexmusic.utils.CoverSize
 import androidx.compose.runtime.getValue
@@ -42,10 +28,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -55,8 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.request.crossfade
-import com.korenskoy.yandexmusic.presentation.hifi.hifiAnodized
-import com.korenskoy.yandexmusic.presentation.hifi.hifiGlass
 import com.korenskoy.yandexmusic.presentation.hifi.hifiRecessed
 import com.korenskoy.yandexmusic.presentation.hifi.hifiSoftShadow
 import com.korenskoy.yandexmusic.utils.toCoverUrl
@@ -91,11 +73,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -131,7 +110,6 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.SleepTimerState
 import com.korenskoy.yandexmusic.presentation.hifi.GlassCircleButton
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
-import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogDefaults
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiMotion
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiTimeline
 import com.korenskoy.yandexmusic.presentation.hifi.LocalHiFiLite
@@ -156,30 +134,30 @@ internal fun trackChange(direction: Int, lite: Boolean): ContentTransform =
 internal fun PlayerHeader(
     sourceLabel: String,
     isRadio: Boolean,
-    sleepTimer: SleepTimerState?,
     onCollapse: () -> Unit,
     onQueue: () -> Unit,
     queueOpen: Boolean,
-    onSleepTimer: (Int) -> Unit,
-    onSleepAtEndOfTrack: () -> Unit,
-    onCancelSleepTimer: () -> Unit,
+    onMenu: () -> Unit,
+    menuOpen: Boolean,
     onShare: (() -> Unit)? = null
 ) {
     val palette = HiFi.palette
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     // On a narrow phone (360 dp) the balancing space would leave the caption too little room for both words
-    val balanced = maxWidth >= 350.dp
+        val balanced = maxWidth >= 350.dp
+        val buttonSize = ((maxWidth - 36.dp) / 4).coerceIn(28.dp, 44.dp)
+        val buttonGap = if (maxWidth < 245.dp) 4.dp else 8.dp
     Row(
         modifier = Modifier.fillMaxWidth().height(44.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(buttonGap)
     ) {
-        GlassCircleButton(onClick = onCollapse, contentDescription = stringResource(R.string.cd_svernut_pleer), size = 44.dp) {
+        GlassCircleButton(onClick = onCollapse, contentDescription = stringResource(R.string.cd_svernut_pleer), size = buttonSize) {
             Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(28.dp))
         }
         // Share button beside Collapse (or balancing spacer when Share is unavailable)
         if (onShare != null) {
-            GlassCircleButton(onClick = onShare, contentDescription = stringResource(R.string.cd_share), size = 44.dp) {
+            GlassCircleButton(onClick = onShare, contentDescription = stringResource(R.string.cd_share), size = buttonSize) {
                 Icon(Icons.Rounded.Share, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
             }
         } else if (balanced) {
@@ -212,81 +190,30 @@ internal fun PlayerHeader(
                 )
             }
         }
-        SleepTimerButton(sleepTimer, onSleepTimer, onSleepAtEndOfTrack, onCancelSleepTimer)
-        if (isRadio) {
-            Spacer(Modifier.width(44.dp))
+            if (isRadio) {
+                if (balanced) Spacer(Modifier.width(buttonSize))
         } else {
             GlassCircleButton(
                 onClick = onQueue,
                 contentDescription = stringResource(R.string.cd_ochered),
                 modifier = Modifier.remoteOpener(queueOpen),
-                size = 44.dp
+                    size = buttonSize
             ) {
                 Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(21.dp))
             }
-        }
+            }
+            GlassCircleButton(
+                onClick = onMenu,
+                contentDescription = stringResource(R.string.interface_menu),
+                modifier = Modifier.remoteOpener(menuOpen),
+                size = buttonSize
+            ) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
+            }
     }
     }
 }
 
-/** Moon button with the sleep timer choices (15/30/45/60 min, end of track, off); anodized while set. */
-@Composable
-private fun SleepTimerButton(
-    state: SleepTimerState?,
-    onMinutes: (Int) -> Unit,
-    onEndOfTrack: () -> Unit,
-    onCancel: () -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val palette = HiFi.palette
-    Box {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .then(if (state != null) Modifier.hifiAnodized(CircleShape) else Modifier.hifiGlass(CircleShape))
-                .clickable(role = Role.Button) { expanded = true },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Bedtime,
-                contentDescription = stringResource(R.string.cd_sleep_timer),
-                tint = palette.textPrimary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        val appDensity = LocalDensity.current
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = HiFiDialogDefaults.containerColor(),
-            border = BorderStroke(1.dp, HiFiDialogDefaults.rimColor())
-        ) {
-        AppScale(appDensity) {
-            val colors = MenuDefaults.itemColors(textColor = palette.textPrimary)
-            for (minutes in listOf(15, 30, 45, 60)) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.sleep_minutes, minutes)) },
-                    onClick = { expanded = false; onMinutes(minutes) },
-                    colors = colors
-                )
-            }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.sleep_end_of_track)) },
-                onClick = { expanded = false; onEndOfTrack() },
-                colors = colors
-            )
-            if (state != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.sleep_off), color = palette.danger) },
-                    onClick = { expanded = false; onCancel() },
-                    colors = colors
-                )
-            }
-        }
-}
-    }
-}
 
 /** "Сон через 12 мин" / "Сон в конце трека"; refreshes every 15 s while a timer runs. */
 @Composable
@@ -439,28 +366,6 @@ internal fun PlayerCover(
 
 // --- Title, quality, timeline ------------------------------------------------------------------------
 
-internal data class TitleRowLayout(
-    val buttonDp: Float,
-    val gapDp: Float,
-    val titleGapDp: Float,
-    val stackActionsBelow: Boolean
-)
-
-/**
- * Computes geometry for [TitleRow]: keeps up to 4 track action buttons to the right of the title
- * on all phones, tablets, and car screens (>= 300 dp) and wraps below only when the title would
- * get less than 108 dp of horizontal room.
- */
-internal fun computeTitleRowLayout(maxWidthDp: Float, trackActionCount: Int, strip: Boolean): TitleRowLayout {
-    if (strip) return TitleRowLayout(buttonDp = 34f, gapDp = 6f, titleGapDp = 8f, stackActionsBelow = false)
-    val buttonDp = if ((trackActionCount >= 4 && maxWidthDp < 430f) || maxWidthDp < 400f) 40f else 44f
-    val gapDp = if (trackActionCount >= 4 && maxWidthDp < 430f) 6f else if (maxWidthDp < 400f) 8f else 10f
-    val titleGapDp = if (maxWidthDp < 400f) 8f else 12f
-    val actionsWidth = if (trackActionCount > 0) trackActionCount * buttonDp + (trackActionCount - 1) * gapDp else 0f
-    val stackActionsBelow = trackActionCount > 0 && (maxWidthDp - actionsWidth - titleGapDp) < MIN_TITLE_BUDGET_DP
-    return TitleRowLayout(buttonDp, gapDp, titleGapDp, stackActionsBelow)
-}
-
 /**
  * Resolves the quality + original badges for a track without duplicating "Оригинал".
  * Returns (streamQualityToShow, showOriginalBadge).
@@ -481,111 +386,37 @@ internal fun resolveOriginalChips(
 internal fun TitleRow(
     track: TrackDetailsDto,
     direction: Int,
-    compact: Boolean,
-    onAddToPlaylist: () -> Unit,
-    onTrackWave: (() -> Unit)? = null,
-    /** The track on the device; null: no download button (a station). */
-    offline: TrackOfflineState? = null,
-    onDownloadClick: () -> Unit = {},
-    /** The words of the track: the "Текст" button shows when Yandex has them. */
-    lyrics: TrackLyrics? = null,
-    lyricsOpen: Boolean = false,
-    repeatMode: RepeatMode = RepeatMode.OFF,
-    onCycleRepeat: () -> Unit = {},
-    shuffled: Boolean = false,
-    onToggleShuffle: () -> Unit = {},
-    showRepeatAndShuffle: Boolean = false,
-    strip: Boolean = false,
-    onLyrics: () -> Unit = {}
+    compact: Boolean
 ) {
     val palette = HiFi.palette
     val lite = LocalHiFiLite.current
-    val showOnlineActions = !track.isRadio && !track.isLocal
-    val showLyrics = showOnlineActions && lyrics?.offered == true
-    val showDownload = showOnlineActions && offline != null
-    val showTrackWave = showOnlineActions && onTrackWave != null
-    val showStripPlaybackModes = strip && showRepeatAndShuffle
-    val actionCount = (if (showLyrics) 1 else 0) +
-        (if (showDownload) 1 else 0) +
-        (if (showOnlineActions) 1 else 0) +
-        (if (showTrackWave) 1 else 0) +
-        (if (showStripPlaybackModes) 2 else 0)
-
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val layout = computeTitleRowLayout(maxWidth.value, actionCount, strip)
-        val button = layout.buttonDp.dp
-        val gap = layout.gapDp.dp
-        val titleGap = layout.titleGapDp.dp
-        val stackActionsBelow = layout.stackActionsBelow
-
-        val titleColumn: @Composable (Modifier) -> Unit = { mod ->
-            AnimatedContent(
-                targetState = track,
-                contentKey = { it.idString },
-                transitionSpec = { trackChange(direction, lite) },
-                label = "title_change",
-                modifier = mod
-            ) { t ->
-                Column(Modifier.fillMaxWidth()) {
-                    TrackHeadline(
-                        title = t.title ?: stringResource(R.string.bez_nazvaniya),
-                        fontSize = if (compact) 22.sp else 26.sp,
-                        explicit = t.showsExplicit,
-                        color = palette.textPrimary,
-                        modifier = Modifier.toAlbum(t)
-                    )
-                    val aiMark = rememberAiMark(t)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = t.artists.joinToString(", ") { it.name ?: "" }.ifEmpty { stringResource(if (t.isRadio) R.string.car_source_radio else R.string.player_unknown_artist) },
-                            color = palette.textSecondary,
-                            fontSize = if (compact) 15.sp else 17.sp,
-                            lineHeight = 22.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false).playerArtist(t)
-                        )
-                        if (aiMark != null) AiChip(Modifier.padding(start = 8.dp), fontSize = 11.sp, height = 20.dp, horizontal = 7.dp)
-                    }
-                }
-            }
-        }
-
-        val actionButtons: @Composable () -> Unit = {
-            Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
-                if (showLyrics) LyricsButton(open = lyricsOpen, size = button, onClick = onLyrics)
-                offline?.takeIf { showOnlineActions }?.let { TrackDownloadButton(it, onDownloadClick, size = button) }
-                if (showOnlineActions) {
-                    GlassCircleButton(
-                        onClick = onAddToPlaylist,
-                        contentDescription = stringResource(R.string.track_context_menu_dobavit_v_pleylist),
-                        size = button
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
-                    }
-                    onTrackWave?.let { waveClick ->
-                        GlassCircleButton(onClick = waveClick, contentDescription = stringResource(R.string.wave_by_track_cd), size = button) {
-                            Icon(Icons.Rounded.Waves, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                }
-                if (showStripPlaybackModes) {
-                    RepeatActionButton(repeatMode = repeatMode, onClick = onCycleRepeat, size = button)
-                    ShuffleActionButton(shuffled = shuffled, onClick = onToggleShuffle, size = button)
-                }
-            }
-        }
-
-        if (stackActionsBelow && actionCount > 0) {
-            Column(Modifier.fillMaxWidth()) {
-                titleColumn(Modifier.fillMaxWidth())
-                Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
-                actionButtons()
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(titleGap)) {
-                titleColumn(Modifier.weight(1f))
-                if (actionCount > 0) actionButtons()
+    AnimatedContent(
+        targetState = track,
+        contentKey = { it.idString },
+        transitionSpec = { trackChange(direction, lite) },
+        label = "title_change",
+        modifier = Modifier.fillMaxWidth()
+    ) { t ->
+        Column(Modifier.fillMaxWidth()) {
+            TrackHeadline(
+                title = t.title ?: stringResource(R.string.bez_nazvaniya),
+                fontSize = if (compact) 22.sp else 26.sp,
+                explicit = t.showsExplicit,
+                color = palette.textPrimary,
+                modifier = Modifier.toAlbum(t)
+            )
+            val aiMark = rememberAiMark(t)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = t.artists.joinToString(", ") { it.name ?: "" }.ifEmpty { stringResource(if (t.isRadio) R.string.car_source_radio else R.string.player_unknown_artist) },
+                    color = palette.textSecondary,
+                    fontSize = if (compact) 15.sp else 17.sp,
+                    lineHeight = 22.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).playerArtist(t)
+                )
+                if (aiMark != null) AiChip(Modifier.padding(start = 8.dp), fontSize = 11.sp, height = 20.dp, horizontal = 7.dp)
             }
         }
     }
@@ -599,105 +430,10 @@ private fun Modifier.playerArtist(track: TrackDetailsDto): Modifier {
     return toArtist(track).minimumInteractiveComponentSize()
 }
 
-@Composable
-internal fun RepeatActionButton(repeatMode: RepeatMode, onClick: () -> Unit, size: Dp = 44.dp) {
-    val palette = HiFi.palette
-    val active = repeatMode != RepeatMode.OFF
-    GlassCircleButton(
-        onClick = onClick,
-        contentDescription = stringResource(R.string.cd_repeat),
-        size = size,
-        fill = if (active) palette.textPrimary.copy(alpha = 0.92f) else palette.glassFill,
-        border = if (active) palette.textPrimary.copy(alpha = 0.92f) else palette.glassBorder
-    ) {
-        Icon(
-            imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-            contentDescription = null,
-            tint = if (active) palette.ground else palette.textPrimary,
-            modifier = Modifier.size(if (size < 40.dp) 18.dp else 22.dp)
-        )
-    }
-}
-
-@Composable
-internal fun ShuffleActionButton(shuffled: Boolean, onClick: () -> Unit, size: Dp = 44.dp) {
-    val palette = HiFi.palette
-    GlassCircleButton(
-        onClick = onClick,
-        contentDescription = stringResource(R.string.cd_shuffle),
-        size = size,
-        fill = if (shuffled) palette.textPrimary.copy(alpha = 0.92f) else palette.glassFill,
-        border = if (shuffled) palette.textPrimary.copy(alpha = 0.92f) else palette.glassBorder
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Shuffle,
-            contentDescription = null,
-            tint = if (shuffled) palette.ground else palette.textPrimary,
-            modifier = Modifier.size(if (size < 40.dp) 18.dp else 22.dp)
-        )
-    }
-}
-
-/** "Текст": glass, lit while the words are shown over the cover. */
-@Composable
-internal fun LyricsButton(open: Boolean, onClick: () -> Unit, size: Dp = 44.dp) {
-    val palette = HiFi.palette
-    GlassCircleButton(
-        onClick = onClick,
-        contentDescription = stringResource(if (open) R.string.lyrics_hide else R.string.lyrics_show),
-        modifier = Modifier.remoteOpener(open),
-        size = size,
-        fill = if (open) palette.textPrimary.copy(alpha = 0.92f) else palette.glassFill,
-        border = if (open) palette.textPrimary.copy(alpha = 0.92f) else palette.glassBorder
-    ) {
-        Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = if (open) palette.ground else palette.textPrimary, modifier = Modifier.size(22.dp))
-    }
-}
-
-private const val MIN_TITLE_BUDGET_DP = 108f
-
-/**
- * "Скачать" for the playing track: an arrow, then a ring that turns while it downloads (a tap stops it), then
- * the mark every downloaded track has. Glass like its neighbours; the ring stands still in the light mode.
- */
-@Composable
-internal fun TrackDownloadButton(state: TrackOfflineState, onClick: () -> Unit, size: Dp = 44.dp) {
-    val palette = HiFi.palette
-    val description = stringResource(
-        when (state) {
-            TrackOfflineState.NONE -> R.string.track_download
-            TrackOfflineState.DOWNLOADING -> R.string.track_download_stop
-            TrackOfflineState.DONE -> R.string.track_on_device
-        }
-    )
-    GlassCircleButton(onClick = onClick, contentDescription = description, size = size) {
-        Crossfade(targetState = state, animationSpec = HiFiMotion.quick(), label = "download_state") { shown ->
-            Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-                when (shown) {
-                    TrackOfflineState.NONE -> Icon(Icons.Rounded.Download, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
-                    TrackOfflineState.DONE -> Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
-                    TrackOfflineState.DOWNLOADING -> {
-                        val lite = LocalHiFiLite.current
-                        val turn = if (lite) null else rememberInfiniteTransition(label = "download_ring")
-                            .animateFloat(0f, 360f, infiniteRepeatable(tween(1_100, easing = LinearEasing)), label = "download_turn")
-                        Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-                            val stroke = 2.5.dp.toPx()
-                            drawArc(palette.textPrimary.copy(alpha = 0.16f), 0f, 360f, false, style = Stroke(stroke))
-                            drawArc(palette.textPrimary, (turn?.value ?: 0f) - 90f, 110f, false, style = Stroke(stroke, cap = StrokeCap.Round))
-                        }
-                        Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(palette.textPrimary))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The real stream quality in a recessed chip; a tap explains what plays and what the server offered. */
+/** A measured format opens details. The station label while it is unknown remains informational. */
 @Composable
 internal fun QualityChip(
-    isRadio: Boolean,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     text: String,
     modifier: Modifier = Modifier
 ) {
@@ -707,7 +443,7 @@ internal fun QualityChip(
             .height(28.dp)
             .hifiRecessed(14.dp)
             .clip(CircleShape)
-            .then(if (isRadio) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.quality_details_title), onClick = onClick))
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.quality_details_title), onClick = onClick))
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -787,9 +523,9 @@ internal fun NextPlate(next: TrackDetailsDto, queueOpen: Boolean, onClick: () ->
                 onDrawBehind { drawRoundRect(highlight, cornerRadius = r, style = Stroke(1.dp.toPx())) }
             }
             .clickable(onClickLabel = stringResource(R.string.cd_ochered), role = Role.Button, onClick = onClick)
-            .padding(start = 10.dp, end = 14.dp),
+            .padding(start = 10.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         AsyncImage(
             model = ImageRequest.Builder(context).cover(next.coverUri, CoverSize.Small).crossfade(true).build(),
@@ -810,15 +546,15 @@ internal fun NextPlate(next: TrackDetailsDto, queueOpen: Boolean, onClick: () ->
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.18.em
             )
-            Text(
+            androidx.compose.foundation.text.BasicText(
                 text = buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = palette.textPrimary)) { append(title) }
                     if (artist.isNotEmpty()) {
                         withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = palette.textSecondary)) { append(" · $artist") }
                     }
                 },
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                style = TextStyle(fontSize = 15.sp, lineHeight = 1.2.em, letterSpacing = (-0.02).em),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 15.sp, stepSize = 0.5.sp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

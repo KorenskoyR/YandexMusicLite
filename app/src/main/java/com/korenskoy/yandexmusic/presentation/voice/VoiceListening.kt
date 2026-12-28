@@ -62,7 +62,7 @@ internal class RecognizerSession(context: Context) {
     private var finished = true
     private var timeoutTask: Runnable? = null
 
-    fun start(onState: (Listening) -> Unit) {
+    fun start(waitForSpeechMs: Long = HEARING_TIMEOUT_MS, onState: (Listening) -> Unit) {
         stop()
         VoiceListeningState.begin()
         held = true
@@ -75,28 +75,34 @@ internal class RecognizerSession(context: Context) {
             return
         }
         recognizer = r
+        // recognizer identity guards against an old service callback following a retry.
+        fun current(): Boolean = !finished && recognizer === r
         var partial = ""
         var level = 0f
         fun finish(state: Listening) {
-            if (finished) return
+            if (!current()) return
             finished = true
             release()
             onState(state)
         }
-        val timeout = Runnable {
-            if (finished) return@Runnable
-            val spoken = partial.trim()
-            finish(if (spoken.isNotEmpty()) Listening.Heard(spoken) else Listening.Missed)
-        }
+        // A partial hypothesis is for display only. In particular it must never authorise an action.
+        val timeout = Runnable { finish(Listening.Missed) }
         timeoutTask = timeout
-        mainHandler.postDelayed(timeout, HEARING_TIMEOUT_MS)
-        r.setRecognitionListener(object : RecognitionListener {
+        mainHandler.postDelayed(timeout, waitForSpeechMs)
+        var started = false
+        fun speechStarted() {
+            if (started || !current()) return
+            started = true
+            mainHandler.removeCallbacks(timeout)
+            mainHandler.postDelayed(timeout, HEARING_TIMEOUT_MS)
+        }
+        val listener = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                if (!finished) onState(Listening.Hearing(partial, level))
+                if (current()) onState(Listening.Hearing(partial, level))
             }
-            override fun onBeginningOfSpeech() = Unit
+            override fun onBeginningOfSpeech() = speechStarted()
             override fun onRmsChanged(rmsdB: Float) {
-                if (finished) return
+                if (!current()) return
                 level = Listening.levelOf(rmsdB)
                 onState(Listening.Hearing(partial, level))
             }
@@ -111,13 +117,16 @@ internal class RecognizerSession(context: Context) {
                 finish(if (text.isNullOrBlank()) Listening.Missed else Listening.Heard(text))
             }
             override fun onPartialResults(partialResults: Bundle?) {
-                if (finished) return
-                firstOf(partialResults)?.takeIf { it.isNotBlank() }?.let { partial = it }
+                if (!current()) return
+                firstOf(partialResults)?.takeIf { it.isNotBlank() }?.let { speechStarted(); partial = it }
                 onState(Listening.Hearing(partial, level))
             }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-        runCatching { r.startListening(VoiceInput.listeningIntent(appContext)) }.onFailure {
+        }
+        runCatching {
+            r.setRecognitionListener(listener)
+            r.startListening(VoiceInput.listeningIntent(appContext))
+        }.onFailure {
             Log.w(TAG, "Listening did not start", it)
             finish(Listening.Failed(Listening.Why.OTHER))
         }

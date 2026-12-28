@@ -29,9 +29,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import com.korenskoy.yandexmusic.presentation.hifi.AppScale
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogDefaults
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.ui.platform.LocalContext
@@ -127,7 +125,8 @@ fun TrackContextMenu(
     offline: TrackOfflineState? = null,
     onDownload: () -> Unit = {},
     onRemoveDownload: () -> Unit = {},
-    onShare: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    onRemoveFromHistory: (() -> Unit)? = null
 ) {
     var picking by remember { mutableStateOf(startWithPlaylists) }
     var naming by remember { mutableStateOf(false) }
@@ -153,7 +152,6 @@ fun TrackContextMenu(
         if (!visible.targetState && visible.isIdle) onDismiss()
     }
     val close: () -> Unit = { visible.targetState = false }
-    val appDensity = LocalDensity.current
     val menuScroll = rememberScrollState()
     val palette = HiFi.palette
     val containerColor = HiFiDialogDefaults.containerColor()
@@ -234,7 +232,7 @@ fun TrackContextMenu(
 
             AnimatedContent(
                 targetState = picking,
-                transitionSpec = { HiFiMotion.windowContentTransition() },
+                transitionSpec = HiFiMotion.windowContentTransition(),
                 label = "track_menu_content"
             ) { isPicking ->
                 if (isPicking) {
@@ -282,6 +280,12 @@ fun TrackContextMenu(
                                     onRemoveDownload()
                                     onDismiss()
                                 }
+                            }
+                        }
+                        if (onRemoveFromHistory != null) {
+                            ContextMenuItem(Icons.Default.PlaylistRemove, stringResource(R.string.listen_remove)) {
+                                onRemoveFromHistory()
+                                onDismiss()
                             }
                         }
                         if (inPlaylist != null) {
@@ -338,51 +342,48 @@ fun TrackContextMenu(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnBackPress = false)
     ) {
-        com.korenskoy.yandexmusic.presentation.hifi.SyncDialogWindowSystemBars()
-        AppScale(appDensity) {
-            Box(Modifier.fillMaxSize()) {
-                AnimatedVisibility(visibleState = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close)
-                    )
-                }
-                BoxWithConstraints(
+        Box(Modifier.fillMaxSize()) {
+            AnimatedVisibility(visibleState = visible, enter = HiFiMotion.scrimEnter(), exit = HiFiMotion.scrimExit()) {
+                Box(
                     Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.safeDrawing),
-                    contentAlignment = Alignment.Center
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close)
+                )
+            }
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                contentAlignment = Alignment.Center
+            ) {
+                val veryNarrow = maxWidth < 380.dp
+                val narrow = maxWidth < 440.dp
+                val maxSafeHeight = (maxHeight * if (veryNarrow) 0.95f else 0.90f).coerceAtLeast(220.dp)
+                val pickerMaxHeight = (maxSafeHeight * 0.65f).coerceIn(140.dp, 420.dp)
+                AnimatedVisibility(
+                    visibleState = visible,
+                    enter = HiFiMotion.windowEnter(),
+                    exit = HiFiMotion.windowExit(),
+                    modifier = Modifier.padding(horizontal = if (veryNarrow) 4.dp else if (narrow) 10.dp else 16.dp, vertical = if (veryNarrow) 8.dp else 14.dp)
                 ) {
-                    val veryNarrow = maxWidth < 380.dp
-                    val narrow = maxWidth < 440.dp
-                    val maxSafeHeight = (maxHeight * if (veryNarrow) 0.95f else 0.90f).coerceAtLeast(220.dp)
-                    val pickerMaxHeight = (maxSafeHeight * 0.65f).coerceIn(140.dp, 420.dp)
-                    AnimatedVisibility(
-                        visibleState = visible,
-                        enter = HiFiMotion.windowEnter(),
-                        exit = HiFiMotion.windowExit(),
-                        modifier = Modifier.padding(horizontal = if (veryNarrow) 4.dp else if (narrow) 10.dp else 16.dp, vertical = if (veryNarrow) 8.dp else 14.dp)
-                    ) {
-                        val shape = RoundedCornerShape(28.dp)
-                        Box(
-                            Modifier
-                                .testTag("track_menu_window")
-                                .then(
-                                    if (veryNarrow) Modifier.fillMaxWidth()
-                                    else Modifier.widthIn(max = 460.dp).fillMaxWidth(if (narrow) 0.96f else 0.92f)
-                                )
-                                .wrapContentHeight()
-                                .heightIn(max = maxSafeHeight)
-                                .animateContentSize(HiFiMotion.windowSize())
-                                .clip(shape)
-                                .background(containerColor)
-                                .border(1.dp, palette.glassBorder, shape)
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                                .padding(top = 14.dp, bottom = 6.dp)
-                        ) { menuBody(pickerMaxHeight) }
-                    }
+                    val shape = RoundedCornerShape(28.dp)
+                    Box(
+                        Modifier
+                            .testTag("track_menu_window")
+                            .then(
+                                if (veryNarrow) Modifier.fillMaxWidth()
+                                else Modifier.widthIn(max = 460.dp).fillMaxWidth(if (narrow) 0.96f else 0.92f)
+                            )
+                            .wrapContentHeight()
+                            .heightIn(max = maxSafeHeight)
+                            .animateContentSize(HiFiMotion.windowSize())
+                            .clip(shape)
+                            .background(containerColor)
+                            .border(1.dp, palette.glassBorder, shape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+                            .padding(top = 14.dp, bottom = 6.dp)
+                    ) { menuBody(pickerMaxHeight) }
                 }
             }
         }

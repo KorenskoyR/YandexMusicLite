@@ -9,6 +9,7 @@ import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -19,7 +20,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import okhttp3.OkHttpClient
@@ -137,8 +137,12 @@ class TrackPreloadManager(
     /** Diagnostic failure reason for Lossless if fallback occurred. */
     private val lastLosslessError = ConcurrentHashMap<String, String>()
 
+    /** A cached result or a delayed response must still respect the current content preference. */
+    private fun permittedUrl(url: String): Boolean =
+        censorBypass?.enabled?.value == true || !CensorBypassRepository.isBypassUrl(url)
+
     internal fun playbackUrl(trackId: String, chosen: String): String? =
-        chosen.takeIf { it.isNotBlank() } ?: getResolvedUrl(trackId)
+        chosen.takeIf { it.isNotBlank() && permittedUrl(it) } ?: getResolvedUrl(trackId)
 
     fun getResolvedUrl(trackId: String): String? {
         val cached = resolvedUrls[trackId] ?: return null
@@ -148,7 +152,7 @@ class TrackPreloadManager(
             resolvedMirrors.remove(trackId)
             return null
         }
-        return cached.url
+        return cached.url.takeIf(::permittedUrl)
     }
 
     /** Peeks the next unused CDN mirror URL without mutating [resolvedUrls]. */
@@ -158,11 +162,12 @@ class TrackPreloadManager(
             resolvedMirrors.remove(trackId)
             return null
         }
-        return cached.urls.firstOrNull { it !in triedUrls }
+        return cached.urls.firstOrNull { it !in triedUrls && permittedUrl(it) }
     }
 
     /** Marks [url] as the active resolved URL for [trackId] preserving its cached TTL/mode. */
     fun selectMirrorUrl(trackId: String, url: String) {
+        if (!permittedUrl(url)) return
         val cached = resolvedMirrors[trackId]
         val fetchedAt = cached?.fetchedAtMs ?: System.currentTimeMillis()
         val compatible = resolvedUrls[trackId]?.compatibleMode ?: soundMode.compatible.value
@@ -185,7 +190,7 @@ class TrackPreloadManager(
             val quality = url?.let { qualityForUrl(it, trackId) }
             if (url != null && quality != null) {
                 val encKey = url.substringAfter("#encraw_key=", "").ifEmpty { null }
-                val mirrors = resolvedMirrors[trackId]?.urls?.filter { it != url }.orEmpty()
+                val mirrors = resolvedMirrors[trackId]?.urls?.filter { it != url && permittedUrl(it) }.orEmpty()
                 return ResolvedStream(url, quality, null, encKey, mirrors)
             }
         }
@@ -627,12 +632,15 @@ class TrackPreloadManager(
             ?.takeIf { allowBypass || !CensorBypassRepository.isBypassUrl(it) }
             ?.let { return it }
 
-        val requestKey = RequestKey(trackId, compatible, mode, allowBypass)
-        val ref = AtomicReference<Deferred<String?>?>()
+        val allowOriginal = allowBypass && censorBypass?.enabled?.value == true
+        val requestKey = RequestKey(trackId, compatible, mode, allowOriginal)
         val deferred = inFlightRequests.computeIfAbsent(requestKey) {
-            scope.async(Dispatchers.IO) {
+            // A lookup in the local index may finish immediately. Publish the job before
+            // launching it so a completed request can never remain in this map.
+            scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 try {
-                    val stream = resolveTarget(trackId, null, mode, compatible, allowBypass) ?: return@async null
+                    val stream = resolveTarget(trackId, null, mode, compatible, allowOriginal) ?: return@async null
+                    if (!permittedUrl(stream.url)) return@async null
                     val now = System.currentTimeMillis()
                     val allUrls = listOf(stream.url) + stream.fallbackUrls
                     resolvedUrls[trackId] = CachedTrackUrl(stream.url, now, compatible, mode)
@@ -644,13 +652,12 @@ class TrackPreloadManager(
                 } catch (e: Exception) {
                     Log.e("TrackPreloadManager", "Error resolving URL for track $trackId", e)
                     null
-                } finally {
-                    ref.get()?.let { inFlightRequests.remove(requestKey, it) }
                 }
-            }.also { ref.set(it) }
+            }
         }
+        deferred.invokeOnCompletion { inFlightRequests.remove(requestKey, deferred) }
         return try {
-            deferred.await()
+            deferred.await()?.takeIf(::permittedUrl)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

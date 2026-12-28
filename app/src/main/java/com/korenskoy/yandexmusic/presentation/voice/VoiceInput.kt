@@ -75,10 +75,14 @@ object VoiceInput {
         context.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0).isNotEmpty()
     }.getOrDefault(false)
 
-    fun route(context: Context): VoiceRoute = routeOf(
-        window = hasSystemWindow(context),
-        recognizer = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
-    )
+    fun route(context: Context): VoiceRoute {
+        val saved = savedRecognizer(context)
+        if (saved != null && recognizers(context).any { it.id == saved }) return VoiceRoute.RECOGNIZER
+        return routeOf(
+            window = hasSystemWindow(context),
+            recognizer = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+        )
+    }
 
     /** The window first, the service second. Pure. */
     fun routeOf(window: Boolean, recognizer: Boolean): VoiceRoute = when {
@@ -108,7 +112,9 @@ object VoiceInput {
 
     private fun prefs(context: Context) = context.getSharedPreferences("voice", Context.MODE_PRIVATE)
     fun savedRecognizer(context: Context): String? = prefs(context).getString("recognizer", null)
-    fun saveRecognizer(context: Context, id: String) = prefs(context).edit { putString("recognizer", id) }
+    fun saveRecognizer(context: Context, id: String?) = prefs(context).edit { putString("recognizer", id) }
+
+    internal fun preferences(context: Context) = prefs(context)
 
     fun micGranted(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -146,7 +152,15 @@ object VoiceInput {
 @Composable
 fun rememberVoiceRoute(): VoiceRoute {
     val context = LocalContext.current
-    var route by remember { mutableStateOf(VoiceInput.route(context)) }
+    var route by remember(context) { mutableStateOf(VoiceInput.route(context)) }
+    DisposableEffect(context) {
+        val prefs = VoiceInput.preferences(context)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "recognizer" || key == null) route = VoiceInput.route(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     LifecycleResumeEffect(Unit) {
         route = VoiceInput.route(context)
         onPauseOrDispose { }

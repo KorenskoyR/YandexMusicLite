@@ -63,8 +63,8 @@ object AppPresence {
 }
 
 internal object BluetoothAutoplayRules {
-    fun canResumeBlip(audioMode: Int, canStartPlayback: Boolean): Boolean =
-        canStartPlayback && !AudioFocusBridge.isCallAudioMode(audioMode)
+    fun canResumeBlip(audioMode: Int, canStartPlayback: Boolean, externalMusicActive: Boolean): Boolean =
+        canStartPlayback && !externalMusicActive && !AudioFocusBridge.isCallAudioMode(audioMode)
 
     fun canAutoPlay(
         isBluetooth: Boolean,
@@ -79,8 +79,7 @@ internal object BluetoothAutoplayRules {
         !AudioFocusBridge.isCallAudioMode(audioMode) &&
         !externalMusicActive &&
         lastStopCause != StopCause.FOCUS_LOST &&
-        lastStopCause != StopCause.USER_APP &&
-        lastStopCause != StopCause.USER_DEVICE
+        lastStopCause?.byListener != true
 }
 
 /**
@@ -113,7 +112,7 @@ class BluetoothAutoplay @Inject constructor(
             }
             baseline = known + outputs.map { it.id }
             val fresh = outputs.filter { it.id !in known }
-            if (fresh.isNotEmpty()) onConnected(bluetooth = fresh.any { it.type in BLUETOOTH_OUTPUTS })
+            if (fresh.isNotEmpty()) onConnected(fresh)
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
@@ -129,36 +128,38 @@ class BluetoothAutoplay @Inject constructor(
             .onFailure { Log.w(TAG, "Audio devices are not observable here", it) }
     }
 
-    private fun onConnected(bluetooth: Boolean) {
+    private fun onConnected(outputs: List<AudioDeviceInfo>) {
         connectJob?.cancel()
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val owner = auth.sessionGeneration
+        val revision = playback.playbackRequestRevision
+        fun eligible() = owner == auth.sessionGeneration && !auth.getToken().isNullOrEmpty() &&
+            revision == playback.playbackRequestRevision && playback.canStartFromOutput &&
+            AppPresence.callActiveOrCooldownProvider?.invoke() != true
         connectJob = scope.launch {
-            if (auth.getToken().isNullOrEmpty() || playback.isPlaying.value) return@launch
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val audioMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
-            // Never resume or autoplay over a phone call / HFP SCO session or within 2s cooldown (#23, #57)
-            if (AudioFocusBridge.isCallAudioMode(audioMode) || AppPresence.callActiveOrCooldownProvider?.invoke() == true) return@launch
-            // Back within seconds of going away: the music it paused plays on
-            if (BluetoothAutoplayRules.canResumeBlip(audioMode, AppPresence.canStartPlayback) && playback.resumeAfterOutputBlip()) {
+            if (!eligible()) return@launch
+            if (BluetoothAutoplayRules.canResumeBlip(manager.mode, AppPresence.canStartPlayback, manager.isMusicActive) &&
+                playback.resumeAfterOutputBlip()
+            ) {
                 Log.i(TAG, "The output came back at once: the music plays on")
                 return@launch
             }
-            val externalActive = audioManager?.isMusicActive == true
-            val canAutoPlay = BluetoothAutoplayRules.canAutoPlay(
-                isBluetooth = bluetooth,
-                autoplayEnabled = settings.bluetoothAutoplay.first(),
-                canStartPlayback = AppPresence.canStartPlayback,
-                audioMode = audioMode,
-                externalMusicActive = externalActive,
-                lastStopCause = playback.lastStopCause()
-            )
-            if (!canAutoPlay) {
-                if (bluetooth && !AppPresence.canStartPlayback) {
-                    Log.i(TAG, "Car connected while the app is in the background: Android does not let it start the music")
-                }
-                return@launch
-            }
+            val bluetoothIds = outputs.filter { it.type in BLUETOOTH_OUTPUTS }.map { it.id }
+            if (bluetoothIds.isEmpty() || !settings.bluetoothAutoplay.first()) return@launch
             playback.awaitRestoredSession()
             val startMode = settings.startMusic.first()
+            // Restoration and settings reads can outlive a call, route, manual pause or account.
+            val enabled = settings.bluetoothAutoplay.first()
+            if (!eligible()) return@launch
+            val canAutoPlay = BluetoothAutoplayRules.canAutoPlay(
+                isBluetooth = bluetoothIds.any { baseline?.contains(it) == true },
+                autoplayEnabled = enabled,
+                canStartPlayback = AppPresence.canStartPlayback,
+                audioMode = manager.mode,
+                externalMusicActive = manager.isMusicActive,
+                lastStopCause = playback.lastStopCause()
+            )
+            if (!canAutoPlay) return@launch
             if (startMode == StartMusic.WAVE && playback.currentSource.value != PlaylistSource.VIBE) {
                 playback.playMyVibe()
             } else {

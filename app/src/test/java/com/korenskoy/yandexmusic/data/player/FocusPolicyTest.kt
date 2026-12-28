@@ -18,6 +18,8 @@ class FocusPolicyTest {
     /** A player and Android as the rules see them: what they were asked to do is written down. */
     private class World : FocusPolicy.Actions {
         var playing = false
+        var pendingEnd = false
+        override fun hasPendingStart(): Boolean = pendingEnd
         var answer = AUDIOFOCUS_REQUEST_GRANTED
         val done = mutableListOf<String>()
         override fun request(): Int = answer.also { done += "request" }
@@ -26,6 +28,7 @@ class FocusPolicyTest {
         }
         override fun wantsToPlay(): Boolean = playing
         override fun pause(cause: StopCause) {
+            pendingEnd = false
             playing = false
             done += "pause $cause"
         }
@@ -50,6 +53,96 @@ class FocusPolicyTest {
     private fun changed(change: Int) {
         focus.onFocusChange(change)
         focus.onWantsToPlay(world.playing)
+    }
+
+    @Test
+    fun permanentLossBeforeEndDeliveryCancelsTheNextTrackUntilExplicitPlay() {
+        start()
+        world.playing = false
+        world.pendingEnd = true
+        focus.onFocusChange(AUDIOFOCUS_LOSS)
+        // The outstanding STATE_ENDED offer is accepted only while playWhenReady is true.
+        if (world.pendingEnd) start()
+        assertFalse(world.playing)
+        assertFalse(focus.resumeOnGain)
+        assertEquals(1, world.done.count { it == "pause FOCUS_LOST" })
+        assertEquals(1, world.done.count { it == "request" })
+        start()
+        assertTrue(focus.hasFocus)
+        assertEquals(2, world.done.count { it == "request" })
+    }
+
+    @Test
+    fun permanentLossDoesNotReplaceAnAlreadyCompletedListenerPause() {
+        start()
+        world.playing = false
+        focus.onFocusChange(AUDIOFOCUS_LOSS)
+        assertFalse(world.done.any { it.startsWith("pause") })
+        assertFalse(focus.resumeOnGain)
+    }
+
+    @Test
+    fun transientBetweenTracksKeepsTheNextStartUntilOneGain() {
+        start()
+        world.playing = false
+        focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)
+        start()
+        assertFalse(world.playing)
+        focus.onWantsToPlay(false)
+        changed(AUDIOFOCUS_GAIN)
+        changed(AUDIOFOCUS_GAIN)
+        assertTrue(world.playing)
+        assertEquals(1, world.done.count { it == "resume" })
+        assertEquals(1, world.done.count { it == "request" })
+    }
+
+    @Test
+    fun callBetweenTracksKeepsTheNextStartWithoutAnotherFocusRequest() {
+        start()
+        world.playing = false
+        focus.onCallRouteChanged(true)
+        start()
+        assertFalse(world.playing)
+        focus.onWantsToPlay(false)
+        focus.onCallRouteChanged(false)
+        assertTrue(world.playing)
+        assertEquals(1, world.done.count { it == "resume" })
+        assertEquals(1, world.done.count { it == "request" })
+    }
+
+    @Test
+    fun synchronousStartBeforeFlowEmissionAlsoWaitsForGain() {
+        start()
+        world.playing = false
+        focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)
+        world.playing = true
+        assertFalse(focus.requestBeforePlay())
+        world.playing = false
+        changed(AUDIOFOCUS_GAIN)
+        assertTrue(world.playing)
+    }
+
+    @Test
+    fun queueEndIsNotAPendingStart() {
+        start()
+        world.playing = false
+        focus.onFocusChange(AUDIOFOCUS_LOSS_TRANSIENT)
+        focus.onFocusChange(AUDIOFOCUS_GAIN)
+        assertFalse(world.playing)
+        assertFalse(focus.hasFocus)
+        assertFalse("resume" in world.done)
+    }
+
+    @Test
+    fun changingTracksCannotEndTheNavigatorsDuck() {
+        start()
+        changed(AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertTrue(focus.requestBeforePlay())
+        assertTrue(focus.isDucked)
+        assertEquals("duck true", world.done.last())
+        changed(AUDIOFOCUS_GAIN)
+        assertFalse(focus.isDucked)
+        assertTrue(world.playing)
     }
 
     @Test

@@ -1,9 +1,12 @@
 package com.korenskoy.yandexmusic.presentation.car
 
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.activity.compose.LocalActivity
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
+import com.korenskoy.yandexmusic.presentation.hifi.remoteOpener
+import com.korenskoy.yandexmusic.presentation.voice.VoiceDestination
+import com.korenskoy.yandexmusic.presentation.voice.VoiceDestinationEffect
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -15,10 +18,7 @@ import com.korenskoy.yandexmusic.presentation.hifi.toArtist
 import com.korenskoy.yandexmusic.presentation.hifi.toAlbum
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackHeadline
-import com.korenskoy.yandexmusic.presentation.hifi.ShrinkToFit
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.korenskoy.yandexmusic.presentation.hifi.TrackLyrics
 import com.korenskoy.yandexmusic.presentation.hifi.LyricsPanel
@@ -29,8 +29,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.korenskoy.yandexmusic.presentation.hifi.lyricsClose
 import androidx.compose.runtime.SideEffect
 import com.korenskoy.yandexmusic.domain.model.CarLayout
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Lyrics
 import com.korenskoy.yandexmusic.presentation.hifi.rememberLyrics
 import com.korenskoy.yandexmusic.presentation.hifi.rememberAiMark
 import com.korenskoy.yandexmusic.presentation.hifi.AiChip
@@ -100,12 +98,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HeartBroken
@@ -271,7 +267,14 @@ fun CarScreen(
     sessionRestored: Boolean = true,
     onOpenLibrary: (() -> Unit)? = null,
     onQualityClick: (() -> Unit)? = null,
-    readDelivery: (() -> DeliverySnapshot)? = null
+    readDelivery: (() -> DeliverySnapshot)? = null,
+    carSourceBar: Boolean = true,
+    carOnlyMode: Boolean = false,
+    onExitPermanent: () -> Unit = onExit,
+    onShake: () -> Unit = {},
+    refreshing: Boolean = false,
+    preview: List<TrackDetailsDto> = emptyList(),
+    inOfflineMix: Boolean = false
 ) {
     val palette = HiFi.palette
     var showDelivery by remember { mutableStateOf(false) }
@@ -282,6 +285,11 @@ fun CarScreen(
     var tuneOpen by rememberSaveable { mutableStateOf(initialTuneOpen) }
     var queueOpen by rememberSaveable { mutableStateOf(initialQueueOpen) }
     var downloadsOpen by rememberSaveable { mutableStateOf(initialDownloadsOpen && deviceMusic?.opensPanel == true) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmExit by rememberSaveable { mutableStateOf(false) }
+    val activity = LocalActivity.current
+    // Register the root first. The most recent enabled handler closes its own panel.
+    BackHandler { if (carOnlyMode) activity?.moveTaskToBack(true) else onExit() }
     BackHandler(enabled = tuneOpen) { tuneOpen = false }
     BackHandler(enabled = queueOpen) { queueOpen = false }
     BackHandler(enabled = downloadsOpen) { downloadsOpen = false }
@@ -310,17 +318,15 @@ fun CarScreen(
     val panelOpen = queueOpen || downloadsOpen || stationsOpen || playlistsOpen
     // The music left the device (the drive was taken out): the choice goes with it
     LaunchedEffect(deviceMusic?.opensPanel) { if (deviceMusic?.opensPanel != true) downloadsOpen = false }
-    BackHandler(onBack = onExit)
     val view = LocalView.current
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
     }
-    LaunchedEffect(sessionRestored) {
-        if (sessionRestored && !isPlaying && currentTrack == null) onPlayMyVibe()
+    // The automatic start policy belongs to the session. Entering this screen is navigation.
+    val playPause: () -> Unit = {
+        if (isPlaying || currentTrack != null) onPlayPauseClick() else if (sessionRestored) onPlayMyVibe()
     }
-
-    val playPause = { if (!isPlaying && currentTrack == null) onPlayMyVibe() else onPlayPauseClick() }
     val latestPlayPause by androidx.compose.runtime.rememberUpdatedState(playPause)
     val gesturesEnabled by androidx.compose.runtime.rememberUpdatedState(!panelOpen && !tuneOpen && !lyricsOpen)
     val isRadio = currentTrack?.isRadio == true
@@ -350,6 +356,7 @@ fun CarScreen(
         else -> stringResource(R.string.car_next)
     }
     val sourceLabel = when {
+        inOfflineMix -> stringResource(R.string.interface_player_offline)
         trackWaveSeed != null && active == CarSource.WAVE -> stringResource(R.string.wave_by_track_car, trackWaveSeed.title.orEmpty())
         else -> null
     } ?: when (active) {
@@ -371,14 +378,7 @@ fun CarScreen(
     val fraction = { if (durationMs > 0 && !isRadio) progress().toFloat() / durationMs else 0f }
     @Suppress("UNUSED_VARIABLE")
     val unusedPlayHits = onPlayHits
-    val sources = listOf(
-        DockItem(
-            source = null,
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            label = stringResource(R.string.cd_nazad),
-            contentDescription = stringResource(R.string.car_exit),
-            onClick = onExit
-        ),
+    val sources = if (!carSourceBar) emptyList() else listOf(
         DockItem(
             source = CarSource.WAVE,
             icon = Icons.Rounded.Waves,
@@ -412,6 +412,57 @@ fun CarScreen(
     val anyPanelOpen = tuneOpen || queueOpen || downloadsOpen || stationsOpen || playlistsOpen
     LaunchedEffect(anyPanelOpen) { if (!anyPanelOpen) activePanelCoords = null }
     val showRepeatAndShuffle = PlaybackQueue.supportsRepeatAndShuffle(source, isRadio)
+    val openMenu = { menuOpen = true }
+    val canShowLyrics = lyrics?.offered == true
+    val menuCovered = menuOpen || confirmExit
+    VoiceDestinationEffect(
+        VoiceDestination.MENU, VoiceDestination.QUEUE, VoiceDestination.LYRICS,
+        VoiceDestination.QUALITY, VoiceDestination.DELIVERY, VoiceDestination.TUNE, VoiceDestination.RADIO
+    ) { target ->
+        menuOpen = false
+        confirmExit = false
+        showDelivery = false
+        closeAllPanels()
+        when (target) {
+            VoiceDestination.MENU -> openMenu()
+            VoiceDestination.QUEUE -> if (!isRadio) openQueue() else if (radio != null) openStations()
+            VoiceDestination.LYRICS -> if (canShowLyrics) lyricsOpen = true
+            VoiceDestination.QUALITY -> onQualityClick?.invoke()
+            VoiceDestination.DELIVERY -> onDeliveryClick?.invoke()
+            VoiceDestination.TUNE -> openTune()
+            VoiceDestination.RADIO -> if (radio != null) openStations() else onPlayRadio()
+            else -> Unit
+        }
+    }
+    if (menuOpen) {
+        val catalog = currentTrack?.takeIf { !it.isRadio && !it.isLocal }
+        val returnToWave = trackWaveSeed != null && active == CarSource.WAVE
+        CarMenu(
+            active = active, lyricsOpen = lyricsOpen, returnToWave = returnToWave,
+            repeatMode = repeatMode, shuffled = shuffled,
+            onWave = onPlayMyVibe,
+            onLibrary = { onOpenLibrary?.invoke() ?: onPlayFavorites() },
+            onRadio = onPlayRadio,
+            onLyrics = if (canShowLyrics) ({
+                val opening = !lyricsOpen
+                closeAllPanels()
+                lyricsOpen = opening
+            }) else null,
+            onTrackWave = if (returnToWave) onBackToMyWave else catalog?.let { { onTrackWave(it) } },
+            onShare = if (catalog != null && onShareClick != null) ({ onShareClick(catalog) }) else null,
+            onAdd = togglePlaylists.takeIf { canAdd },
+            onRepeat = onCycleRepeat.takeIf { showRepeatAndShuffle || (!isRadio && source == PlaylistSource.VIBE) },
+            onShuffle = onToggleShuffle.takeIf { showRepeatAndShuffle },
+            onExit = { if (carOnlyMode) confirmExit = true else onExit() },
+            onClose = { menuOpen = false }
+        )
+    }
+    if (confirmExit && carOnlyMode) {
+        ExitCarDialog(
+            onConfirm = { confirmExit = false; onExitPermanent() },
+            onCancel = { confirmExit = false }
+        )
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -537,8 +588,7 @@ fun CarScreen(
                 onClose = { lyricsOpen = false }
             )
         ) {
-        // "Настроить волну": big enough to hit without aiming. Lying down it opens over the cover column,
-        // standing it takes the cover's place — the controls and the sources are never covered
+        // A centered window shared by all layouts. Keep its long content scrollable.
         val tunePanel: @Composable (Modifier, Boolean) -> Unit = { panelModifier, segments ->
             Column(
                 panelModifier
@@ -546,13 +596,11 @@ fun CarScreen(
                     .background(palette.sheetFill.copy(alpha = 0.97f))
                     .border(1.dp, palette.glassBorder, RoundedCornerShape(u(30f)))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                    // Never cut: on a cramped screen the panel scrolls inside its place
-                    .verticalScroll(rememberScrollState())
                     .padding(start = u(20f), end = u(18f), top = u(16f), bottom = u(18f))
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.wave_tune_title), color = palette.textPrimary, fontSize = u.sp(28f), fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-                    if (!waveTuning.isDefault) {
+                    if (!waveTuning.isDefault && !waveTuning.favoriteArtistsOnly) {
                         Box(
                             Modifier
                                 .size(u(56f))
@@ -574,7 +622,14 @@ fun CarScreen(
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_zakryt), tint = palette.textPrimary, modifier = Modifier.size(u(24f)))
                     }
                 }
-                WaveTuneChoices(waveTuning, onWaveTuningChange, segments = segments, optionHeight = u(56f), fontSize = u.sp(15f), captionSize = u.sp(14f), gap = u(10f))
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    WaveTuneChoices(
+                        waveTuning, onWaveTuningChange, segments = segments, optionHeight = u(56f),
+                        fontSize = u.sp(15f), captionSize = u.sp(14f), gap = u(10f),
+                        onShake = onShake, refreshing = refreshing, preview = preview,
+                        waveActive = source == PlaylistSource.VIBE
+                    )
+                }
             }
         }
         // "Очередь": what plays now and what follows, in rows big enough to hit while parked; a tap plays it
@@ -598,105 +653,31 @@ fun CarScreen(
             }
         }
         val queueCount = russianQuantityString(upcoming.size, R.string.tracks_count_one, R.string.tracks_count_few, R.string.tracks_count_many)
-        // The wave's buttons: in the header on a wide screen, in a row under it on a tall one
-        val onWave = active == CarSource.WAVE
-        val showLyricsSlot = currentTrack?.let { !it.isRadio && !it.isLocal } == true
-        val lyricsEnabled = lyrics?.offered == true
-        val wavePills: @Composable (Modifier) -> Unit = { pill ->
-            val pillHeight = u(56f)
-            val pillFont = u.sp(18f)
-            // Standing on a phone three pills and more go without icons: each says its whole name
-            val pills = (if (trackWaveSeed != null && onWave) 2 else listOf(currentTrack?.let { !it.isRadio && !it.isLocal } == true, onWave).count { it }) +
-                listOf(showLyricsSlot).count { it }
-            val icons = lyingShape || pills < 3 || maxWidth.value / u.factor >= WIDE_STANDING_ROW
-            if (trackWaveSeed != null && onWave) {
-                WavePill(Icons.Rounded.Waves, stringResource(R.string.wave_back_to_mine), modifier = pill, showIcon = icons, active = false, height = pillHeight, fontSize = pillFont, onClick = onBackToMyWave)
-                WavePill(Icons.Rounded.Tune, stringResource(R.string.wave_tune_short), modifier = pill, showIcon = icons, active = !waveTuning.isDefault, height = pillHeight, fontSize = pillFont,
-                    onClick = openTune, description = stringResource(R.string.wave_tune_title))
-            } else {
-                currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { track ->
-                    WavePill(Icons.Rounded.Waves, stringResource(R.string.wave_by_track), modifier = pill, showIcon = icons, active = false, height = pillHeight, fontSize = pillFont, onClick = { onTrackWave(track) })
-                }
-                if (onWave) {
-                    val summary = waveTuningSummary(waveTuning)
-                    WavePill(Icons.Rounded.Tune, summary ?: stringResource(R.string.wave_tune_short), modifier = pill, showIcon = icons, active = summary != null, height = pillHeight, fontSize = pillFont,
-                        onClick = openTune, description = summary?.let { stringResource(R.string.wave_tune_cd, it) } ?: stringResource(R.string.wave_tune_title))
-                    if (!waveTuning.isDefault) {
-                        CarHeaderIconPill(
-                            icon = Icons.Rounded.RestartAlt,
-                            description = stringResource(R.string.wave_tune_reset),
-                            active = false,
-                            size = pillHeight,
-                            onClick = { onWaveTuningChange(WaveTuning()) }
-                        )
+        val tuneSummary = waveTuningSummary(waveTuning)
+        val tuneLabel = stringResource(R.string.wave_tune_title)
+        val menuLabel = stringResource(R.string.interface_menu)
+        val tuneDescription = tuneSummary?.let { stringResource(R.string.wave_tune_cd, it) } ?: tuneLabel
+        val actionButtons: @Composable () -> Unit = {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val available = maxWidth
+                val long = lyingShape && available >= u(408f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(u(if (long) 12f else 8f))
+                ) {
+                    if (long) {
+                        WavePill(Icons.Rounded.Tune, tuneLabel, active = !waveTuning.isDefault,
+                            height = u(56f), fontSize = u.sp(18f), onClick = openTune, description = tuneDescription,
+                            modifier = Modifier.remoteOpener(tuneOpen).semantics { contentDescription = tuneDescription })
+                        WavePill(Icons.Rounded.MoreVert, menuLabel, active = menuCovered,
+                            height = u(56f), fontSize = u.sp(18f), onClick = openMenu, description = menuLabel,
+                            modifier = Modifier.remoteOpener(menuCovered).semantics { contentDescription = menuLabel })
+                    } else {
+                        val size = minOf(u(52f), ((available - u(8f)) / 2f).coerceAtLeast(0.dp))
+                        CarHeaderIconPill(Icons.Rounded.Tune, tuneDescription, !waveTuning.isDefault, size, covered = tuneOpen, onClick = openTune)
+                        CarHeaderIconPill(Icons.Rounded.MoreVert, menuLabel, menuCovered, size, covered = menuCovered, onClick = openMenu)
                     }
                 }
-            }
-            if (showLyricsSlot) {
-                WavePill(
-                    Icons.Rounded.Lyrics, stringResource(R.string.lyrics_short), enabled = lyricsEnabled, modifier = pill, showIcon = icons, active = lyricsOpen, height = pillHeight, fontSize = pillFont,
-                    description = stringResource(if (lyricsOpen) R.string.lyrics_hide else R.string.lyrics_show),
-                    onClick = {
-                        val opening = !lyricsOpen
-                        closeAllPanels()
-                        lyricsOpen = opening
-                    }
-                )
-            }
-        }
-        val compactWaveIcons: @Composable () -> Unit = {
-            val iconBtnSize = u(46f)
-            if (trackWaveSeed != null && onWave) {
-                CarHeaderIconPill(
-                    icon = Icons.Rounded.Waves,
-                    description = stringResource(R.string.wave_back_to_mine),
-                    active = true,
-                    size = iconBtnSize,
-                    onClick = onBackToMyWave
-                )
-            } else {
-                currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { track ->
-                    CarHeaderIconPill(
-                        icon = Icons.Rounded.Waves,
-                        description = stringResource(R.string.wave_by_track),
-                        active = false,
-                        size = iconBtnSize,
-                        onClick = { onTrackWave(track) }
-                    )
-                }
-            }
-            if (onWave) {
-                val summary = waveTuningSummary(waveTuning)
-                CarHeaderIconPill(
-                    icon = Icons.Rounded.Tune,
-                    description = summary?.let { stringResource(R.string.wave_tune_cd, it) } ?: stringResource(R.string.wave_tune_title),
-                    active = summary != null,
-                    size = iconBtnSize,
-                    onClick = openTune
-                )
-                if (!waveTuning.isDefault) {
-                    CarHeaderIconPill(
-                        icon = Icons.Rounded.RestartAlt,
-                        description = stringResource(R.string.wave_tune_reset),
-                        active = false,
-                        size = iconBtnSize,
-                        onClick = { onWaveTuningChange(WaveTuning()) }
-                    )
-                }
-            }
-            if (showLyricsSlot) {
-                CarHeaderIconPill(
-                    icon = Icons.Rounded.Lyrics,
-                    enabled = lyricsEnabled,
-                    description = stringResource(if (lyricsOpen) R.string.lyrics_hide else R.string.lyrics_show),
-                    active = lyricsOpen,
-                    size = iconBtnSize,
-                    onClick = {
-                        val opening = !lyricsOpen
-                        closeAllPanels()
-                        lyricsOpen = opening
-                    }
-                )
             }
         }
         Box(Modifier.fillMaxSize().hiddenUnder(tuneOpen)) {
@@ -709,11 +690,8 @@ fun CarScreen(
             onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, steeringWheelOnLeft = steeringWheelOnLeft,
             onCoverClick = { if (isRadio && radio != null) openStations() else if (!isRadio) openQueue() },
             coverDescription = stringResource(if (isRadio) R.string.car_stations else R.string.cd_ochered),
-            onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen,
-            repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
-            shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-            showRepeatAndShuffle = showRepeatAndShuffle,
-            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
+            onOpenSearch = onOpenSearch.takeUnless { carSourceBar },
+            onTune = openTune, onMenu = openMenu, menuCovered = menuCovered,
             onQualityClick = onQualityClick,
             onDeliveryClick = onDeliveryClick,
             panelOpen = queueOpen || downloadsOpen || stationsOpen || playlistsOpen
@@ -721,9 +699,9 @@ fun CarScreen(
             // Standing/split compacts wave controls into row 1 so cover keeps height and bottom dock never clips
             CarHeader(
                 u, showClock, onDeliveryClick,
-                pills = if (lyingShape) ({ wavePills(Modifier) }) else compactWaveIcons,
+                pills = actionButtons,
+                onOpenSearch = onOpenSearch.takeUnless { carSourceBar },
                 onOpenSettings = onOpenSettings, onVoiceSearch = onVoiceSearch, grow = headerGrow,
-                showCaption = lyingShape || (onOpenSettings == null && onVoiceSearch == null),
                 compact = !lyingShape,
                 showClockDate = lyingShape || usableWidth >= 400.dp
             )
@@ -752,7 +730,6 @@ fun CarScreen(
                     true -> CarWide.layout(roomWidth, roomHeight, layout, true) ?: CarWide.layout(roomWidth, roomHeight, CarLayout.THREE)
                     false -> null
                 }
-                LaunchedEffect(wide != null) { if (wide != null) queueOpen = false }
                 val twoColDriverWidth = carDriverWidth(roomWidth, controlsGrow)
                 val lyingPanelWidth = (wide?.let { u(it.cover) } ?: androidx.compose.ui.unit.min(u(500f), (maxWidth - u(twoColDriverWidth + LYING_GAP)).coerceAtLeast(0.dp))).coerceAtLeast(minOf(u(360f), maxWidth))
                 if (wide != null) {
@@ -767,11 +744,7 @@ fun CarScreen(
                             sources = sources, active = active, onSeek = onSeek,
                             modifier = Modifier.width(big(CarWide.DRIVER_WIDTH)).fillMaxHeight(),
                             showDock = false,
-                            onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
-                            repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
-                            shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-                            showRepeatAndShuffle = showRepeatAndShuffle,
-                            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
+                            controlsGrow = controlsGrow,
                             onQualityClick = onQualityClick
                         )
                     }
@@ -784,17 +757,17 @@ fun CarScreen(
                             } else {
                                 CarNextList(
                                     u = u, modifier = Modifier.weight(1f).fillMaxWidth(), caption = nextCaption, count = queueCount,
-                                    current = currentTrack, upcoming = upcoming, loading = upcomingLoading, onClick = onUpcomingClick
+                                    current = currentTrack, upcoming = upcoming, loading = upcomingLoading,
+                                    onClick = onUpcomingClick, onQueue = openQueue
                                 )
                             }
-                            Spacer(Modifier.height(u(14f)))
+                            if (sources.isNotEmpty()) Spacer(Modifier.height(u(14f)))
                             Dock(u, sources, active, compact = false, narrow = true)
                         }
                     }
                     val cover: @Composable () -> Unit = {
-                        val farAlpha by androidx.compose.animation.core.animateFloatAsState(if (panelOpen && !queueOpen) 0f else 1f, HiFiMotion.standard(), label = "car_far_wide")
-                        // Faded under a panel: out of reach for touch and for the screen reader too
-                        CarCover(u, currentTrack, Modifier.size(u(wide.cover)).graphicsLayer { alpha = farAlpha }.hiddenUnder(panelOpen && !queueOpen))
+                        val farAlpha by androidx.compose.animation.core.animateFloatAsState(if (panelOpen) 0f else 1f, HiFiMotion.standard(), label = "car_far_wide")
+                        CarCover(u, currentTrack, Modifier.size(u(wide.cover)).graphicsLayer { alpha = farAlpha }.hiddenUnder(panelOpen))
                     }
                     Row(
                         Modifier.fillMaxSize(),
@@ -816,11 +789,7 @@ fun CarScreen(
                             sources = sources, active = active, onSeek = onSeek,
                             // Keep driver column width stable when opening panels so Lixiang / wide head units never jump
                             modifier = Modifier.width(u(twoColDriverWidth)).fillMaxHeight(),
-                            onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
-                            repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
-                            shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-                            showRepeatAndShuffle = showRepeatAndShuffle,
-                            onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
+                            controlsGrow = controlsGrow,
                             onQualityClick = onQualityClick
                         )
                     }
@@ -896,7 +865,7 @@ fun CarScreen(
                     .heightIn(max = (maxHeight - u(16f)).coerceAtLeast(0.dp))
                     .onGloballyPositioned { activePanelCoords = it }
                 when {
-                    queueOpen && lying && wide == null -> queuePanel(lyingPanelModifier)
+                    queueOpen && lying -> queuePanel(lyingPanelModifier)
                     downloadsOpen && lying -> downloadsPanel(lyingPanelModifier)
                     playlists != null && playlistsOpen && lying && currentTrack != null ->
                         CarPlaylistsPanel(u, playlists, currentTrack, lyingPanelModifier, onClose = { playlistsOpen = false })
@@ -947,11 +916,7 @@ fun CarScreen(
                         modifier = Modifier.widthIn(max = u(560f * controlsGrow)).fillMaxWidth(),
                         showUpper = !overlay,
                         compactDock = true,
-                        onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
-                        repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
-                        shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-                        showRepeatAndShuffle = showRepeatAndShuffle,
-                        onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
+                        controlsGrow = controlsGrow,
                         onQualityClick = onQualityClick,
                         beforeDock = when {
                             isRadio && radio != null && !stationsOpen -> { { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StationsPill(u, radio.favourites.size, onClick = openStations) } } }
@@ -984,11 +949,7 @@ fun CarScreen(
                         stretchUpper = false,
                         fitUpperToBounds = fitBounds,
                         compactDock = true,
-                        onAddToPlaylist = togglePlaylists.takeIf { canAdd }, playlistsOpen = playlistsOpen, controlsGrow = controlsGrow,
-                        repeatMode = repeatMode, onCycleRepeat = onCycleRepeat,
-                        shuffled = shuffled, onToggleShuffle = onToggleShuffle,
-                        showRepeatAndShuffle = showRepeatAndShuffle,
-                        onShare = currentTrack?.takeIf { !it.isRadio && !it.isLocal }?.let { tr -> onShareClick?.let { share -> { share(tr) } } },
+                            controlsGrow = controlsGrow,
                         onQualityClick = onQualityClick,
                         beforeDock = beforeDockSlot
                     )
@@ -1042,10 +1003,11 @@ fun CarScreen(
         // The strip: a panel over the title and the cover, the controls beside it stay free
         if (stripPanel) {
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(carBarInsets).padding(horizontal = u(STRIP_SIDE), vertical = u(16f))) {
-                val panelWidth = (maxWidth - u(56f + 28f + STRIP_CONTROLS + 28f)).coerceIn(0.dp, maxWidth)
-                val contentH = u(STRIP_ROW + 20f + 96f)
+                val panelWidth = (maxWidth - u(STRIP_ACTIONS + 28f + STRIP_CONTROLS + 28f)).coerceIn(0.dp, maxWidth)
+                val dockHeight = if (sources.isEmpty()) 0f else 116f
+                val contentH = u(STRIP_ROW + dockHeight)
                 val topOffset = ((maxHeight - contentH) / 2f).coerceAtLeast(0.dp)
-                val maxPanelH = (maxHeight - u(20f + 96f)).coerceAtLeast(0.dp)
+                val maxPanelH = (maxHeight - u(dockHeight)).coerceAtLeast(0.dp)
                 // The row's height only, aligned with CarStrip's centered upper row so the dock underneath stays free
                 val panelModifier = Modifier
                     .align(if (steeringWheelOnLeft) Alignment.TopEnd else Alignment.TopStart)
@@ -1076,7 +1038,7 @@ fun CarScreen(
                 val veryNarrow = maxWidth < 380.dp
                 val hPad = if (veryNarrow) u(8f) else u(20f)
                 val vPad = if (veryNarrow) u(8f) else u(16f)
-                val maxTuneHeight = ((maxHeight - vPad * 2) * 0.94f).coerceAtLeast(200.dp)
+                val maxTuneHeight = ((maxHeight - vPad * 2) * 0.88f).coerceAtLeast(200.dp)
                 val availW = (maxWidth - hPad * 2).coerceAtLeast(180.dp)
                 val cardMaxWidth = if (veryNarrow) availW else minOf(availW * 0.92f, u(560f))
                 AnimatedVisibility(
@@ -1106,12 +1068,16 @@ fun CarScreen(
  * Whether «В авто» can have three columns on a screen of [width] × [height] dp lying (the settings offer the
  * choice only then): the header and the margins taken off as on the car screen.
  */
-fun carWidePossible(width: Dp, height: Dp): Boolean {
-    val s = carScaleOf(width, height, isLandscape = true)
-    return CarWide.possible(width.value / s - CAR_SIDE_MARGINS, height.value / s - CAR_HEADER_AND_BOTTOM)
+fun carWidePossible(width: Dp, height: Dp, interfaceScale: Float = 1f): Boolean {
+    if (width <= 0.dp || height <= 0.dp || !carLyingShape(true, width, height)) return false
+    if (carStripOf(width, height, wasStrip = false)) return false
+    val scale = carScaleOf(width, height, isLandscape = true, interfaceScale = interfaceScale)
+    val headerGrow = carHeaderGrow(carControlsGrow(interfaceScale), height, scale)
+    val header = CAR_HEADER_VERTICAL_PADDING + CAR_HEADER_BUTTON_SIZE * headerGrow
+    return CarWide.possible(width.value / scale - CAR_SIDE_MARGINS, height.value / scale - header - 28f)
 }
 
-/** Lying: 48 + 40 at the sides; the header (22 + 58 + 10) and 28 at the bottom. */
+/** The landscape content starts 48 design units in and ends 40 units before the far edge. */
 private const val CAR_SIDE_MARGINS = 88f
 private const val CAR_HEADER_AND_BOTTOM = 118f
 
@@ -1120,8 +1086,7 @@ private fun Modifier.hiddenUnder(panel: Boolean): Modifier =
     if (panel) clearAndSetSemantics { }.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
     else this
 
-/** What the screen showed last, wide or not: «Авто» holds it near the edge ([CarWide.HOLD]). */
-/** Whether three columns are on screen (null before the first choice): changed only for a room that held. */
+/** Whether three columns are on screen. «Авто» holds this choice near the edge ([CarWide.HOLD]). */
 private class WideShown {
     var wide by mutableStateOf<Boolean?>(null)
     var lastLayout by mutableStateOf<CarLayout?>(null)
@@ -1290,9 +1255,9 @@ private fun CarHeader(
     showClock: Boolean,
     onDeliveryClick: (() -> Unit)?,
     pills: (@Composable () -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     onVoiceSearch: (() -> Unit)? = null,
-    showCaption: Boolean = true,
     /** The controls' growth: the round buttons here grow with them, up to [HEADER_MAX_GROW]. */
     grow: Float = 1f,
     compact: Boolean = false,
@@ -1337,9 +1302,11 @@ private fun CarHeader(
             }
             hasLeading = true
         }
-        if (showCaption) {
+        if (onOpenSearch != null) {
             if (hasLeading) Spacer(Modifier.width(gap))
-            Text(stringResource(R.string.car_label), color = palette.textSecondary, fontSize = u.sp(14f), fontWeight = FontWeight.ExtraBold, letterSpacing = 0.16.em)
+            HiFiWellButton(onClick = onOpenSearch, contentDescription = stringResource(R.string.search_title), size = big(56f)) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(big(26f)))
+            }
             hasLeading = true
         }
         if (hasLeading) Spacer(Modifier.width(gap))
@@ -1356,7 +1323,10 @@ private fun CarHeader(
         }
         if (showClock) {
             Spacer(Modifier.width(u(if (compact) 10f else 16f)))
-            CarClock(u, compact = compact, showDate = showClockDate)
+            // In a standing window search may join two large buttons. Keep the time and date,
+            // dropping the weekday before a long name can squeeze either action beside the clock.
+            val withWeekday = !compact || (onOpenSearch == null && grow <= 1f)
+            CarClock(u, compact = compact, showDate = showClockDate, withWeekday = withWeekday)
         }
     }
 }
@@ -1367,19 +1337,19 @@ private fun CarHeaderIconPill(
     description: String,
     active: Boolean,
     size: Dp,
-    enabled: Boolean = true,
+    covered: Boolean = false,
     onClick: () -> Unit
 ) {
     val palette = HiFi.palette
     Box(
         Modifier
+            .remoteOpener(covered)
             .size(size)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .then(
                 if (active) Modifier.hifiAnodized(CircleShape)
                 else Modifier.hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
             )
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = description, onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
@@ -1389,13 +1359,13 @@ private fun CarHeaderIconPill(
 
 /** Large bold time over a small-caps date, right-aligned like a dashboard; refreshes once a minute. */
 @Composable
-private fun CarClock(u: Scale, compact: Boolean = false, showDate: Boolean = true) {
+private fun CarClock(u: Scale, compact: Boolean, showDate: Boolean, withWeekday: Boolean) {
     val clock = LocalCarClock.current
     var time by remember { mutableStateOf("") }
     var date by remember { mutableStateOf("") }
-    LaunchedEffect(clock) {
+    LaunchedEffect(clock, withWeekday) {
         val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val dateFormat = SimpleDateFormat("EEEE · d MMMM", Locale.forLanguageTag("ru"))
+        val dateFormat = SimpleDateFormat(if (withWeekday) "EEEE · d MMMM" else "d MMMM", Locale.forLanguageTag("ru"))
         while (true) {
             val tz = java.util.TimeZone.getDefault()
             timeFormat.timeZone = tz
@@ -1444,19 +1414,10 @@ private fun DriverPanel(
     beforeDock: (@Composable () -> Unit)? = null,
     /** False on a flat head unit: the sources live beside, and the gauge takes the height they leave. */
     showDock: Boolean = true,
-    /** «В плейлист» beside the title; null — not for this track. */
-    onAddToPlaylist: (() -> Unit)? = null,
-    playlistsOpen: Boolean = false,
     /** How much bigger than the design the controls may grow where the height allows (see [carControlsGrow]). */
     controlsGrow: Float = 1f,
     /** The title, the controls and the timeline; false while a panel takes their room on a short window. */
     showUpper: Boolean = true,
-    repeatMode: RepeatMode = RepeatMode.OFF,
-    onCycleRepeat: () -> Unit = {},
-    shuffled: Boolean = false,
-    onToggleShuffle: () -> Unit = {},
-    showRepeatAndShuffle: Boolean = false,
-    onShare: (() -> Unit)? = null,
     stretchUpper: Boolean = showDock,
     fitUpperToBounds: Boolean = false,
     onQualityClick: (() -> Unit)? = null
@@ -1469,7 +1430,7 @@ private fun DriverPanel(
         // [controlsGrow] times their own (the buttons first: «в авто мелочь», 1.15 feedback). Never the title squeezed
         val head: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth()) {
-                CarPlaybackInfo(u, sourceLabel, track != null && !isRadio, onQualityClick)
+                CarPlaybackInfo(u, sourceLabel, track != null, onQualityClick)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                 key(rememberCarPlaybackEpoch()) {
                     AnimatedContent(
@@ -1505,22 +1466,6 @@ private fun DriverPanel(
                         }
                     }
                 }
-                if (onShare != null || onAddToPlaylist != null || showRepeatAndShuffle) {
-                    Spacer(Modifier.width(u(14f)))
-                    val btnSize = u(if (compactDock) 52f else 66f)
-                    Row(horizontalArrangement = Arrangement.spacedBy(u(if (compactDock) 8f else 10f)), verticalAlignment = Alignment.CenterVertically) {
-                        if (onShare != null) {
-                            CarShareButton(btnSize, onClick = onShare)
-                        }
-                        if (onAddToPlaylist != null) {
-                            AddToPlaylistButton(btnSize, open = playlistsOpen, onClick = onAddToPlaylist)
-                        }
-                        if (showRepeatAndShuffle) {
-                            CarRepeatButton(btnSize, repeatMode = repeatMode, onClick = onCycleRepeat)
-                            CarShuffleButton(btnSize, shuffled = shuffled, onClick = onToggleShuffle)
-                        }
-                    }
-                }
                 }
             }
         }
@@ -1552,7 +1497,7 @@ private fun DriverPanel(
         if (!showDock) return@Column
         if (beforeDock != null) {
             beforeDock()
-            Spacer(Modifier.height(u(18f)))
+            if (sources.isNotEmpty()) Spacer(Modifier.height(u(18f)))
         }
         Dock(u, sources, active, compact = compactDock)
     }
@@ -1794,17 +1739,13 @@ private fun CarStrip(
     steeringWheelOnLeft: Boolean,
     onCoverClick: () -> Unit,
     coverDescription: String,
-    onAddToPlaylist: (() -> Unit)?,
-    playlistsOpen: Boolean,
+    onOpenSearch: (() -> Unit)?,
+    onTune: () -> Unit,
+    onMenu: () -> Unit,
+    menuCovered: Boolean,
     /** A panel lies over the title and the cover: they fade away under it, out of reach for touch and the reader. */
     panelOpen: Boolean,
     onDeliveryClick: (() -> Unit)?,
-    repeatMode: RepeatMode = RepeatMode.OFF,
-    onCycleRepeat: () -> Unit = {},
-    shuffled: Boolean = false,
-    onToggleShuffle: () -> Unit = {},
-    showRepeatAndShuffle: Boolean = false,
-    onShare: (() -> Unit)? = null,
     onQualityClick: (() -> Unit)? = null
 ) {
     val palette = HiFi.palette
@@ -1815,22 +1756,17 @@ private fun CarStrip(
         verticalArrangement = Arrangement.spacedBy(u(20f), Alignment.CenterVertically)
     ) {
         val buttons: @Composable () -> Unit = {
-            Column(
-                Modifier.width(u(56f)),
-                verticalArrangement = Arrangement.spacedBy(u(12f), Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (onOpenSettings != null) {
-                    HiFiWellButton(onClick = onOpenSettings, contentDescription = stringResource(R.string.library_settings), size = u(56f)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(u(26f)))
-                    }
+            Row(Modifier.width(u(STRIP_ACTIONS)), horizontalArrangement = Arrangement.spacedBy(u(12f))) {
+                Column(verticalArrangement = Arrangement.spacedBy(u(12f)), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (onOpenSettings != null) CarHeaderIconPill(Icons.Rounded.Settings, stringResource(R.string.library_settings), false, u(56f), onClick = onOpenSettings)
+                    if (onVoiceSearch != null) CarHeaderIconPill(Icons.Rounded.Mic, stringResource(R.string.voice_search), false, u(56f), onClick = onVoiceSearch)
+                    HiFiLinkBadge(height = u(40f), persistent = true, compact = true, onClick = onDeliveryClick)
                 }
-                if (onVoiceSearch != null) {
-                    HiFiWellButton(onClick = onVoiceSearch, contentDescription = stringResource(R.string.voice_search), size = u(56f)) {
-                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = palette.textPrimary.copy(alpha = 0.86f), modifier = Modifier.size(u(26f)))
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(u(12f)), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CarHeaderIconPill(Icons.Rounded.MoreVert, stringResource(R.string.interface_menu), menuCovered, u(56f), covered = menuCovered, onClick = onMenu)
+                    if (onOpenSearch != null) CarHeaderIconPill(Icons.Rounded.Search, stringResource(R.string.search_title), false, u(56f), onClick = onOpenSearch)
+                    CarHeaderIconPill(Icons.Rounded.Tune, stringResource(R.string.wave_tune_title), false, u(56f), onClick = onTune)
                 }
-                HiFiLinkBadge(height = u(40f), persistent = true, compact = true, onClick = onDeliveryClick)
             }
         }
         val controls: @Composable () -> Unit = {
@@ -1845,7 +1781,7 @@ private fun CarStrip(
                 Modifier.weight(1f).graphicsLayer { alpha = underAlpha }.hiddenUnder(panelOpen),
                 verticalArrangement = Arrangement.spacedBy(u(6f), Alignment.CenterVertically)
             ) {
-                CarPlaybackInfo(u, sourceLabel, track != null && !isRadio, onQualityClick)
+                CarPlaybackInfo(u, sourceLabel, track != null, onQualityClick)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TrackHeadline(
                         title = track?.title ?: stringResource(R.string.car_source_wave),
@@ -1854,21 +1790,7 @@ private fun CarStrip(
                         color = palette.textPrimary,
                         modifier = Modifier.weight(1f).then(if (track != null) Modifier.toAlbum(track) else Modifier)
                     )
-                    if (onShare != null || onAddToPlaylist != null || showRepeatAndShuffle) {
-                        Spacer(Modifier.width(u(10f)))
-                        Row(horizontalArrangement = Arrangement.spacedBy(u(8f)), verticalAlignment = Alignment.CenterVertically) {
-                            if (onShare != null) {
-                                CarShareButton(u(52f), onClick = onShare)
-                            }
-                            if (onAddToPlaylist != null) {
-                                AddToPlaylistButton(u(52f), open = playlistsOpen, onClick = onAddToPlaylist)
-                            }
-                            if (showRepeatAndShuffle) {
-                                CarRepeatButton(u(52f), repeatMode = repeatMode, onClick = onCycleRepeat)
-                                CarShuffleButton(u(52f), shuffled = shuffled, onClick = onToggleShuffle)
-                            }
-                        }
-                    }
+                    CarHeaderIconPill(Icons.AutoMirrored.Rounded.QueueMusic, coverDescription, false, u(52f), onClick = onCoverClick)
                 }
                 Text(
                     if (track?.isRadio == true) stringResource(R.string.mini_player_live) else track?.artists?.joinToString { it.name ?: "" }.orEmpty(),
@@ -1880,7 +1802,7 @@ private fun CarStrip(
             }
         }
         val cover: @Composable () -> Unit = {
-            // A tap on the cover opens «Очередь» (or «Станции» on the radio): no room for their buttons here
+            // The cover and title action both open the queue or stations on low, wide panels.
             CarCover(
                 u, track,
                 Modifier
@@ -1904,6 +1826,7 @@ private fun CarStrip(
 
 /** The strip's row (cover, controls, title) and its parts across, in design units. */
 private const val STRIP_ROW = 260f
+private const val STRIP_ACTIONS = 124f
 private const val STRIP_CONTROLS = 600f
 private const val STRIP_SIDE = 32f
 private const val STRIP_DESIGN_WIDTH = 1600f
@@ -1948,77 +1871,6 @@ private class LyingShown {
     var lying = false
 }
 
-@Composable
-private fun CarShareButton(size: Dp, onClick: () -> Unit) {
-    val palette = HiFi.palette
-    val description = stringResource(R.string.cd_share)
-    Box(
-        Modifier
-            .size(size)
-            .hifiGlass(CircleShape, fill = palette.pillFill, border = palette.glassBorder)
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Share,
-            contentDescription = null,
-            tint = palette.textPrimary,
-            modifier = Modifier.size(size * 0.42f)
-        )
-    }
-}
-
-@Composable
-private fun CarRepeatButton(size: Dp, repeatMode: RepeatMode, onClick: () -> Unit) {
-    val palette = HiFi.palette
-    val active = repeatMode != RepeatMode.OFF
-    val description = stringResource(R.string.cd_repeat)
-    Box(
-        Modifier
-            .size(size)
-            .hifiGlass(
-                CircleShape,
-                fill = if (active) palette.textPrimary.copy(alpha = 0.92f) else palette.pillFill,
-                border = if (active) palette.textPrimary.copy(alpha = 0.92f) else palette.glassBorder
-            )
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-            contentDescription = null,
-            tint = if (active) palette.ground else palette.textPrimary,
-            modifier = Modifier.size(size * 0.42f)
-        )
-    }
-}
-
-@Composable
-private fun CarShuffleButton(size: Dp, shuffled: Boolean, onClick: () -> Unit) {
-    val palette = HiFi.palette
-    val description = stringResource(R.string.cd_shuffle)
-    Box(
-        Modifier
-            .size(size)
-            .hifiGlass(
-                CircleShape,
-                fill = if (shuffled) palette.textPrimary.copy(alpha = 0.92f) else palette.pillFill,
-                border = if (shuffled) palette.textPrimary.copy(alpha = 0.92f) else palette.glassBorder
-            )
-            .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Shuffle,
-            contentDescription = null,
-            tint = if (shuffled) palette.ground else palette.textPrimary,
-            modifier = Modifier.size(size * 0.42f)
-        )
-    }
-}
 
 @Composable
 private fun GlassRound(size: Dp, description: String, onClick: () -> Unit, content: @Composable () -> Unit) {
@@ -2099,11 +1951,12 @@ private fun CarQualityChip(u: Scale, text: String, onClick: (() -> Unit)?) {
     }
 }
 
-/** Five big source tiles; the playing one is dark metal with a steel rim. */
+/** Four source tiles. The active source uses dark metal with a steel rim. */
 @Composable
 private fun Dock(u: Scale, items: List<DockItem>, active: CarSource?, compact: Boolean, narrow: Boolean = false) {
+    if (items.isEmpty()) return
     val palette = HiFi.palette
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(u(if (narrow) 8f else 12f))) {
+    Row(Modifier.fillMaxWidth().testTag("carSources"), horizontalArrangement = Arrangement.spacedBy(u(if (narrow) 8f else 12f))) {
         items.forEach { item ->
             val selected = item.source != null && (item.source == active || (item.source == CarSource.LIKED && active == CarSource.DOWNLOADED))
             val shape = RoundedCornerShape(u(22f))
@@ -2145,6 +1998,7 @@ private fun CarCover(u: Scale, track: TrackDetailsDto?, modifier: Modifier) {
     Box(
         modifier
             .aspectRatio(1f)
+            .testTag("carCover")
             .hifiSoftShadow(shape, u(44f), tint.primary.copy(alpha = 0.45f))
             .clip(shape)
             .background(Brush.linearGradient(listOf(tint.primary, tint.secondary)))
@@ -2215,8 +2069,6 @@ internal class CoverWords(
 
 internal val LocalCoverWords = compositionLocalOf { CoverWords(null) {} }
 
-/** Standing, a screen at least this wide (in the car's design units) keeps the icons on a row of three pills and more. */
-private const val WIDE_STANDING_ROW = 820f
 
 // A stopped dashboard may have missed several tracks. Start its animations at the
 // current item on return, keeping the queue, dialogs and ordinary live transitions.

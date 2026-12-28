@@ -13,6 +13,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -108,13 +109,14 @@ class CarWaveTuneDismissTest {
         showCar(initialTuneOpen = true)
         compose.onNodeWithText("Настроить волну").assertIsDisplayed()
 
-        // Tap free area on the left (outside the right-side tunePanel).
+        // Tap free area on the left outside the centered window.
         compose.onRoot().performTouchInput {
             click(Offset(width * 0.12f, height * 0.25f))
         }
         advanceFrames()
 
-        compose.onNodeWithText("Настроить волну").assertDoesNotExist()
+        compose.onNodeWithTag("car_tune_window").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Настроить волну").assertIsDisplayed()
     }
 
     @Test
@@ -125,6 +127,24 @@ class CarWaveTuneDismissTest {
         compose.onNodeWithContentDescription("Закрыть").performClick()
         advanceFrames()
 
-        compose.onNodeWithText("Настроить волну").assertDoesNotExist()
+        compose.onNodeWithTag("car_tune_window").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Настроить волну").assertIsDisplayed()
     }
+
+    private fun assertOnlyCloseIsReachable() {
+        showCar(initialTuneOpen = true)
+        // Keep the clock frozen. This action must always be visible without synthetically scrolling.
+        compose.onNodeWithText("Готово").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Закрыть").assertIsDisplayed().performTouchInput { click() }
+        advanceFrames()
+        compose.onNodeWithTag("car_tune_window").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Настроить волну").assertIsDisplayed()
+    }
+
+    @Test
+    fun onlyCloseDismissesTheCenteredWindowAndRestoresTheTuneControl() = assertOnlyCloseIsReachable()
+
+    @Test
+    @Config(qualifiers = "w711dp-h400dp-land-xhdpi")
+    fun closeRemainsVisibleOnAShortHighDensityScreen() = assertOnlyCloseIsReachable()
 }

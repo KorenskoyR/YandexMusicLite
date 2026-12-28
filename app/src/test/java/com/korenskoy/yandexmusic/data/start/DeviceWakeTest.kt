@@ -151,6 +151,59 @@ class DeviceWakeTest {
         }
 
     @Test
+    fun fullHandsetOnACDoesNotSleepOrStartAsAHeadUnit() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_SENSOR_PROXIMITY, true)
+        var now = 5_000L
+        val bridge = AudioFocusBridge(app)
+        val wakes = mutableListOf<String>()
+        val wake = DeviceWake(
+            context = app,
+            playbackController = Provider { error("Phone lock must not stop music") },
+            settings = StubSettings(AutoStartMode.OFF, pauseOnSleep = true),
+            audioFocusBridge = bridge,
+            clockMs = { now },
+            onWakeSignal = { _, action -> wakes += action }
+        )
+        for (status in listOf(BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL)) {
+            setStickyBattery(true, 5000, "Li-ion", 100, BatteryManager.BATTERY_PLUGGED_AC, true, status)
+            wake.start()
+            assertFalse("a charged phone must not subscribe to ACC", hasRegisteredAction("com.syu.ms.accon"))
+            wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_OFF))
+            shadowOf(app.mainLooper).idle()
+            assertFalse(bridge.headUnitAsleep)
+            now += 90_000L
+            wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_ON))
+            wake.dispatchForTest(Intent(Intent.ACTION_USER_PRESENT))
+            assertTrue(wakes.isEmpty())
+        }
+    }
+
+    @Test
+    fun automotiveAndBatterylessDevicesKeepSleepRulesEvenWithHandsetSensors() {
+        shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_SENSOR_PROXIMITY, true)
+        for (automotive in listOf(false, true)) {
+            setStickyBattery(automotive, 5000, "Li-ion", 100, BatteryManager.BATTERY_PLUGGED_AC, true)
+            shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_AUTOMOTIVE, automotive)
+            val wakes = mutableListOf<String>()
+            var now = 5_000L
+            val wake = DeviceWake(
+                context = app,
+                playbackController = Provider { error("Pause disabled") },
+                settings = StubSettings(AutoStartMode.OFF, pauseOnSleep = false),
+                audioFocusBridge = AudioFocusBridge(app),
+                clockMs = { now },
+                onWakeSignal = { _, action -> wakes += action }
+            )
+            wake.start()
+            shadowOf(app.mainLooper).idle()
+            wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_OFF))
+            now += 90_000L
+            wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_ON))
+            assertEquals(listOf("SCREEN_ON"), wakes)
+        }
+    }
+
+    @Test
     fun screenOffWithSleepPauseEnabledDoesNotTouchPlayerOnPhoneWithMissingBatteryMetadata() {
         setStickyBattery(
             present = true, voltage = -1, tech = "", level = 52, plugged = 0, telephony = true,

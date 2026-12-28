@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_control_system">Системное окно</string>
+    <string name="voice_control_heading">Голосовое управление</string>
+    <string name="voice_control_prompt">Назовите трек или скажите команду</string>
+    <string name="voice_control_continue">Продолжать диалог</string>
+    <string name="voice_control_continue_hint">До трёх команд за одно нажатие. Чтобы закончить, замолчите или скажите «Готово».</string>
+    <string name="voice_control_more">Ещё команды</string>
+    <string name="voice_control_more_listen">Ещё команда</string>
+    <string name="voice_control_examples">Что можно сказать</string>
+    <string name="voice_control_example">Например</string>
+    <string name="voice_control_commands">Управление</string>
+    <string name="voice_control_back">К примерам</string>
+    <string name="voice_control_reply">Для подтверждения скажите</string>
+    <string name="voice_control_timeout">Без ответа действие отменится</string>
+    <string name="voice_control_help">Произнесите одну из фраз. Вместо названий и чисел подставьте свои. Вход, оплата, выдача разрешений и отправка данных требуют участия пользователя.</string>
+</resources>

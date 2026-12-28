@@ -161,6 +161,8 @@ class RoadReserve(
         private set
     private val dir: File get() = place.dir
     private val mutex = Mutex()
+    // Not in the index, but still read by the active decoder. An incoming copy uses a new revision.
+    private val retired = mutableMapOf<File, String>()
     private val stateLock = Any()
     private class Writer(var background: Boolean)
     private val inFlightWrites = mutableMapOf<String, Writer>()
@@ -291,7 +293,7 @@ class RoadReserve(
                 mutex.withLock {
                     val next = placeFor(wanted)
                     if (next.dir == place.dir && next.key.contentEquals(place.key)) return@withLock
-                    runCatching { place.dir.listFiles()?.forEach { it.delete() } }
+                    runCatching { place.dir.listFiles()?.filterNot { it in retired }?.forEach { it.delete() } }
                     // Update entries/usedBytes before flipping volatile `place` so `onDrive` observers never see stale entries
                     load(next)
                     place = next
@@ -667,18 +669,45 @@ class RoadReserve(
         }
     }
 
-    suspend fun clear() = withContext(Dispatchers.IO) {
+    suspend fun clear() {
+        clearForPlayback(null)
+    }
+
+    internal suspend fun clearForPlayback(activeId: String?): Boolean = withContext(Dispatchers.IO) {
         loaded.await()
         mutex.withLock {
             invalidateWrites()
+            if (activeId != null) fileOf(activeId)?.let { retired[it] = activeId }
+            val released = releaseRetiredLocked(activeId)
             val active = synchronized(pendingBytes) { inFlightWrites.keys.toSet() }
-            dir.listFiles()?.forEach { file ->
+            val directory = dir
+            val files = directory.listFiles()
+            var deleted = released && (files != null || !directory.exists())
+            files?.forEach { file ->
                 val isActivePart = file.extension == "part" &&
                     active.any { id -> file.name.startsWith("$id.") || file.name.startsWith("${id}_") }
-                if (!isActivePart) file.delete()
+                if (isActivePart || file in retired) return@forEach
+                if (!file.delete() && file.exists()) deleted = false
             }
-            publish(emptyMap())
+            val saved = saveIndex(emptyMap(), directory)
+            updateEntries(emptyMap())
+            saved && deleted
         }
+    }
+
+    internal suspend fun releaseRetired(activeId: String?): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock { releaseRetiredLocked(activeId) }
+    }
+
+    private fun releaseRetiredLocked(activeId: String?): Boolean {
+        var success = true
+        val iterator = retired.iterator()
+        while (iterator.hasNext()) {
+            val (file, id) = iterator.next()
+            if (id == activeId) continue
+            if (!file.exists() || file.delete()) iterator.remove() else success = false
+        }
+        return success
     }
 
     private fun removeLocked(ids: List<String>) {
@@ -728,7 +757,7 @@ class RoadReserve(
         val referenced = present.values.mapTo(HashSet()) { entryFile(it, target).name }
         // Temp files of a download that did not finish (.part / .tmp), and files the index lost track of
         target.dir.listFiles()?.filter {
-            it != targetIndex && it.name !in referenced
+            it != targetIndex && it.name !in referenced && it !in retired
         }?.forEach { it.delete() }
         synchronized(stateLock) {
             _entries.value = present

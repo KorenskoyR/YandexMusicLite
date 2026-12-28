@@ -125,7 +125,13 @@ class CallAndAssistantWatch(
     private var scoConnected = false
 
     @Volatile
+    internal var observedMode: Int = -1
+        private set
+
+    @Volatile
     private var modeInCall = false
+
+    internal var onPromptChanged: ((FocusEvent) -> Unit)? = null
 
     @Volatile
     private var hasNavigationPlayback = false
@@ -149,6 +155,8 @@ class CallAndAssistantWatch(
     private var assistantInterruptActive = false
     private var endDebounceJob: Job? = null
     private var legacyModePollJob: Job? = null
+    private var callRecheckJob: Job? = null
+    private var playingModeJob: Job? = null
 
     private var registered = false
     private var modeListener: Any? = null
@@ -190,13 +198,14 @@ class CallAndAssistantWatch(
     fun isCallOrAssistantActive(): Boolean = isCallSignalOrHoldActive() || isStrictAssistantInterrupt()
 
     fun isCallActiveOrCooldown(nowMs: Long = safeElapsedMs()): Boolean =
-        modeInCall || scoConnected || (lastCallEndedAtMs > 0L && (nowMs - lastCallEndedAtMs) <= CALL_COOLDOWN_MS)
+        interruptActive || isCallActive() || (lastCallEndedAtMs > 0L && (nowMs - lastCallEndedAtMs) <= CALL_COOLDOWN_MS)
 
     fun diagnosticSnapshot(): String {
-        val mode = runCatching { audioManager?.mode ?: AudioManager.MODE_NORMAL }.getOrDefault(AudioManager.MODE_NORMAL)
+        // Called before a focus pause. Formatting must not wait on a synchronous AudioManager binder call.
+        val mode = observedMode.takeIf { it >= 0 }?.let(::audioModeName) ?: "UNKNOWN"
         val usages = activeUsagesSnapshot.joinToString(",", prefix = "[", postfix = "]") { usageName(it) }
         val mics = activeMicSourcesSnapshot.joinToString(",", prefix = "[", postfix = "]") { micSourceName(it) }
-        return "mode=${audioModeName(mode)} sco=$scoConnected nav=$hasNavigationPlayback " +
+        return "observedMode=$mode sco=$scoConnected nav=$hasNavigationPlayback " +
             "asst=$playbackAssistantActive callPb=$hasCallPlayback extMic=${micDetector.activeSourcesSummary()} usages=$usages mics=$mics"
     }
 
@@ -263,11 +272,33 @@ class CallAndAssistantWatch(
         runCatching { audioManager?.registerAudioRecordingCallback(recCb, handler) }
     }
 
+    /**
+     * A head unit may switch to IN_CALL with neither focus loss, a visible voice stream
+     * nor a mode callback. Check the real mode only during playback. A confirmed call
+     * has its own recovery loop and older systems already use legacyModePollJob.
+     */
+    internal fun onPlaybackActivity(active: Boolean) {
+        if (!active) {
+            playingModeJob?.cancel()
+            playingModeJob = null
+            return
+        }
+        if (!registered || modeListener == null || playingModeJob?.isActive == true) return
+        playingModeJob = scope.launch {
+            while (isActive) {
+                delay(CALL_RECHECK_MS)
+                if (!interruptActive && shouldWatch()) refreshAudioMode()
+            }
+        }
+    }
+
     fun stop() {
         if (!registered) return
+        onPlaybackActivity(false)
         registered = false
         endDebounceJob?.cancel()
         legacyModePollJob?.cancel()
+        callRecheckJob?.cancel()
         runCatching { context.unregisterReceiver(scoReceiver) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (modeListener as? AudioManager.OnModeChangedListener)?.let {
@@ -299,14 +330,29 @@ class CallAndAssistantWatch(
     private fun handlePlaybackUsages(usages: List<Int>) {
         val ownSession = ownSessionIdProvider()
         val prevCallPlayback = hasCallPlayback
+        val navigation = hasNavigationPlayback
+        val assistant = playbackAssistantActive
         activeUsagesSnapshot = usages
         hasNavigationPlayback = AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE in usages
         playbackAssistantActive = shouldTreatPlaybackAsAssistant(usages, ownSession)
         // Navigation alone must never arm call interruption. A concurrent prompt must not
         // hide the continuing voice route of an already confirmed call either.
-        hasCallPlayback = hasActiveCallPlayback(usages, hasNavigationPlayback && !interruptActive)
-        if (interruptActive && hasCallPlayback != prevCallPlayback) {
+        val voiceActive = hasActiveCallPlayback(usages, hasNavigationPlayback = false)
+        hasCallPlayback = voiceActive && (interruptActive || !hasNavigationPlayback)
+        // The voice stream may arrive before the mode listener. Only a confirmed mode
+        // or SCO can start a call pause, never the presence of voice audio on its own.
+        val checkMode = voiceActive || AudioAttributes.USAGE_NOTIFICATION_RINGTONE in usages
+        if (registered && !interruptActive && checkMode) {
+            refreshAudioMode()
+        } else if (interruptActive && hasCallPlayback != prevCallPlayback) {
             evaluateCallState()
+        }
+        // Android can duck at the mixer without a Media3 command. Usage is an observation only.
+        if (navigation != hasNavigationPlayback) {
+            onPromptChanged?.invoke(if (hasNavigationPlayback) FocusEvent.NAV_AUDIO else FocusEvent.NAV_END)
+        }
+        if (assistant != playbackAssistantActive) {
+            onPromptChanged?.invoke(if (playbackAssistantActive) FocusEvent.ASSISTANT_AUDIO else FocusEvent.AUDIO_END)
         }
     }
 
@@ -352,11 +398,39 @@ class CallAndAssistantWatch(
     }
 
     private fun updateAudioMode(mode: Int) {
+        observedMode = mode
         val nextCall = AudioFocusBridge.isCallAudioMode(mode)
         if (nextCall != modeInCall) {
             modeInCall = nextCall
             evaluateCallState()
         }
+    }
+
+    /**
+     * A head unit can omit the last mode or playback change. Reconcile only an
+     * existing call against current Android state. Never synthesize focus gain,
+     * assume a missing SCO disconnect, or treat a failed query as an empty list.
+     */
+    private fun recheckCallUntilEnded() {
+        if (!registered || audioManager == null) return
+        callRecheckJob?.cancel()
+        callRecheckJob = scope.launch {
+            while (isActive && interruptActive) {
+                delay(CALL_RECHECK_MS)
+                // Older Android versions already poll mode while interruptActive.
+                if (modeListener != null && modeInCall) refreshAudioMode()
+                if (!isCallActive() && hasCallPlayback) refreshCallPlayback()
+            }
+        }
+    }
+
+    private fun refreshCallPlayback() {
+        val manager = audioManager ?: return
+        if (!registered || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val usages = runCatching {
+            manager.activePlaybackConfigurations.map { it.audioAttributes.usage }.distinct()
+        }.getOrNull() ?: return
+        handlePlaybackUsages(usages)
     }
 
     /** Autonomous pause/resume without AudioFocus fires ONLY for confirmed calls (modeInCall or SCO_CONNECTED). */
@@ -366,6 +440,7 @@ class CallAndAssistantWatch(
             if (!interruptActive) {
                 interruptActive = true
                 hasCallPlayback = hasActiveCallPlayback(activeUsagesSnapshot, hasNavigationPlayback = false)
+                recheckCallUntilEnded()
                 onInterruptStarted(false)
             }
         } else if (interruptActive) {
@@ -380,8 +455,11 @@ class CallAndAssistantWatch(
                 delay(END_DEBOUNCE_MS)
                 // A new call may already block AudioFocusBridge before its mode callback arrives.
                 refreshAudioMode()
+                // Ringback from a second call may already have started without its callback.
+                if (!isCallActive()) refreshCallPlayback()
                 if (!isCallSignalOrHoldActive() && interruptActive) {
                     interruptActive = false
+                    callRecheckJob?.cancel()
                     lastCallEndedAtMs = safeElapsedMs()
                     onInterruptEnded(false, 0L)
                 }
@@ -393,6 +471,7 @@ class CallAndAssistantWatch(
         /** Debounce after call/SCO drops so ringback-to-answer flicker does not steal focus back prematurely. */
         internal const val END_DEBOUNCE_MS = 1_800L
         private const val LEGACY_MODE_POLL_MS = 500L
+        private const val CALL_RECHECK_MS = 1_000L
         private const val CALL_COOLDOWN_MS = 4_500L
         internal const val FRESH_MIC_WINDOW_MS = 3_000L
         /** AudioAttributes.USAGE_ASSISTANT (API 26+): kept as a constant for minSdk 25 lint safety. */

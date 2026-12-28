@@ -207,6 +207,24 @@ class BrokenBypassAndLocalCopyFallbackTest {
         javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this) as T
 
     @Test
+    fun disablingOriginalVersionsInvalidatesPreviouslyResolvedAudioAndMirrors() = runBlocking {
+        val index = """{"tracks":{"777":"https://huggingface.co/datasets/naloz/YMliberty/resolve/main/tracks/777.mp3"}}"""
+        val setup = createHarness(bypassEnabled = true, bypassIndexJson = index)
+        assertTrue(awaitUntil { setup.controller.isSessionRestored.value && setup.controller.linkState.value == LinkState.GOOD })
+        val old = requireNotNull(setup.preload.getOrFetchUrl("777")) { "Missing response from the local originals index" }
+        assertTrue(CensorBypassRepository.isBypassUrl(old))
+        val pending = setup.preload.field<Map<*, *>>("inFlightRequests")
+        assertTrue("An immediate lookup cannot remain in flight", awaitUntil { pending.isEmpty() })
+        (setup.bypass.enabled as MutableStateFlow<Boolean>).value = false
+        assertTrue("Disabled original cannot be a warm URL", setup.preload.getResolvedUrl("777") == null)
+        assertTrue("Disabled original cannot be a retry mirror", setup.preload.peekNextMirrorUrl("777", emptySet()) == null)
+        val fallback = requireNotNull(setup.preload.getOrFetchUrl("777")) { "The old request blocked the ordinary stream" }
+        assertFalse(CensorBypassRepository.isBypassUrl(fallback))
+        assertTrue(fallback.contains("storage.yandex.net"))
+        assertTrue(awaitUntil { pending.isEmpty() })
+    }
+
+    @Test
     fun brokenBypassUrlFallsBackToYandexStreamWithoutLoopingIntoBypass() = runBlocking {
         val libertyIndex = """
             {
@@ -381,6 +399,7 @@ class BrokenBypassAndLocalCopyFallbackTest {
         override val skipNextEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val skipPrevEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val playbackErrorEvent = MutableSharedFlow<PlaybackFailure>(extraBufferCapacity = 4)
+        override var onSessionPlayerChanged: ((ExoPlayer) -> Unit)? = null
         override val activePlayerState: StateFlow<ExoPlayer> = MutableStateFlow(unimplemented())
         override fun playTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, crossfade: Boolean, startPositionMs: Long, albumTitle: String?) {
             playCalls += PlayCall(trackId, url, startPositionMs)

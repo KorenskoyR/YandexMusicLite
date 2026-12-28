@@ -5,13 +5,15 @@ import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithTag
+import com.korenskoy.yandexmusic.domain.model.CarLayout
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -73,24 +75,34 @@ class CarHarmonyTest {
     )
 
     private fun renderCar(
-        qualifiers: String,
         landscape: Boolean,
         underCover: CarUnderCover,
         scale: Float = 1f,
-        onOpenSearch: (() -> Unit)? = {}
+        onOpenSearch: (() -> Unit)? = {},
+        layout: () -> CarLayout = { CarLayout.AUTO },
+        sourceBar: () -> Boolean = { true },
+        wheelLeft: () -> Boolean = { true },
+        permanent: Boolean = false,
+        onExit: () -> Unit = {},
+        onExitPermanent: () -> Unit = onExit,
+        track: () -> TrackDetailsDto? = { current },
+        restored: () -> Boolean = { true },
+        onPlayWave: () -> Unit = {},
+        clock: () -> Long = System::currentTimeMillis
     ) {
-        RuntimeEnvironment.setQualifiers(qualifiers)
         compose.mainClock.autoAdvance = false
         compose.setContent {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(baseDensity.density * scale, baseDensity.fontScale),
-                com.korenskoy.yandexmusic.utils.LocalInterfaceScale provides scale
+                com.korenskoy.yandexmusic.utils.LocalInterfaceScale provides scale,
+                com.korenskoy.yandexmusic.presentation.car.LocalCarClock provides clock
             ) {
                 YandexMusicTheme {
                     Box(Modifier.fillMaxSize()) {
                         CarScreen(
-                            currentTrack = current,
+                            currentTrack = track(),
+                            sessionRestored = restored(),
                             isPlaying = false,
                             likedTrackIds = emptySet(),
                             onPlayPauseClick = {},
@@ -98,12 +110,17 @@ class CarHarmonyTest {
                             onPrevClick = {},
                             onToggleLike = {},
                             onDislikeClick = {},
-                            onPlayMyVibe = {},
+                            onPlayMyVibe = onPlayWave,
                             onPlayFavorites = {},
                             onPlayHits = {},
                             onPlayDownloaded = {},
                             onPlayRadio = {},
-                            onExit = {},
+                            onExit = onExit,
+                            onExitPermanent = onExitPermanent,
+                            carOnlyMode = permanent,
+                            carSourceBar = sourceBar(),
+                            layout = layout(),
+                            steeringWheelOnLeft = wheelLeft(),
                             isLandscape = landscape,
                             underCover = underCover,
                             upcoming = upcoming,
@@ -117,6 +134,13 @@ class CarHarmonyTest {
                 }
             }
         }
+        settle()
+    }
+
+    private fun settle() {
+        // Publish pending state writes before stepping the paused clock, even after a long audit.
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         repeat(10) {
             compose.mainClock.advanceTimeBy(100)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -147,8 +171,9 @@ class CarHarmonyTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
     fun landscapeWithNextRowHasLargeCoverAndReadableCards() {
-        renderCar("w1280dp-h720dp-land-mdpi", landscape = true, underCover = CarUnderCover.NEXT)
+        renderCar(landscape = true, underCover = CarUnderCover.NEXT)
         val app = RuntimeEnvironment.getApplication()
         val coverBounds = compose.onNodeWithContentDescription("От большого ума").fetchSemanticsNode().rect()
         val nextCardBounds = compose.onNodeWithContentDescription(
@@ -166,17 +191,19 @@ class CarHarmonyTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
     fun landscapeWithQueueButtonHas500dpCover() {
-        renderCar("w1280dp-h720dp-land-mdpi", landscape = true, underCover = CarUnderCover.QUEUE)
+        renderCar(landscape = true, underCover = CarUnderCover.QUEUE)
         val coverBounds = compose.onNodeWithContentDescription("От большого ума").fetchSemanticsNode().rect()
         assertTrue("Expected large cover >= 470 dp in QUEUE mode, got ${coverBounds.width}", coverBounds.width >= 470f)
     }
 
     @Test
+    @Config(qualifiers = "w393dp-h873dp-port-xxhdpi")
     fun standingPhoneKeepsFiveButtonsInOneRowAndShowsNextRow() {
         val app = RuntimeEnvironment.getApplication()
         // Standard phone 393x873 portrait at 1.0x: Play, Prev, Next, Like, Dislike share the same horizontal centerline (1 row)
-        renderCar("w393dp-h873dp-port-xxhdpi", landscape = false, underCover = CarUnderCover.NEXT)
+        renderCar(landscape = false, underCover = CarUnderCover.NEXT)
         val playPhone = compose.onNodeWithContentDescription(app.getString(R.string.cd_vosproizvedenie_ili_pauza)).fetchSemanticsNode().rect()
         val likePhone = compose.onNodeWithContentDescription(app.getString(R.string.cd_nravitsya)).fetchSemanticsNode().rect()
         val coverPhone = compose.onNodeWithContentDescription("От большого ума").fetchSemanticsNode().rect()
@@ -190,14 +217,16 @@ class CarHarmonyTest {
             coverPhone.width / densityPhone >= 160f
         )
         // NextRow header must be visible on standard phone when NEXT is chosen
-        compose.onNodeWithText("ДАЛЕЕ В ВОЛНЕ ›").fetchSemanticsNode()
+        compose.onNodeWithText("ДАЛЕЕ В ВОЛНЕ").fetchSemanticsNode()
+        compose.onNodeWithText("Очередь").assertIsDisplayed()
     }
 
     @Test
+    @Config(qualifiers = "w426dp-h720dp-port-mdpi")
     fun scaledStandingSplitStacksReactionsBelowPlay() {
         val app = RuntimeEnvironment.getApplication()
         // Narrow split beside navigator (426x720 mdpi) at 1.5x interface scale: reactions move to second row cleanly below Play
-        renderCar("w426dp-h720dp-port-mdpi", landscape = false, underCover = CarUnderCover.QUEUE, scale = 1.5f)
+        renderCar(landscape = false, underCover = CarUnderCover.QUEUE, scale = 1.5f)
         val playSplit = compose.onNodeWithContentDescription(app.getString(R.string.cd_vosproizvedenie_ili_pauza)).fetchSemanticsNode().rect()
         val likeSplit = compose.onNodeWithContentDescription(app.getString(R.string.cd_nravitsya)).fetchSemanticsNode().rect()
         assertTrue(
@@ -207,9 +236,10 @@ class CarHarmonyTest {
     }
 
     @Test
+    @Config(qualifiers = "w576dp-h720dp-port-mdpi")
     fun split7030StandingKeepsRichCoverOneRowControlsAndSearchButton() {
         val app = RuntimeEnvironment.getApplication()
-        renderCar("w576dp-h720dp-port-mdpi", landscape = false, underCover = CarUnderCover.QUEUE)
+        renderCar(landscape = false, underCover = CarUnderCover.QUEUE)
         val cover = compose.onNodeWithContentDescription("От большого ума").fetchSemanticsNode().rect()
         val play = compose.onNodeWithContentDescription(app.getString(R.string.cd_vosproizvedenie_ili_pauza)).fetchSemanticsNode().rect()
         val prev = compose.onNodeWithContentDescription(app.getString(R.string.cd_predyduschiy_trek)).fetchSemanticsNode().rect()
@@ -226,14 +256,117 @@ class CarHarmonyTest {
     }
 
     @Test
+    @Config(qualifiers = "w1600dp-h420dp-land-mdpi")
     fun carStripShowsDockSearchAndHeaderControlsAndTriggersCallback() {
         val app = RuntimeEnvironment.getApplication()
         var opened = false
-        renderCar("w1600dp-h420dp-land-mdpi", landscape = true, underCover = CarUnderCover.QUEUE, onOpenSearch = { opened = true })
+        renderCar(landscape = true, underCover = CarUnderCover.QUEUE, onOpenSearch = { opened = true })
         compose.onNodeWithContentDescription(app.getString(R.string.library_settings)).fetchSemanticsNode()
         compose.onNodeWithContentDescription(app.getString(R.string.voice_search)).fetchSemanticsNode()
-        compose.onNodeWithContentDescription(app.getString(R.string.car_exit)).fetchSemanticsNode()
+        compose.onNodeWithContentDescription(app.getString(R.string.car_exit)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(app.getString(R.string.interface_menu)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(app.getString(R.string.wave_tune_title)).assertIsDisplayed()
         compose.onNodeWithContentDescription(app.getString(R.string.search_title)).performClick()
         assertTrue("Expected Car search button to invoke callback", opened)
+    }
+
+    @Test
+    @Config(qualifiers = "w1920dp-h720dp-land-mdpi")
+    fun layoutChangesMoveDockAndQueueAndKeepMirroredControlsReachable() {
+        val app = RuntimeEnvironment.getApplication()
+        val mode = mutableStateOf(CarLayout.TWO)
+        val bar = mutableStateOf(true)
+        val left = mutableStateOf(true)
+        renderCar(true, CarUnderCover.QUEUE,
+            layout = { mode.value }, sourceBar = { bar.value }, wheelLeft = { left.value })
+        fun play() = compose.onNodeWithContentDescription(app.getString(R.string.cd_vosproizvedenie_ili_pauza)).fetchSemanticsNode().rect()
+        fun cover() = compose.onNodeWithTag("carCover").assertIsDisplayed().fetchSemanticsNode().rect()
+        fun queue() = compose.onNodeWithText(app.getString(R.string.car_queue)).assertIsDisplayed().fetchSemanticsNode().rect()
+        fun dock() = compose.onNodeWithTag("carSources").assertIsDisplayed().fetchSemanticsNode().rect()
+        assertTrue(queue().top >= cover().bottom)
+        assertTrue(play().center.x in dock().left..dock().right)
+        for (next in listOf(CarLayout.THREE, CarLayout.AUTO)) {
+            compose.runOnIdle { mode.value = next }
+            settle()
+            assertTrue("Queue and dock must share the middle column for $next: ${queue()} / ${dock()}",
+                queue().center.x in dock().left..dock().right)
+            assertTrue(dock().left > play().right && dock().right < cover().left)
+        }
+        compose.runOnIdle { left.value = false; bar.value = false }
+        settle()
+        compose.onNodeWithTag("carSources").assertDoesNotExist()
+        assertTrue(queue().center.x in cover().right..play().left)
+        compose.onNodeWithContentDescription(app.getString(R.string.search_title)).assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.car_queue)).performClick()
+        settle()
+        compose.onNodeWithContentDescription(app.getString(R.string.cd_zakryt)).assertIsDisplayed()
+        compose.runOnIdle { bar.value = true; mode.value = CarLayout.TWO }
+        settle()
+        compose.onNodeWithContentDescription(app.getString(R.string.cd_zakryt)).assertIsDisplayed()
+        assertTrue(play().center.x in dock().left..dock().right)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
+    fun startingAnEmptyCarScreenAndRestoringTheSessionNeverStartsPlaybackOnItsOwn() {
+        val app = RuntimeEnvironment.getApplication()
+        val ready = mutableStateOf(false)
+        var waveStarts = 0
+        renderCar(true, CarUnderCover.QUEUE,
+            permanent = true, track = { null }, restored = { ready.value }, onPlayWave = { waveStarts++ })
+        assertEquals(0, waveStarts)
+        compose.runOnIdle { ready.value = true }
+        settle()
+        assertEquals(0, waveStarts)
+        compose.onNodeWithContentDescription(app.getString(R.string.cd_vosproizvedenie_ili_pauza)).performClick()
+        assertEquals(1, waveStarts)
+    }
+
+    @Test
+    @Config(qualifiers = "w600dp-h1200dp-port-mdpi")
+    fun hiddenSourcesAndLongDateKeepTheStandingMenuAndWaveButtonsUsable() {
+        val app = RuntimeEnvironment.getApplication()
+        val monday = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 28, 12, 45, 0)
+        }.timeInMillis
+        renderCar(false, CarUnderCover.QUEUE,
+            scale = 1.5f, sourceBar = { false }, clock = { monday }
+        )
+        compose.onNodeWithText("12:45").assertIsDisplayed()
+        compose.onNodeWithText("28 СЕНТЯБРЯ", substring = true).assertIsDisplayed()
+        for (res in listOf(R.string.library_settings, R.string.voice_search, R.string.search_title,
+            R.string.wave_tune_title, R.string.interface_menu)) {
+            val label = app.getString(res)
+            val bounds = compose.onNodeWithContentDescription(label).assertIsDisplayed().fetchSemanticsNode().rect()
+            assertTrue("$label was squeezed to $bounds by the date", bounds.width >= 48f && bounds.height >= 48f)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-mdpi")
+    fun permanentCarExitNeedsConfirmationAndHiddenDockMovesSearchToHeader() {
+        var exited = 0
+        var opened = 0
+        renderCar(true, CarUnderCover.NEXT,
+            sourceBar = { false }, permanent = true, onOpenSearch = { opened++ },
+            onExit = { error("Unexpected temporary exit") }, onExitPermanent = { exited++ })
+        compose.onNodeWithTag("carSources").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Поиск").assertIsDisplayed().performClick()
+        assertEquals(1, opened)
+        fun requestExit() {
+            compose.onNodeWithContentDescription("Меню").assertIsDisplayed().performClick()
+            settle()
+            compose.onNodeWithText("Выйти из авто").assertIsDisplayed().performClick()
+            settle()
+            compose.onNodeWithText("Выйти из авто?").assertIsDisplayed()
+        }
+        requestExit()
+        compose.onNodeWithText("Отмена").performClick()
+        settle()
+        assertEquals(0, exited)
+        requestExit()
+        compose.onNodeWithText("Выйти из авто").performClick()
+        settle()
+        assertEquals(1, exited)
     }
 }

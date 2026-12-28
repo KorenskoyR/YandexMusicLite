@@ -146,21 +146,22 @@ class RemoteNavigationTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
-    fun settingsInterfaceTogglesCarTab() {
-        var hidden = false
+    fun settingsInterfaceTogglesCarMode() {
+        var carOnly = false
         compose.setContent {
             YandexMusicTheme(darkTheme = false) {
                 SettingsSheet(
                     state = SettingsUiState(),
-                    actions = SettingsActions(onHideCarTabChange = { hidden = it }),
+                    actions = SettingsActions(onCarOnlyModeChange = { carOnly = it }),
                     onDismiss = {},
                     initialPage = SettingsPage.INTERFACE
                 )
             }
         }
         compose.onNodeWithText("Интерфейс").requestFocus().performKeyInput { pressKey(Key.DirectionRight) }
-        compose.onNodeWithText("Скрыть «В авто»").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
-        compose.runOnIdle { assertEquals(true, hidden) }
+        compose.onNodeWithText("Классический").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        compose.onNode(hasText("В авто") and hasClickAction() and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.runOnIdle { assertEquals(true, carOnly) }
     }
 
     private fun verifyBar(wide: Boolean) {

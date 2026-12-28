@@ -54,6 +54,18 @@ class PlaybackStopsTest {
     }
 
     @Test
+    fun secondPauseWhileAlreadySilentCancelsTheOutstandingOutputBlip() {
+        for (cause in listOf(StopCause.USER_APP, StopCause.USER_DEVICE, StopCause.FOCUS_LOST, StopCause.SLEEP_TIMER)) {
+            val j = journal()
+            j.onPaused("A", outputGone = true)
+            now += 50
+            // No second player callback is delivered when the player was already paused.
+            j.expectPause(cause)
+            assertFalse("Unexpected automatic resume after $cause", j.lastPause()!!.isOutputBlip(now))
+        }
+    }
+
+    @Test
     fun theHeadphonesGoingAwayIsTheirsWhateverWasSaid() {
         val j = journal()
         j.expectPause(StopCause.USER_APP)

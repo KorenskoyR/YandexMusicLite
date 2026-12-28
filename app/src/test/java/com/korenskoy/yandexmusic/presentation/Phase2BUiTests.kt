@@ -18,6 +18,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -169,7 +170,7 @@ class Phase2BUiTests {
     }
 
     @Test
-    fun carScreenStandingSplitKeepsControlsClearAndShareVisible() {
+    fun carScreenStandingSplitKeepsControlsClearAndShareReachableThroughMenu() {
         val track = TrackDetailsDto(
             id = JsonPrimitive("77"),
             title = "Звезда по имени Солнце",
@@ -214,15 +215,17 @@ class Phase2BUiTests {
 
         val playNode = compose.onNodeWithContentDescription("Воспроизведение или пауза").assertIsDisplayed()
         compose.onNodeWithContentDescription("Настроить волну").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Текст песни").assertIsDisplayed()
-        val shareNode = compose.onNodeWithContentDescription("Поделиться").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Текст песни").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Поделиться").assertDoesNotExist()
         compose.onNodeWithText("Моя волна").assertIsDisplayed()
 
         val playBounds = playNode.fetchSemanticsNode().boundsInRoot
         val dockBounds = compose.onNodeWithText("Моя волна").fetchSemanticsNode().boundsInRoot
         assertTrue("Play knob (${playBounds.bottom}) must not overlap dock (${dockBounds.top})", playBounds.bottom <= dockBounds.top)
 
-        shareNode.performClick()
+        compose.onNodeWithContentDescription("Меню").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Текст песни").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Поделиться").performScrollTo().assertIsDisplayed().performClick()
         compose.waitForIdle()
         assertEquals("77", shared?.idString)
     }

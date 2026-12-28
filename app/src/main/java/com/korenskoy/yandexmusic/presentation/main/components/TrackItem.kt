@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.korenskoy.yandexmusic.R
@@ -78,7 +79,8 @@ fun TrackItem(
     isDownloading: Boolean = false,
     onClick: () -> Unit,
     onToggleLike: () -> Unit = {},
-    onLongClick: () -> Unit = {}
+    onLongClick: () -> Unit = {},
+    playedTime: String? = null
 ) {
     val menu = LocalTrackMenu.current
     val menuPlaylist = LocalTrackMenuPlaylist.current
@@ -172,7 +174,9 @@ fun TrackItem(
             Spacer(modifier = Modifier.width(12.dp))
         }
 
-        // A 44 dp touch area around the 34 dp glass circle
+        if (playedTime != null) {
+            Text(playedTime, color = palette.textSecondary, fontSize = 13.sp)
+        } else {
         val likeDescription = stringResource(track.heartLabel(isLiked))
         Box(
             modifier = Modifier
@@ -198,6 +202,7 @@ fun TrackItem(
             }
         }
 
+        }
         if (openMenu != null) {
             val menuDescription = stringResource(R.string.cd_track_menu)
             Box(

@@ -3,7 +3,6 @@ package com.korenskoy.yandexmusic.data.updater
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
-import androidx.core.content.edit
 import com.korenskoy.yandexmusic.BuildConfig
 import java.io.File
 
@@ -31,13 +30,20 @@ object AppUpdateCacheCleaner {
         return clearCacheDirsIfUpdated(prefs, dirs, currentVersionCode)
     }
 
+    // The application and MY_PACKAGE_REPLACED both call this entry point. Retire only one generation.
+    @Synchronized
     internal fun clearCacheDirsIfUpdated(
         prefs: SharedPreferences,
         cacheDirs: List<File>,
         currentVersionCode: Int,
         deleteAsync: (List<File>) -> Unit = ::deleteInBackground
     ): Boolean {
-        val previousVersion = prefs.getInt(KEY_VERSION_CODE, -1)
+        val previousVersion = try {
+            prefs.getInt(KEY_VERSION_CODE, -1)
+        } catch (_: ClassCastException) {
+            // A malformed housekeeping flag must never stop the application before onCreate.
+            -1
+        }
         if (previousVersion == currentVersionCode) {
             val leftovers = cacheDirs
                 .filter { it.exists() && it.isDirectory }
@@ -69,7 +75,11 @@ object AppUpdateCacheCleaner {
                 }
             }
         }
-        prefs.edit { putInt(KEY_VERSION_CODE, currentVersionCode) }
+        // Persist the marker before live caches can be repopulated. An asynchronous preference
+        // write may still be pending if Android kills the process after package replacement.
+        // This one small write runs only once per installed version, before the caches are opened.
+        val persisted = prefs.edit().putInt(KEY_VERSION_CODE, currentVersionCode).commit()
+        if (!persisted) runCatching { Log.w(TAG, "Could not persist the cache version") }
         if (toDelete.isNotEmpty()) deleteAsync(toDelete)
         runCatching {
             Log.i(TAG, "Cleared app cache on version change $previousVersion -> $currentVersionCode (entries=$removedEntries)")

@@ -73,18 +73,33 @@ class PlaybackWakeLockHelper @Inject constructor(
         }
     }
 
-    /** Renews the safety timeout of the playback wake lock on track transitions while playing. */
-    @Synchronized
+    /** Renew only while playback is requested. Failure never cancels Media3's independent network lock. */
     fun refreshPlaybackLock() {
-        if (!playingLockLogical) return
-        try {
-            playbackWakeLock?.acquire(PLAYBACK_TIMEOUT_MS)
+        renewPlaybackLock()
+    }
+
+    enum class Renewal { IDLE, HELD, RECOVERED, UNAVAILABLE, FAILED }
+
+    /** A periodic journal entry distinguishes a continuously held lock from a successful reacquisition. */
+    @Synchronized
+    internal fun renewPlaybackLock(): Renewal {
+        if (!playingLockLogical) return Renewal.IDLE
+        val lock = playbackWakeLock ?: return Renewal.UNAVAILABLE
+        return try {
+            val before = lock.isHeld
+            lock.acquire(PLAYBACK_TIMEOUT_MS)
+            when {
+                !lock.isHeld -> Renewal.FAILED
+                before -> Renewal.HELD
+                else -> Renewal.RECOVERED
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error refreshing playback lock", e)
+            Renewal.FAILED
         }
     }
 
-    fun isPlaybackWakeLockHeld(): Boolean = playingLockLogical || (playbackWakeLock?.isHeld == true)
+    fun isPlaybackWakeLockHeld(): Boolean = playbackWakeLock?.isHeld == true
 
     /**
      * Acquire locks during track switching or buffering so CPU and Wi-Fi chip don't sleep.

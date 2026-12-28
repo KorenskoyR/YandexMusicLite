@@ -20,6 +20,7 @@ import androidx.annotation.OptIn
 import com.korenskoy.yandexmusic.data.local.LocalArtProvider
 import androidx.media3.common.PlaybackException
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
+import com.korenskoy.yandexmusic.data.player.FocusEvent
 import com.korenskoy.yandexmusic.data.player.PlaybackWakeLockHelper
 import androidx.core.net.toUri
 import android.os.SystemClock
@@ -148,6 +149,14 @@ class PlayerRepositoryImpl(
 
     private val _activePlayerState = MutableStateFlow<ExoPlayer>(playerA)
     override val activePlayerState: StateFlow<ExoPlayer> = _activePlayerState.asStateFlow()
+    override var onSessionPlayerChanged: ((ExoPlayer) -> Unit)? = null
+
+    private fun publishActivePlayer() {
+        if (_activePlayerState.value !== activePlayer) journal.focusTrace.note(FocusEvent.SWITCH, activePlayerIndex)
+        _activePlayerState.value = activePlayer
+        onSessionPlayerChanged?.invoke(activePlayer)
+    }
+
 
     private val _detectedAudioFormat = MutableStateFlow<DetectedAudioFormat?>(null)
     override val detectedAudioFormat: StateFlow<DetectedAudioFormat?> = _detectedAudioFormat.asStateFlow()
@@ -178,6 +187,13 @@ class PlayerRepositoryImpl(
     // Volume requested by the crossfade, before ducking is applied.
     private val logicalVolume = floatArrayOf(1f, 1f)
     private var duckFactor = 1f
+    override val activeSlot: Int get() = activePlayerIndex
+    override val duckMultiplier: Float get() = duckFactor
+    override val audioFeedAgeMs: Long
+        get() {
+            val last = flows.getOrNull(activePlayerIndex)?.lastFedAtMs ?: return -1
+            return if (last > 0) (SystemClock.elapsedRealtime() - last).coerceAtLeast(0L) else -1
+        }
     @Volatile
     private var trackGains: Map<String, Float> = emptyMap()
     @Volatile
@@ -244,10 +260,11 @@ class PlayerRepositoryImpl(
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastWakeRefreshAt >= WAKE_LOCK_REFRESH_MS) {
                         lastWakeRefreshAt = now
-                        wakeLockHelper.refreshPlaybackLock()
+                        val renewal = wakeLockHelper.renewPlaybackLock()
+                        journal.record(PlaybackJournal.Kind.SERVICE, detail = "playbackWakeLock=${renewal.name}")
                     }
                     journal.addPlayed(PROGRESS_INTERVAL_MS)
-                    updateProgress(currentP)
+                    updateProgress(currentP, now)
                     checkTransitionTriggers(currentP)
                     outputMonitor.tick(currentP, indexOf(currentP), outgoingPlayer != null || awaitingIncoming)
                     delay(PROGRESS_INTERVAL_MS)
@@ -263,8 +280,9 @@ class PlayerRepositoryImpl(
 
     override val currentStreamHost: String? get() = streamHostOf(activePlayer)
 
-    private fun updateProgress(player: ExoPlayer) {
+    private fun updateProgress(player: ExoPlayer, now: Long) {
         val position = player.currentPosition
+        journal.focusTrace.position(activePlayerIndex, position, now)
         if (SystemClock.elapsedRealtime() - lastSeekTimestamp < 600L && pendingSeekPosition >= 0L) {
             // Ignore stale positions reported right after a seek until the player catches up.
             if (abs(position - pendingSeekPosition) < 400L) {
@@ -336,6 +354,7 @@ class PlayerRepositoryImpl(
                 hasEmittedTrackEnded = { trackEnd.handled },
                 onMediaTransition = {
                     if (playerIdx == activePlayerIndex) {
+                        journal.focusTrace.note(FocusEvent.TRACK)
                         outputMonitor.flushAndReset(player)
                         _radioNowPlaying.value = null
                     }
@@ -351,6 +370,7 @@ class PlayerRepositoryImpl(
                     }
                     refreshPlaybackState()
                     if (isPlaying && playerIdx == activePlayerIndex) {
+                        journal.focusTrace.note(FocusEvent.PLAYING, playerIdx)
                         val wasZeroVolume = player.volume <= 0f
                         val restedMs = afterRest.staleFor()
                         afterRest.onPlaying()
@@ -368,7 +388,17 @@ class PlayerRepositoryImpl(
                     }
                     if (isPlaying && playerIdx == activePlayerIndex && outgoingPlayer == null) wakeLockHelper.releaseTransitionLock()
                 },
-                onRefreshState = ::refreshPlaybackState,
+                onRefreshState = {
+                    refreshPlaybackState()
+                    if (playerIdx == activePlayerIndex && journal.focusTrace.active()) {
+                        when (player.playbackState) {
+                            Player.STATE_BUFFERING -> journal.focusTrace.note(FocusEvent.BUFFER)
+                            Player.STATE_READY -> journal.focusTrace.note(FocusEvent.READY)
+                            Player.STATE_IDLE -> journal.focusTrace.note(FocusEvent.IDLE)
+                            Player.STATE_ENDED -> journal.focusTrace.note(FocusEvent.ENDED)
+                        }
+                    }
+                },
                 onPaused = { title, outputGone -> journal.onPaused(title, outputGone = outputGone) },
                 onClearWaitingSeek = { waitingAfterSeek = false },
                 onTrackEnded = { offerEnd(player, 0L) },
@@ -380,6 +410,7 @@ class PlayerRepositoryImpl(
                     setVolume(activePlayer, 1f)
                 },
                 onActiveError = { error ->
+                    journal.focusTrace.note(FocusEvent.ERROR, error.errorCode)
                     val failedId = _currentTrackId.value ?: player.currentMediaItem?.mediaId ?: return@buildPlayerEventListener
                     wakeLockHelper.releaseTransitionLock()
                     _playbackErrorEvent.tryEmit(
@@ -392,6 +423,7 @@ class PlayerRepositoryImpl(
                     player.clearMediaItems()
                 },
                 onActiveDiscontinuity = { isSeek, posMs ->
+                    journal.focusTrace.note(FocusEvent.DISCONTINUITY)
                     outputMonitor.flushAndReset(player)
                     if (isSeek) {
                         pendingSeekPosition = -1L
@@ -448,6 +480,7 @@ class PlayerRepositoryImpl(
 
     override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
         if (preloadedTrackId == trackId || outgoingPlayer != null || switchingSource) return
+        journal.focusTrace.note(FocusEvent.PREPARE)
         prepareJob?.cancel()
         prepareJob = scope.launch {
             val playUri = resolvePlayUri(trackId, url) ?: return@launch
@@ -548,7 +581,6 @@ class PlayerRepositoryImpl(
         val isCurrentAudible = current.isPlaying && current.playerError == null
         activePlayerIndex = 1 - activePlayerIndex
         playbackStartedAtMs[activePlayerIndex] = 0L
-        _activePlayerState.value = incoming
 
         if (crossfade && isCurrentAudible && crossfadeDurationMs > 0L) {
             wakeLockHelper.acquireTransitionLock(30_000L)
@@ -557,13 +589,17 @@ class PlayerRepositoryImpl(
             // Silent and still until it can sound without a stop; the outgoing track plays its tail meanwhile
             awaitingIncoming = true
             incoming.playWhenReady = false
+            publishActivePlayer()
             crossfadeJob = scope.launch { runCrossfade(current, incoming) }
         } else {
+            // No overlap. Publish a ready or buffering item before clearing the previous timeline.
+            setVolume(current, 0f)
+            setVolume(incoming, 1f)
+            incoming.playWhenReady = true
+            publishActivePlayer()
             current.stop()
             current.clearMediaItems()
             setVolume(current, 1f)
-            setVolume(incoming, 1f)
-            incoming.playWhenReady = true
         }
         refreshPlaybackState()
     }
@@ -677,7 +713,11 @@ class PlayerRepositoryImpl(
             val playing = current.playWhenReady
             activePlayerIndex = 1 - activePlayerIndex
             playbackStartedAtMs[activePlayerIndex] = 0L
-            _activePlayerState.value = incoming
+            if (playing) {
+                outgoingPlayer = current
+                incoming.playWhenReady = true
+            }
+            publishActivePlayer()
             // Observers resolve the source from the active item when the new format arrives.
             _detectedAudioFormat.value = incoming.audioFormat?.let { format ->
                 resolveDetectedAudioFormat(trackId, format.sampleMimeType, format.bitrate, format.averageBitrate)
@@ -693,8 +733,6 @@ class PlayerRepositoryImpl(
                 refreshPlaybackState()
                 return
             }
-            outgoingPlayer = current
-            incoming.playWhenReady = true
             refreshPlaybackState()
             crossfadeJob = scope.launch {
                 try {

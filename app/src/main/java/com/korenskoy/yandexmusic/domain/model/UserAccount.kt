@@ -21,14 +21,24 @@ data class UserAccount(
     /** When the server last said whether the account has Plus; 0 — never (an old account, no answer yet). */
     val plusCheckedAt: Long = 0L,
     /** Subscription expiration timestamp in epoch millis when reported by the server, or null if omitted. */
-    val plusExpiresAt: Long? = null
+    val plusExpiresAt: Long? = null,
+    /** Local activation only. Never grants access to streams, downloads or cached catalogue tracks. */
+    val activatedWithPlus: Boolean = false
 ) {
     /**
-     * The server has said there is no Plus: the app does not play. Never true without a clear answer — no network
+     * The server has said there is no Plus. Never true without a clear answer — no network
      * or an answer without the "plus" part keeps what was known, so a subscriber is not locked out by a failure.
      */
     val plusMissing: Boolean
         get() = plusCheckedAt > 0L && !hasPlus
+
+    /** Upgrade old profiles using only a positive verification while the subscription was still valid. */
+    val activated: Boolean
+        get() = hasRealUid && (activatedWithPlus ||
+            (hasPlus && plusCheckedAt > 0L && (plusExpiresAt == null || plusExpiresAt > plusCheckedAt)))
+
+    fun allowsPlayback(personal: Boolean, station: Boolean, nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
+        hasRealUid && (hasVerifiedActivePlus(nowMs) || (activated && (personal || station)))
 
     /** True until the server has confirmed subscription status at least once. */
     val isPlusUnverified: Boolean

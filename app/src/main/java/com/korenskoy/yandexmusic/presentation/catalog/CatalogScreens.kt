@@ -126,6 +126,11 @@ fun CatalogPageScreen(
     val tracks = state.artist?.popularTracks ?: state.album?.tracks.orEmpty()
     val appearance = rememberAppearance(state.page)
     val album = state.album
+    val playLabel = state.positionMs?.let {
+        val seconds = it / 1000
+        val time = "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+        stringResource(R.string.listen_spoken_resume, time)
+    } ?: stringResource(R.string.cd_slushat)
     val artist = state.artist?.artist
     var askRemoveDownload by remember { mutableStateOf(false) }
     if (askRemoveDownload && album != null) {
@@ -186,7 +191,7 @@ fun CatalogPageScreen(
                     details = { state.album?.let { album -> AlbumSubtitle(album, actions); OfflineCaption(offline) } },
                     actions = {
                         if (tracks.isNotEmpty()) {
-                            PlayButton(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, Modifier.weight(1f)) {
+                            PlayButton(Icons.Default.PlayArrow, playLabel, primary = true, Modifier.weight(1f)) {
                                 actions.onPlay(tracks, null, false)
                             }
                             if (album == null || album.kind == AlbumKind.MUSIC) {
@@ -267,7 +272,7 @@ fun CatalogPageScreen(
                 Spacer(Modifier.height(14.dp))
                 if (tracks.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PlayButton(Icons.Default.PlayArrow, stringResource(R.string.cd_slushat), primary = true, Modifier.weight(1f)) {
+                        PlayButton(Icons.Default.PlayArrow, playLabel, primary = true, Modifier.weight(1f)) {
                             actions.onPlay(tracks, null, false)
                         }
                         if (album == null || album.kind == AlbumKind.MUSIC) {

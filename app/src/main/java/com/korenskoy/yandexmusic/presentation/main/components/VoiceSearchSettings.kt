@@ -62,6 +62,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
+import com.korenskoy.yandexmusic.presentation.hifi.HiFiSwitch
+import com.korenskoy.yandexmusic.presentation.voice.VoiceCommandGuide
+import com.korenskoy.yandexmusic.presentation.voice.VoiceContinuation
 import com.korenskoy.yandexmusic.presentation.voice.VoiceInput
 import com.korenskoy.yandexmusic.presentation.voice.VoiceRoute
 import com.korenskoy.yandexmusic.presentation.voice.rememberVoiceRoute
@@ -88,7 +91,9 @@ internal fun ColumnScope.VoiceSearchGroup() {
         } == true
         if (permanentlyDenied) VoiceInput.openAppSettings(context)
     }
-    SettingsGroup(stringResource(R.string.settings_g_voice)) {
+    var showGuide by remember { mutableStateOf(false) }
+    if (showGuide) VoiceCommandGuide { showGuide = false }
+    SettingsGroup(stringResource(R.string.voice_control_heading)) {
         // Play on the device: the way to the "Google" app; without it there is none (RuStore has no such app)
         val play = remember { VoiceInput.hasPlayStore(context) }
         VoiceSearchRows(
@@ -96,6 +101,20 @@ internal fun ColumnScope.VoiceSearchGroup() {
             micGranted = mic,
             onInstall = if (play) ({ VoiceInput.installGoogle(context) }) else null,
             onAllowMic = { ask.launch(Manifest.permission.RECORD_AUDIO) }
+        )
+        val continuous by VoiceContinuation.rememberEnabled()
+        SettingsRow(
+            icon = Icons.Rounded.Mic,
+            title = stringResource(R.string.voice_control_continue),
+            subtitle = stringResource(R.string.voice_control_continue_hint),
+            onClick = { VoiceContinuation.set(context, !continuous) },
+            trailing = { HiFiSwitch(continuous, { VoiceContinuation.set(context, it) }) },
+            chevron = false
+        )
+        SettingsRow(
+            icon = Icons.Rounded.SettingsRemote,
+            title = stringResource(R.string.voice_control_examples),
+            onClick = { showGuide = true }
         )
         // Engine selector & steering wheel: available whenever voice input is present
         if (route != VoiceRoute.NONE) {
@@ -110,23 +129,25 @@ internal fun ColumnScope.VoiceSearchGroup() {
 private fun RecognizerPickRow() {
     val context = LocalContext.current
     var all by remember { mutableStateOf(VoiceInput.recognizers(context)) }
-    var current by remember { mutableStateOf(VoiceInput.chosen(all, VoiceInput.savedRecognizer(context))) }
+    var window by remember { mutableStateOf(VoiceInput.hasSystemWindow(context)) }
+    fun chosen() = if (window) all.firstOrNull { it.id == VoiceInput.savedRecognizer(context) }
+        else VoiceInput.chosen(all, VoiceInput.savedRecognizer(context))
+    var current by remember { mutableStateOf(chosen()) }
     LifecycleResumeEffect(Unit) {
-        val refreshed = VoiceInput.recognizers(context)
-        all = refreshed
-        current = VoiceInput.chosen(refreshed, VoiceInput.savedRecognizer(context))
+        all = VoiceInput.recognizers(context)
+        window = VoiceInput.hasSystemWindow(context)
+        current = chosen()
         onPauseOrDispose { }
     }
-    if (all.size < 2) return
+    if (all.isEmpty() || !window && all.size < 2) return
     SettingsRow(
         icon = Icons.Rounded.Mic,
         title = stringResource(R.string.settings_voice_engine),
-        subtitle = current?.label.orEmpty(),
+        subtitle = current?.label ?: stringResource(R.string.voice_control_system),
         onClick = {
-            VoiceInput.next(all, current)?.let {
-                current = it
-                VoiceInput.saveRecognizer(context, it.id)
-            }
+            val next = if (window && current == all.lastOrNull()) null else VoiceInput.next(all, current)
+            current = next
+            VoiceInput.saveRecognizer(context, next?.id)
         },
         chevron = false
     )

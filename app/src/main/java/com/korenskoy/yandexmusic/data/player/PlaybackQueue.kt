@@ -100,17 +100,16 @@ object PlaybackQueue {
     const val SNAPSHOT_AFTER = 150
 
     /**
-     * Like [nextAction], passing over the tracks [skip] rejects. When every track would be passed over,
-     * the filter gives way: a queue of only such tracks still plays rather than stopping dead.
+     * A content filter applies to every automatic transition. An explicit row selection is handled separately.
      */
     fun <T> nextAction(queue: List<T>, currentIndex: Int, source: PlaylistSource, skip: (T) -> Boolean): NextAction {
-        if (queue.none { !skip(it) }) return nextAction(queue.size, currentIndex, source)
+        if (queue.isEmpty()) return nextAction(0, currentIndex, source)
         for (index in (currentIndex + 1) until queue.size) {
             if (!skip(queue[index])) return NextAction.PlayIndex(index)
         }
         if (source == PlaylistSource.VIBE) return NextAction.FetchMoreWave
         val first = queue.indexOfFirst { !skip(it) }
-        return if (first >= 0) NextAction.PlayIndex(first) else NextAction.FallbackLibrary
+        return if (first >= 0) NextAction.PlayIndex(first) else NextAction.Stop
     }
 
     fun nextAction(queueSize: Int, currentIndex: Int, source: PlaylistSource): NextAction = when {
@@ -139,15 +138,12 @@ object PlaybackQueue {
         isAuto: Boolean,
         skip: (T) -> Boolean
     ): NextAction {
-        if (isAuto && repeatMode == RepeatMode.ONE && currentIndex in queue.indices) {
+        val repeatCurrent = isAuto && repeatMode == RepeatMode.ONE
+        if (repeatCurrent && currentIndex in queue.indices && !skip(queue[currentIndex])) {
             return NextAction.PlayIndex(currentIndex)
         }
         val stopAtEnd = isAuto && repeatMode == RepeatMode.OFF && source != PlaylistSource.VIBE
         if (stopAtEnd && currentIndex in queue.indices) {
-            val allSkipped = queue.none { !skip(it) }
-            if (allSkipped) {
-                return if (currentIndex + 1 < queue.size) NextAction.PlayIndex(currentIndex + 1) else NextAction.Stop
-            }
             val nextIdx = nextMatching(queue, currentIndex) { !skip(it) }
             return if (nextIdx != null) NextAction.PlayIndex(nextIdx) else NextAction.Stop
         }

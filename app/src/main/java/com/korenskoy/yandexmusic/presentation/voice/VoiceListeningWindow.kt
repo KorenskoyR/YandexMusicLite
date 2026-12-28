@@ -13,17 +13,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -84,8 +79,7 @@ private val Low = Sizes(72.dp, 88.dp, 22.sp, 15.sp, 20.sp, 48.dp, 8.dp, false)
 
 /**
  * The app's own listening window, where the device has no voice input window of its own: the microphone with
- * how loud it hears, the words as they come, then what was heard. On a phone it rises from the bottom; on a
- * head unit or a wide screen it stands in the middle, large enough to read while driving.
+ * how loud it hears, the words as they come and the final reply. Always centred within safe insets.
  */
 @Composable
 fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: () -> Unit, onClose: () -> Unit) {
@@ -101,18 +95,17 @@ fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: 
             wide && window.heightDp >= TALL_DP -> Large
             else -> Compact
         }
-        val insetSides = if (wide) WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical else WindowInsetsSides.Horizontal + WindowInsetsSides.Top
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.55f))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(insetSides))
-                .padding(if (wide) 24.dp else 0.dp),
-            contentAlignment = if (wide) Alignment.Center else Alignment.BottomCenter
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(if (wide) 24.dp else 16.dp),
+            contentAlignment = Alignment.Center
         ) {
             val palette = HiFi.palette
-            val shape = if (wide) RoundedCornerShape(32.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            val shape = RoundedCornerShape(if (wide) 32.dp else 28.dp)
             AnimatedVisibility(visibleState = visible, enter = HiFiMotion.windowEnter()) {
             Column(
                 Modifier
@@ -122,7 +115,6 @@ fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: 
                     .background(palette.sheetFill)
                     .border(1.dp, palette.glassBorder, shape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                    .then(if (wide) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = sizes.gap + 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -139,7 +131,7 @@ fun VoiceListeningWindow(state: Listening, onRetry: () -> Unit, onOpenSettings: 
 private fun Content(state: Listening, sizes: Sizes, onRetry: () -> Unit, onOpenSettings: () -> Unit, onClose: () -> Unit) {
     val palette = HiFi.palette
     Text(
-        stringResource(R.string.voice_search).uppercase(),
+        stringResource(R.string.voice_control_heading).uppercase(),
         color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.6.sp
     )
     Spacer(Modifier.height(sizes.gap))
@@ -221,7 +213,7 @@ private fun Microphone(state: Listening, sizes: Sizes, onTap: () -> Unit) {
 /** The title and the line under it, for each state. */
 @Composable
 private fun words(state: Listening): Pair<String, String> = when (state) {
-    is Listening.Hearing -> stringResource(R.string.voice_speak) to state.partial.ifEmpty { stringResource(R.string.voice_speak_hint) }
+    is Listening.Hearing -> stringResource(R.string.voice_speak) to state.partial.ifEmpty { stringResource(R.string.voice_control_prompt) }
     is Listening.Heard -> stringResource(R.string.voice_heard, state.text) to stringResource(R.string.voice_heard_hint)
     Listening.Missed -> stringResource(R.string.voice_missed) to stringResource(R.string.voice_missed_hint)
     Listening.NoMic -> stringResource(R.string.voice_no_mic) to stringResource(R.string.voice_no_mic_hint)

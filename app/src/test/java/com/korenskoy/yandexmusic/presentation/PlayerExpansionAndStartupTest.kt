@@ -79,7 +79,7 @@ class PlayerExpansionAndStartupTest {
     }
 
     @Test
-    fun `car auto-wave waits for restored session so saved radio is not overwritten`() {
+    fun `car navigation leaves music startup to the restored session policy`() {
         val playbackController = mainSource("com/korenskoy/yandexmusic/data/player/PlaybackController.kt")
         val carScreen = mainSource("com/korenskoy/yandexmusic/presentation/car/CarScreen.kt")
         val mainTabs = mainSource("com/korenskoy/yandexmusic/presentation/main/MainTabs.kt")
@@ -87,8 +87,11 @@ class PlayerExpansionAndStartupTest {
         assertTrue(playbackController.contains("val isSessionRestored: StateFlow<Boolean>"))
         assertTrue(playbackController.contains("_isSessionRestored.value = true"))
         assertTrue(carScreen.contains("sessionRestored: Boolean = true"))
-        assertTrue(carScreen.contains("LaunchedEffect(sessionRestored)"))
-        assertTrue(carScreen.contains("if (sessionRestored && !isPlaying && currentTrack == null) onPlayMyVibe()"))
+        assertFalse(carScreen.contains("LaunchedEffect(sessionRestored)"))
+        val vm = mainSource("com/korenskoy/yandexmusic/presentation/main/MainViewModel.kt")
+        assertTrue(vm.contains("playbackController.awaitRestoredSession()"))
+        assertTrue(vm.contains("if (mode == StartMusic.OFF) return@launch"))
+        assertTrue(vm.contains("settingsRepository.carOnlyMode.first()"))
         assertTrue(mainTabs.contains("sessionRestored = sessionRestored"))
     }
 

@@ -1,6 +1,5 @@
 package com.korenskoy.yandexmusic.data.player
 
-import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -15,28 +14,32 @@ import androidx.core.net.toUri
  */
 object BackgroundWork {
 
-    /** The phone may close the app in the background: battery optimization is on for it, or its background work is restricted. */
-    fun restricted(context: Context): Boolean {
-        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val optimized = power?.isIgnoringBatteryOptimizations(context.packageName) == false
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val limited = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && am?.isBackgroundRestricted == true
-        return optimized || limited
+    enum class Policy { OPTIMIZED, EXEMPT, RESTRICTED, UNKNOWN }
+
+    /** Doze applies to most applications. Only Android's explicit background restriction merits a warning. */
+    fun policy(context: Context): Policy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val restricted = runCatching {
+                val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                manager?.isBackgroundRestricted
+            }.getOrNull() ?: return Policy.UNKNOWN
+            if (restricted) return Policy.RESTRICTED
+        }
+        val exempt = runCatching {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            power?.isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrNull()
+        return when (exempt) {
+            true -> Policy.EXEMPT
+            false -> Policy.OPTIMIZED
+            null -> Policy.UNKNOWN
+        }
     }
 
-    /**
-     * The system's own question "let the app work in the background?", or the app's page of the settings when its
-     * background work is restricted there. The app plays music: being closed in the background is the very fault.
-     */
-    @SuppressLint("BatteryLife")
-    fun settingsIntent(context: Context): Intent {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val limited = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && am?.isBackgroundRestricted == true
-        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val optimized = power?.isIgnoringBatteryOptimizations(context.packageName) == false
-        val action = if (optimized && !limited) Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS else Settings.ACTION_APPLICATION_DETAILS_SETTINGS
-        return Intent(action, "package:${context.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
+    fun restricted(context: Context): Boolean = policy(context) == Policy.RESTRICTED
+
+    /** Leave the power policy to the user on Android's application details page. */
+    fun settingsIntent(context: Context): Intent = appDetailsIntent(context)
 
     /**
      * The maker's own switch that closes apps in the background whatever Android allows: Xiaomi's «Автозапуск»,

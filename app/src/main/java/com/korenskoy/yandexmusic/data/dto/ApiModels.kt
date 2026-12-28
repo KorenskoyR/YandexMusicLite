@@ -551,7 +551,8 @@ data class RotorSequenceItemDto(
 data class RotorSessionNewRequest(
     @SerialName("seeds") val seeds: List<String>,
     @SerialName("queue") val queue: List<String> = emptyList(),
-    @SerialName("includeTracksInResponse") val includeTracksInResponse: Boolean = true,
+    // This request flag must be sent on the wire even with encodeDefaults disabled.
+    @SerialName("includeTracksInResponse") val includeTracksInResponse: Boolean,
     @SerialName("includeWaveModel") val includeWaveModel: Boolean = false,
     @SerialName("interactive") val interactive: Boolean = true,
     @SerialName("child") val child: Boolean = false,

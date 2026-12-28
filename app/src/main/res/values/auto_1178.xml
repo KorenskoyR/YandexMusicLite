@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auto_home">Главная</string>
+    <string name="auto_music">Моя музыка</string>
+    <string name="auto_offline">Офлайн</string>
+    <string name="auto_sources">Офлайн и радио</string>
+    <string name="auto_more">Ещё</string>
+    <string name="auto_empty_search">Ничего не найдено. Уточните название.</string>
+    <string name="auto_invalid_item">Этот трек недоступен. Обновите список.</string>
+</resources>

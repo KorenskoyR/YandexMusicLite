@@ -51,6 +51,12 @@ interface PlayerRepository {
     val skipPrevEvent: Flow<Unit>
     val playbackErrorEvent: Flow<PlaybackFailure>
     val activePlayerState: StateFlow<ExoPlayer>
+    val activeSlot: Int get() = 0
+    val duckMultiplier: Float get() = 1f
+    /** Milliseconds since the active processor received a buffer, or -1 when unavailable. */
+    val audioFeedAgeMs: Long get() = -1
+    /** Main thread only. The session must detach from the old player before it is stopped. */
+    var onSessionPlayerChanged: ((ExoPlayer) -> Unit)?
     /** A silent incoming slot was paused without a native playWhenReady change. */
     val pausedHandoffs: Flow<ExoPlayer> get() = emptyFlow()
     val detectedAudioFormat: StateFlow<DetectedAudioFormat?> get() = MutableStateFlow(null)

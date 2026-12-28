@@ -257,7 +257,10 @@ class DeviceWake internal constructor(
             isCarUiMode = isCarMode,
             batteryLevel = levelPct,
             batteryPlugged = plugged,
-            hasTelephony = hasTelephony
+            hasTelephony = hasTelephony,
+            hasProximitySensor = hasTelephony && levelPct == 100 && plugged > 0 && runCatching {
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_SENSOR_PROXIMITY)
+            }.getOrDefault(false)
         )
     }
 
@@ -321,7 +324,7 @@ object WakeRules {
     /** One start opens the app once: the boot and the ignition of the same start do not open it twice. */
     const val ONCE_PER_MS = 60_000L
 
-    private val REAL_BATTERY_TECHNOLOGIES = setOf("li-ion", "li-poly", "li-polymer", "li-po", "lifepo4")
+    private val REAL_BATTERY_TECHNOLOGIES = setOf("li-ion", "liion", "li-poly", "li-polymer", "li-po", "lipo", "lifepo4")
 
     fun isStart(action: String?): Boolean = action != null && (action in STARTS || action in VENDOR_WAKES || action == "SCREEN_ON")
 
@@ -347,7 +350,8 @@ object WakeRules {
         @Suppress("UNUSED_PARAMETER") isCarUiMode: Boolean,
         batteryLevel: Int = -1,
         batteryPlugged: Int = -1,
-        hasTelephony: Boolean = false
+        hasTelephony: Boolean = false,
+        hasProximitySensor: Boolean = false
     ): Boolean {
         if (isAutomotive || !batteryPresent) return true
         // OEMs can omit the chemistry, report "LiIon", or expose a dual-cell pack
@@ -359,6 +363,11 @@ object WakeRules {
         val unpluggedWithModem = hasTelephony && batteryPlugged == 0
         if (batteryLevel in 1..99 && (charging || unpluggedWithModem)) return false
         val normalizedTech = batteryTechnology?.trim()?.lowercase(Locale.ROOT)
+        // Some handsets report the charger or dual-cell voltage at 100%. Require
+        // corroboration: a cellular modem alone is common on aftermarket head units.
+        val fullHandset = batteryLevel == 100 && batteryPlugged > 0 && hasTelephony && hasProximitySensor &&
+            (charging || batteryStatus == BatteryManager.BATTERY_STATUS_FULL)
+        if (fullHandset && voltageMv in 2500..9200 && normalizedTech in REAL_BATTERY_TECHNOLOGIES) return false
         val telemetryOmitted = batteryLevel < 0 && batteryPlugged < 0
         val hasDynamicOrPhoneSignal = batteryLevel in 1..99 ||
             batteryPlugged == 0 ||

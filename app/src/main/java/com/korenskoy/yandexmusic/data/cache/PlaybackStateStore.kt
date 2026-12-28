@@ -32,7 +32,11 @@ data class PlaybackSnapshot(
     /** Relative to queue, including when the on-disk queue is a recovery window. */
     val currentIndex: Int = -1,
     val archiveKey: String? = null,
-    val windowStart: Int = 0
+    val windowStart: Int = 0,
+    /** Explicit queue edits survive refreshing the automatic part of My Wave, including after process death. */
+    val manualWaveIds: List<String> = emptyList(),
+    val waveTuning: String? = null,
+    val waveArtistOwners: Map<String, String> = emptyMap()
 ) {
     fun resolveIndex(): Int = currentIndex.takeIf { queue.getOrNull(it)?.idString == currentTrackId }
         ?: queue.indexOfFirst { it.idString == currentTrackId }

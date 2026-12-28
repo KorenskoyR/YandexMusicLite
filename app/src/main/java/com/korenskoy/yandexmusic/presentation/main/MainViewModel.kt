@@ -121,7 +121,7 @@ internal object CollectionDownloadRules {
 @HiltViewModel
 class MainViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    authRepository: AuthRepository,
+    private val authRepository: AuthRepository,
     private val session: AccountSessionManager,
     private val playbackController: PlaybackController,
     private val settingsRepository: SettingsRepository,
@@ -133,7 +133,7 @@ class MainViewModel @Inject constructor(
     private val playRequests: PlayRequests,
     private val offline: OfflineDownloads,
     private val voiceSearch: VoiceSearch,
-    albums: LikedAlbumsRepository,
+    private val albums: LikedAlbumsRepository,
     private val localMusic: LocalMusicRepository,
     private val ai: AiMarks,
     lyrics: Lyrics
@@ -311,6 +311,10 @@ class MainViewModel @Inject constructor(
     /** "Скачать" for one track: in the background, then among the downloads. */
     fun downloadTrack(track: TrackDetailsDto) {
         viewModelScope.launch {
+            if (playbackController.isPlusBlocked()) {
+                _trackMessages.tryEmit(UiMessage(R.string.download_all_no_plus))
+                return@launch
+            }
             offline.downloadTrack(track)
             _trackMessages.tryEmit(UiMessage(R.string.track_download_started, listOf(track.title.orEmpty())))
         }
@@ -328,74 +332,116 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private var voiceJob: Job? = null
+    internal var voiceSessionId = 0L
+        private set
+    private var voicePause: VoiceOwner? = null
 
-    /** Silently pauses music while the app's voice window listens; returns true if playback was active. */
+    private data class VoiceOwner(
+        val request: Long,
+        val generation: Long,
+        val profile: String?,
+        val revision: Long,
+        val track: String?
+    )
+
+    private fun voiceOwner() = VoiceOwner(
+        voiceSessionId, authRepository.sessionGeneration, activeAccount.value?.uid,
+        playbackController.playbackRequestRevision, currentTrack.value?.idString
+    )
+
+    private fun stillListening(owner: VoiceOwner) = owner == voiceOwner() &&
+        !playbackController.isPlaying.value && !playbackController.mediaMute.muted
+
+    internal fun visibleVoiceQueue(limit: Int) = playbackController.visibleQueue(limit)
+    internal val voiceAccountGeneration: Long get() = authRepository.sessionGeneration
+    internal val voicePlaybackRevision: Long get() = playbackController.playbackRequestRevision
+
+    fun setPlayingByVoice(playing: Boolean) {
+        voicePause = null
+        if (playing) playbackController.play() else playbackController.pause()
+    }
+
+    /** Even a request that starts on a paused track invalidates any abandoned voice pause. */
     fun pauseForVoice(): Boolean {
+        voiceSessionId++
+        voicePause = null
         if (!playbackController.isPlaying.value) return false
         playbackController.pauseForFocus(StopCause.FOCUS_TRANSIENT, "voice", silent = true)
+        voicePause = voiceOwner()
         return true
     }
 
-    /** Restores playback if [shouldResume] was true when the voice window opened and nothing new started. */
-    fun resumeAfterVoice(shouldResume: Boolean) {
-        if (shouldResume && !playbackController.isPlaying.value && !playbackController.isPlusBlocked()) {
+    /** Consume the pause once. Late callbacks must not resume or clear the following request's pause. */
+    fun resumeAfterVoice(shouldResume: Boolean, request: Long = voiceSessionId) {
+        if (request != voiceSessionId) return
+        val owner = voicePause ?: return
+        voicePause = null
+        if (shouldResume && stillListening(owner) && playbackController.currentPlaybackAllowed()) {
             playbackController.play()
         }
     }
 
-    /**
-     * The car's microphone: what was said plays at once, without a list to pick from while driving — a named
-     * station, or what the search thinks was meant; a message says what plays.
-     */
-    fun playByVoice(phrase: String) {
-        voiceJob?.cancel()
-        voiceJob = viewModelScope.launch {
-            val pick = try {
-                voiceSearch.pick(phrase)
-            } catch (e: IOException) {
-                voiceFailed(e)
-                return@launch
-            } catch (e: HttpException) {
-                voiceFailed(e)
-                return@launch
-            } catch (e: SerializationException) {
-                voiceFailed(e)
-                return@launch
-            }
-            if (playbackController.isPlusBlocked()) return@launch
-            when (pick) {
-                is VoiceSearch.Pick.Station -> {
-                    playRequests.userStarted()
-                    playbackController.playRadioStation(pick.station)
-                    _trackMessages.tryEmit(UiMessage(R.string.voice_station, listOf(pick.query, pick.station.name)))
-                }
-                is VoiceSearch.Pick.Wave -> {
-                    playRequests.userStarted()
-                    playbackController.playMyVibe()
-                    _trackMessages.tryEmit(UiMessage(R.string.voice_wave, listOf(pick.query)))
-                }
-                is VoiceSearch.Pick.Liked -> {
-                    playRequests.userStarted()
-                    playbackController.playAllLikedTracks()
-                    _trackMessages.tryEmit(UiMessage(R.string.voice_liked, listOf(pick.query)))
-                }
-                is VoiceSearch.Pick.Tracks -> {
-                    val first = pick.tracks.first()
-                    playRequests.userStarted()
-                    playbackController.playTrack(first.idString, pick.tracks, PlaylistSource.SEARCH)
-                    val more = pick.tracks.size - 1
-                    _trackMessages.tryEmit(
-                        if (more > 0) UiMessage(R.string.voice_playing_more, listOf(pick.query, first.title.orEmpty(), more.toString()))
-                        else UiMessage(R.string.voice_playing, listOf(pick.query, first.title.orEmpty()))
-                    )
-                }
-                is VoiceSearch.Pick.Nothing -> _trackMessages.tryEmit(UiMessage(R.string.voice_nothing, listOf(pick.query)))
-                is VoiceSearch.Pick.Offline -> playOffline(pick)
-            }
+    /** The lookup belongs to VoiceRequest. Leaving the app, changing profiles or an incoming call cancels it. */
+    internal suspend fun playByVoice(phrase: String): Boolean {
+        val owner = voiceOwner()
+        fun unavailable(error: Exception): Boolean {
+            if (stillListening(owner)) voiceFailed(error)
+            return false
         }
+        val pick = try {
+            withTimeoutOrNull(12_000L) {
+                voiceSearch.pick(phrase, allowCatalogue = playbackController.catalogueAvailable())
+            } ?: return unavailable(java.net.SocketTimeoutException())
+        } catch (e: IOException) {
+            return unavailable(e)
+        } catch (e: HttpException) {
+            return unavailable(e)
+        } catch (e: SerializationException) {
+            return unavailable(e)
+        }
+        if (!stillListening(owner)) return false
+        val personal = pick is VoiceSearch.Pick.Offline && pick.target != VoicePhrase.Offline.DOWNLOADED
+        val independent = personal || pick is VoiceSearch.Pick.Station
+        if (playbackController.isPlusBlocked() && !(playbackController.activatedProfile() && independent)) {
+            _trackMessages.tryEmit(UiMessage(R.string.catalogue_requires_plus))
+            return false
+        }
+        when (pick) {
+            is VoiceSearch.Pick.Station -> {
+                playRequests.userStarted()
+                playbackController.playRadioStation(pick.station)
+                _trackMessages.tryEmit(UiMessage(R.string.voice_station, listOf(pick.query, pick.station.name)))
+            }
+            is VoiceSearch.Pick.Wave -> {
+                playRequests.userStarted()
+                playbackController.playMyVibe()
+                _trackMessages.tryEmit(UiMessage(R.string.voice_wave, listOf(pick.query)))
+            }
+            is VoiceSearch.Pick.Liked -> {
+                playRequests.userStarted()
+                playbackController.playAllLikedTracks()
+                _trackMessages.tryEmit(UiMessage(R.string.voice_liked, listOf(pick.query)))
+            }
+            is VoiceSearch.Pick.Tracks -> {
+                val first = pick.tracks.first()
+                playRequests.userStarted()
+                playbackController.playTrack(first.idString, pick.tracks, PlaylistSource.SEARCH)
+                val more = pick.tracks.size - 1
+                _trackMessages.tryEmit(
+                    if (more > 0) UiMessage(R.string.voice_playing_more, listOf(pick.query, first.title.orEmpty(), more.toString()))
+                    else UiMessage(R.string.voice_playing, listOf(pick.query, first.title.orEmpty()))
+                )
+            }
+            is VoiceSearch.Pick.Nothing -> {
+                _trackMessages.tryEmit(UiMessage(R.string.voice_nothing, listOf(pick.query)))
+                return false
+            }
+            is VoiceSearch.Pick.Offline -> return playOffline(pick, owner)
+        }
+        return true
     }
-    private suspend fun playOffline(pick: VoiceSearch.Pick.Offline) {
+
+    private suspend fun playOffline(pick: VoiceSearch.Pick.Offline, owner: VoiceOwner): Boolean {
         val phrase = pick.query
         when (pick.target) {
             VoicePhrase.Offline.DOWNLOADED -> if (downloadedTracks.value.isNotEmpty()) {
@@ -403,9 +449,11 @@ class MainViewModel @Inject constructor(
                 _trackMessages.tryEmit(UiMessage(R.string.voice_downloaded, listOf(phrase)))
             } else {
                 _trackMessages.tryEmit(UiMessage(R.string.car_downloads_in_app_none))
+                return false
             }
             else -> {
                 withTimeoutOrNull(3_000L) { localMusic.current() }
+                if (!stillListening(owner)) return false
                 val (only, what) = when (pick.target) {
                     VoicePhrase.Offline.PHONE -> LocalSource.PHONE to R.string.voice_device_phone
                     VoicePhrase.Offline.SD -> LocalSource.SD to R.string.voice_device_sd
@@ -416,9 +464,11 @@ class MainViewModel @Inject constructor(
                     _trackMessages.tryEmit(UiMessage(what, listOf(phrase)))
                 } else {
                     _trackMessages.tryEmit(UiMessage(R.string.voice_device_none, listOf(phrase)))
+                    return false
                 }
             }
         }
+        return true
     }
 
     val currentTrackId: StateFlow<String?> = playbackController.currentTrack
@@ -469,11 +519,13 @@ class MainViewModel @Inject constructor(
         session.refreshPlusIfStale()
         whileShown?.cancel()
         whileShown = viewModelScope.launch {
+            launch { albums.listeningSync?.reconcile() }
             session.syncLibraryIfStale(LibrarySyncPolicy.ON_SHOW_MS)
             while (true) {
                 delay(LibrarySyncPolicy.WHILE_SHOWN_MS)
                 session.syncLibraryIfStale(LibrarySyncPolicy.WHILE_SHOWN_MS)
                 session.ensurePlusVerifiedPeriodic()
+                launch { albums.listeningSync?.reconcile() }
             }
         }
     }
@@ -513,6 +565,12 @@ class MainViewModel @Inject constructor(
 
     /** "Не нравится": a track leaves the wave and the next one plays; a station leaves the favourites. */
     fun dislikeTrack(track: TrackDetailsDto) = reactions.dislike(track)
+
+    internal suspend fun undoDislikeByVoice(track: TrackDetailsDto): Boolean {
+        if (!playbackController.catalogueAvailable() || !libraryRepository.removeDislike(track)) return false
+        playbackController.onDislikeRemoved(track.idString)
+        return true
+    }
 
     /** Offline downloads run in WorkManager: they continue after the app is closed. */
     fun downloadAllLikedTracks() {
@@ -648,12 +706,79 @@ class MainViewModel @Inject constructor(
     /** @param byUser the user chose this track (a list, a card); false when the app moves on by itself. */
     fun playTrack(trackId: String, playlist: List<TrackDetailsDto>, source: PlaylistSource? = null, byUser: Boolean = true) {
         if (byUser) playRequests.userStarted()
+        if (playlist.firstOrNull { it.idString == trackId }?.isSpoken == true) {
+            playbackController.playSpoken(playlist, trackId)
+            return
+        }
         playbackController.playTrack(trackId, playlist, source)
     }
 
     // region My Wave: tuning and a wave by a track
 
     val waveTuning: StateFlow<WaveTuning> = playbackController.waveTuning
+    val waveRefreshing = playbackController.waveRefreshing
+    val inOfflineMix = playbackController.inOfflineMix
+    internal val listening get() = playbackController.listening
+
+    internal fun removeListeningEvent(event: Long) {
+        val owner = activeAccount.value?.uid ?: return
+        viewModelScope.launch { listening.dao.remove(owner, event) }
+    }
+
+    internal fun clearHistory(owner: String) {
+        viewModelScope.launch { if (owner == activeAccount.value?.uid) listening.clear(owner) }
+    }
+
+    internal fun pauseHistory(owner: String, paused: Boolean) {
+        viewModelScope.launch { if (owner == activeAccount.value?.uid) listening.pause(owner, paused) }
+    }
+
+    internal fun playFromHistory(track: TrackDetailsDto): Boolean = playbackController.playFromHistory(track)
+
+    internal suspend fun continueSpoken(book: Boolean, query: String = "", part: Int? = null): Boolean {
+        if (!playbackController.catalogueAvailable()) {
+            _trackMessages.tryEmit(UiMessage(R.string.catalogue_requires_plus))
+            return false
+        }
+        val owner = voiceOwner()
+        val profile = owner.profile ?: return false
+        val kind = if (book) com.korenskoy.yandexmusic.data.dto.AlbumKind.BOOK
+            else com.korenskoy.yandexmusic.data.dto.AlbumKind.PODCAST
+        val albums = (likedAlbums.value + likedParts.value.mapNotNull { it.spokenAlbum() })
+            .filter { it.kind == kind && it.title.orEmpty().contains(query, ignoreCase = true) }
+            .distinctBy { it.idString }
+        val candidates = albums.mapNotNullTo(hashSetOf()) { it.idString }
+        if (candidates.isNotEmpty()) playbackController.refreshSpokenForPlayback(profile)
+        if (!stillListening(owner)) return false
+        this.albums.listeningSync?.resolveRecent(profile, candidates, includeFinished = book)
+        val recent = listening.dao.positions(profile).first()
+        if (!stillListening(owner)) return false
+        val id = recent.firstOrNull {
+            it.albumId in candidates && (if (it.finished) book else it.position in 0 until it.duration)
+        }?.albumId ?: albums.firstOrNull()?.idString
+        val tracks = try {
+            withTimeoutOrNull(12_000L) { id?.let { playbackController.spokenTracks(it) } }.orEmpty()
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            emptyList()
+        }.ifEmpty { likedParts.value.filter { id != null && it.albumId == id } }
+        if (!stillListening(owner)) return false
+        if (!playbackController.catalogueAvailable()) {
+            _trackMessages.tryEmit(UiMessage(R.string.catalogue_requires_plus))
+            return false
+        }
+        val chosen = part?.let { tracks.getOrNull(it - 1) }
+        if (tracks.isEmpty() || (part != null && chosen == null)) {
+            _trackMessages.tryEmit(UiMessage(R.string.listen_spoken_missing))
+            return false
+        }
+        playbackController.playSpoken(tracks, chosen?.idString)
+        return true
+    }
+
+    fun shakeWave() = playbackController.shakeWave()
+    fun setFavoriteArtistsOnly(enabled: Boolean) = playbackController.setFavoriteArtistsOnly(enabled)
     val waveSeed: StateFlow<TrackDetailsDto?> = playbackController.waveSeed
     val trackWaveStarted: Flow<TrackDetailsDto> = playbackController.trackWaveStarted
 
@@ -696,6 +821,7 @@ class MainViewModel @Inject constructor(
 
     val swipeToCloseMiniPlayer: StateFlow<Boolean> = settingsRepository.swipeToCloseMiniPlayer
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val navigation = settingsRepository.navigation.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val hideCarTab = settingsRepository.hideCarTab.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val carClock: StateFlow<Boolean> = settingsRepository.carClock
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
@@ -738,7 +864,8 @@ class MainViewModel @Inject constructor(
             // The tab may not be chosen yet at this moment: «Открывать: В авто» is asked directly
             val startPage = settingsRepository.startPage.first()
             val lastTab = settingsRepository.lastTab.first()
-            val toCar = startPage == StartPage.CAR || (startPage == StartPage.LAST && lastTab == MainTab.CAR.route)
+            val toCar = settingsRepository.carOnlyMode.first() || startPage == StartPage.CAR ||
+                (startPage == StartPage.LAST && lastTab == MainTab.CAR.route)
             if (playbackController.isPlaying.value) {
                 if (!toCar) playRequests.userStarted()
                 return@launch

@@ -44,13 +44,15 @@ data class WaveTuning(
     val diversity: WaveDiversity = WaveDiversity.ANY,
     val mood: WaveMood = WaveMood.ANY,
     val language: WaveLanguage = WaveLanguage.ANY,
-    val style: WaveStyle = WaveStyle.ANY
+    val style: WaveStyle = WaveStyle.ANY,
+    /** A local selection from liked artists' popular songs. Ordinary preferences stay intact. */
+    val favoriteArtistsOnly: Boolean = false
 ) {
     val isDefault: Boolean
         get() = diversity == WaveDiversity.ANY &&
             mood == WaveMood.ANY &&
             language == WaveLanguage.ANY &&
-            style == WaveStyle.ANY
+            style == WaveStyle.ANY && !favoriteArtistsOnly
 
     val isChildMode: Boolean
         get() = diversity.isKids
@@ -76,7 +78,8 @@ data class WaveTuning(
         }
     }.distinct()
 
-    fun toStorageString(): String = listOf(diversity.name, mood.name, language.name, style.name).joinToString("|")
+    fun toStorageString(): String = listOf(diversity.name, mood.name, language.name, style.name).joinToString("|") +
+        if (favoriteArtistsOnly) "|artists" else ""
 
     companion object {
         private val GENRE_TAG_REGEX = Regex("^[a-z0-9_-]{1,48}$")
@@ -96,7 +99,7 @@ data class WaveTuning(
             val mood = WaveMood.entries.firstOrNull { it.name == parts[1] } ?: WaveMood.ANY
             val lang = WaveLanguage.entries.firstOrNull { it.name == parts[2] } ?: WaveLanguage.ANY
             val st = parts.getOrNull(3)?.let { s -> WaveStyle.entries.firstOrNull { it.name == s } } ?: WaveStyle.ANY
-            return WaveTuning(div, mood, lang, st)
+            return WaveTuning(div, mood, lang, st, favoriteArtistsOnly = parts.getOrNull(4) == "artists")
         }
     }
 }

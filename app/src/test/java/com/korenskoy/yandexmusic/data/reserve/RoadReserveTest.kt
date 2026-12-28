@@ -69,6 +69,36 @@ class RoadReserveTest {
     }
 
     @Test
+    fun clearDefersOnlyOpenAudioAndCannotRemoveANewerCopyOfThatId() = runBlocking {
+        val reserve = RoadReserve(app, client(), json)
+        reserve.clear()
+        assertTrue(reserve.store(track("1"), stream) { false })
+        assertTrue(reserve.store(track("2"), stream) { false })
+        val playing = requireNotNull(reserve.fileOf("1"))
+        val upcoming = requireNotNull(reserve.fileOf("2"))
+        val generation = reserve.generation
+
+        assertTrue(reserve.clearForPlayback("1"))
+        assertTrue(reserve.clearForPlayback("1"))
+        assertTrue(playing.exists())
+        assertFalse(upcoming.exists())
+        assertFalse(reserve.has("1"))
+        assertEquals(0L, reserve.usedBytes.value)
+        val late = File(reserve.tempDirFor(), "3.part").apply { writeText(sampleAudio) }
+        assertFalse(reserve.adopt(track("3"), late, stream.quality, generation = generation))
+
+        assertTrue(reserve.store(track("1"), stream) { false })
+        val fresh = requireNotNull(reserve.fileOf("1"))
+        assertFalse(playing == fresh)
+        assertTrue(reserve.releaseRetired("1"))
+        assertTrue(playing.exists())
+        assertTrue(reserve.releaseRetired("2"))
+        assertFalse(playing.exists())
+        assertTrue(fresh.exists())
+        assertTrue(reserve.has("1"))
+    }
+
+    @Test
     fun aSavedTrackIsThereWithItsQuality() = runBlocking {
         val reserve = RoadReserve(app, client(), json)
         reserve.clear()
