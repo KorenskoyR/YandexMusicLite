@@ -238,7 +238,7 @@ class WidgetSkipReceiver : BroadcastReceiver() {
                 val controller = EntryPointAccessors.fromApplication(appContext, WidgetDependencies::class.java)
                     .playbackController()
                 withTimeoutOrNull(4_000L) { controller.awaitRestoredSession() }
-                if (controller.isPlusBlocked() || controller.currentTrack.value == null) return@launch
+                if (!controller.currentPlaybackAllowed() || controller.currentTrack.value == null) return@launch
                 ensureMusicServiceForWidget(appContext)
                 when (action) {
                     ACTION_NEXT -> controller.playNext()

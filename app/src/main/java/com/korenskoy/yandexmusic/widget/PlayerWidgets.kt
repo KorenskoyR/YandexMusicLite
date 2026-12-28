@@ -125,7 +125,7 @@ fun PlayerWidgetContent(now: WidgetNow) {
                     Spacer(GlanceModifier.height(4.dp))
                     Row(GlanceModifier.fillMaxWidth()) {
                         WidgetText(widgetClock(now.positionMs), 11.sp, theme.textSoft, modifier = GlanceModifier.defaultWeight())
-                        val rem = (now.durationMs - now.positionMs).coerceAtLeast(0L)
+                        val rem = remainingWidgetTime(now.durationMs, now.positionMs)
                         WidgetText("−" + widgetClock(rem), 11.sp, theme.textSoft)
                     }
                 }
@@ -319,7 +319,7 @@ class CoverWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         prepareWidgetState(context)
-        provideContent { CoverWidgetContent(rememberWidgetNow(context)) }
+        provideContent { CoverWidgetContent(rememberWidgetNow(context, withProgress = false)) }
     }
 
     override fun onCompositionError(context: Context, glanceId: GlanceId, appWidgetId: Int, throwable: Throwable) {

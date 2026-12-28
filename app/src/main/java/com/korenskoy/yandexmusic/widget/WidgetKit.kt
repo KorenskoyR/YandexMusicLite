@@ -93,6 +93,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
@@ -131,13 +132,15 @@ interface WidgetDependencies {
     fun widgetUpdater(): NowPlayingWidgetUpdater
 }
 
-/** The widgets' clock: moved every half-minute while music plays (see [NowPlayingWidgetUpdater]), never faster. */
+/** Artwork-only widgets never subscribe to playhead changes. */
 object WidgetClock {
     private val _tick = MutableStateFlow(0L)
     val tick: StateFlow<Long> = _tick.asStateFlow()
-    fun advance() {
-        _tick.value = _tick.value + 1
-    }
+    private val _progress = MutableStateFlow(0L)
+    val progress: StateFlow<Long> = _progress.asStateFlow()
+
+    fun advance() = _tick.update { it + 1 }
+    fun advanceProgress() = _progress.update { it + 1 }
 }
 
 /** Keeps the latest decoded cover & glow in memory, plus a short negative cache for failed cover loads. */
@@ -246,7 +249,7 @@ internal fun handleWidgetCompositionError(context: Context, appWidgetId: Int, th
 
 /** The state of play for a widget, followed as it changes; the position read only at each tick of [WidgetClock]. */
 @Composable
-internal fun rememberWidgetNow(context: Context): WidgetNow {
+internal fun rememberWidgetNow(context: Context, withProgress: Boolean = true): WidgetNow {
     val deps = remember { EntryPointAccessors.fromApplication(context.applicationContext, WidgetDependencies::class.java) }
     val controller = deps.playbackController()
     val reactions = deps.reactions()
@@ -286,9 +289,16 @@ internal fun rememberWidgetNow(context: Context): WidgetNow {
         }
     }
     val shown = track
-    // Read at a tick, a change of track or of play: the widget is not redrawn every second
-    val position = remember(tick, shown?.idString, isPlaying) { controller.progress.value }
     val duration = shown?.durationMs ?: 0L
+    val showPosition = withProgress && shown?.isRadio == false && duration > 0
+    val position = if (showPosition) {
+        val progressTick by WidgetClock.progress.collectAsState()
+        remember(progressTick, tick, trackId, isPlaying, duration) {
+            controller.progress.value.coerceIn(0L, duration)
+        }
+    } else {
+        0L
+    }
     return WidgetNow(
         title = shown?.title,
         artist = shown?.let { if (it.isRadio) context.getString(R.string.mini_player_live) else it.artists.joinToString { a -> a.name.orEmpty() } },
@@ -296,7 +306,7 @@ internal fun rememberWidgetNow(context: Context): WidgetNow {
         isLiked = shown != null && (if (shown.isRadio) shown.idString.removePrefix("radio_") in stations else shown.likeKey in liked),
         isRadio = shown?.isRadio == true,
         canReact = shown != null && !shown.isLocal,
-        progress = if (shown == null || shown.isRadio || duration <= 0) null else (position.toFloat() / duration).coerceIn(0f, 1f),
+        progress = if (showPosition) position.toFloat() / duration else null,
         positionMs = position,
         durationMs = duration,
         source = when {
@@ -510,46 +520,38 @@ internal fun rememberWidgetBitmap(
     }
 }
 
-/** Progress strip cached by percentage so progress colours work identically on API 25–37 in dark and light themes. */
+/** Keep only the most recent strip for each theme. A percent can span minutes in an audiobook. */
 internal object WidgetProgressStrips {
-    private const val WIDTH_PX = 240
+    private const val WIDTH_PX = 512
     private const val HEIGHT_PX = 6
     private const val TRACK_COLOR = 0x38FFFFFF
     private const val FILL_COLOR = 0xFFFFFFFF.toInt()
     private const val TRACK_COLOR_LIGHT = 0x2611141C
     private const val FILL_COLOR_LIGHT = 0xFF141821.toInt()
-    private val cacheDark = arrayOfNulls<Bitmap>(101)
-    private val cacheLight = arrayOfNulls<Bitmap>(101)
-    private val lock = Any()
 
+    private val last = arrayOfNulls<Pair<Float, Bitmap>>(2)
+
+    @Synchronized
     fun forProgress(progress: Float, isLight: Boolean = false): Bitmap {
-        val pct = (progress.coerceIn(0f, 1f) * 100f).roundToInt().coerceIn(0, 100)
-        val cache = if (isLight) cacheLight else cacheDark
-        val trackColor = if (isLight) TRACK_COLOR_LIGHT else TRACK_COLOR
-        val fillColor = if (isLight) FILL_COLOR_LIGHT else FILL_COLOR
-        synchronized(lock) {
-            cache[pct]?.let { return it }
-            val bmp = createBitmap(WIDTH_PX, HEIGHT_PX)
-            val canvas = Canvas(bmp)
-            val r = HEIGHT_PX / 2f
-            val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = trackColor }
-            canvas.drawRoundRect(RectF(0f, 0f, WIDTH_PX.toFloat(), HEIGHT_PX.toFloat()), r, r, trackPaint)
-            if (pct > 0) {
-                val fillW = (WIDTH_PX * pct / 100f).coerceAtLeast(HEIGHT_PX.toFloat())
-                val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor }
-                canvas.drawRoundRect(RectF(0f, 0f, fillW, HEIGHT_PX.toFloat()), r, r, fillPaint)
-            }
-            cache[pct] = bmp
-            return bmp
+        val index = if (isLight) 1 else 0
+        val width = progress.coerceIn(0f, 1f) * WIDTH_PX
+        last[index]?.let { if (it.first == width) return it.second }
+        val bitmap = createBitmap(WIDTH_PX, HEIGHT_PX)
+        val canvas = Canvas(bitmap)
+        val radius = HEIGHT_PX / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = if (isLight) TRACK_COLOR_LIGHT else TRACK_COLOR
+        canvas.drawRoundRect(0f, 0f, WIDTH_PX.toFloat(), HEIGHT_PX.toFloat(), radius, radius, paint)
+        if (width > 0f) {
+            paint.color = if (isLight) FILL_COLOR_LIGHT else FILL_COLOR
+            canvas.drawRoundRect(0f, 0f, width, HEIGHT_PX.toFloat(), radius, radius, paint)
         }
+        last[index] = width to bitmap
+        return bitmap
     }
 
-    fun clear() {
-        synchronized(lock) {
-            cacheDark.fill(null)
-            cacheLight.fill(null)
-        }
-    }
+    @Synchronized
+    fun clear() = last.fill(null)
 }
 
 @Composable
@@ -671,7 +673,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     controller.awaitRestoredSession()
                     deps.libraryRepository().loadCached()
                 }
-                if (controller.isPlusBlocked()) return@launch
+                if (!controller.currentPlaybackAllowed()) return@launch
                 val track = controller.currentTrack.value ?: return@launch
                 when (action) {
                     ACTION_LIKE -> deps.reactions().toggleLike(track)
@@ -691,6 +693,10 @@ class WidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_DISLIKE = "YandexMusicLite.widget.DISLIKE"
     }
 }
+
+/** Keep the two visible clocks complementary even when a sample arrives partway into a second. */
+internal fun remainingWidgetTime(durationMs: Long, positionMs: Long): Long =
+    (durationMs - positionMs.coerceAtLeast(0L) / 1_000L * 1_000L).coerceAtLeast(0L)
 
 /** "1:22" of a position. Pure. */
 internal fun widgetClock(ms: Long): String {

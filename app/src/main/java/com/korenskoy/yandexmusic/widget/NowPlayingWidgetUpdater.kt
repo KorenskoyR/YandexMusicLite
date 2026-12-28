@@ -22,9 +22,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -38,9 +40,12 @@ import java.util.Calendar
 import javax.inject.Inject
 import javax.inject.Singleton
 
-internal const val WIDGET_ACTIVE_TICK_MS = 4_000L
+private const val SECOND_MS = 1_000L
 
-/** Progress ticker runs every 4s only while music plays, screen is on, Plus is valid, not radio, and a progress widget exists. */
+/** Follow the player's clock, including changes in speed, buffering and seeks. Never queue old frames. */
+internal fun Flow<Long>.widgetSeconds(): Flow<Long> =
+    map { it.coerceAtLeast(0L) / SECOND_MS }.distinctUntilChanged().conflate()
+
 internal fun shouldRunProgressTicker(
     isPlaying: Boolean,
     isScreenInteractive: Boolean,
@@ -48,9 +53,11 @@ internal fun shouldRunProgressTicker(
     isRadio: Boolean = false,
     hasProgressWidget: Boolean = true
 ): Boolean {
-    val active = isPlaying && isScreenInteractive && !isPlusBlocked
-    return active && !isRadio && hasProgressWidget
+    return isPlaying && canDisplayPosition(isScreenInteractive, isPlusBlocked, isRadio, hasProgressWidget)
 }
+
+private fun canDisplayPosition(awake: Boolean, blocked: Boolean, radio: Boolean, hasProgress: Boolean) =
+    awake && !blocked && !radio && hasProgress
 
 internal data class WidgetPresence(
     val hasLine: Boolean,
@@ -71,7 +78,7 @@ internal fun notifyWidgetPresenceChanged(context: Context) {
 
 /**
  * Redraws only installed widgets when the track, source, play state, theme, seek, Plus gate, or reaction changes.
- * Stops 4s and 60s tickers completely when no matching widget is pinned, when paused, on radio, or when screen is off.
+ * Progress comes from the current playhead only while a progress widget can display it.
  */
 @Singleton
 class NowPlayingWidgetUpdater @Inject constructor(
@@ -99,6 +106,9 @@ class NowPlayingWidgetUpdater @Inject constructor(
         val source: PlaylistSource
     )
 
+    // The track ID also restarts observation if two short tracks show the same second.
+    private data class ProgressTarget(val trackId: String, val widgets: WidgetPresence, val playing: Boolean)
+
     private data class ThemeConfig(
         val mode: AppThemeMode,
         val scheduleType: ThemeScheduleType,
@@ -118,7 +128,7 @@ class NowPlayingWidgetUpdater @Inject constructor(
             playbackController.plusBlocked,
             playbackController.currentSource
         ) { track, playing, blocked, source ->
-            Triple(track, playing to blocked, source)
+            Triple(track, playing to (blocked && !playbackController.canPlay(track)), source)
         }
         val playbackState = combine(trackState, reactionState) { (track, flags, source), (likedIds, favStations) ->
             val liked = track != null && (
@@ -147,15 +157,7 @@ class NowPlayingWidgetUpdater @Inject constructor(
             }
             .launchIn(scope)
 
-        // Immediate refresh on seek events or screen wake-up (#16)
-        playbackController.seekEvents
-            .onEach {
-                val presence = currentPresence()
-                if (!presence.hasProgress) return@onEach
-                WidgetClock.advance()
-                updatePresent(presence, includeCover = false)
-            }
-            .launchIn(scope)
+        // Always recover the latest state after waking, including any artwork changes.
         screenInteractiveState.isInteractive
             .drop(1)
             .filter { it }
@@ -167,32 +169,29 @@ class NowPlayingWidgetUpdater @Inject constructor(
             }
             .launchIn(scope)
 
-        // Active 4s progress bar ticker ONLY when a progress widget exists, playing, interactive, valid Plus, and not radio
+        // Resolve installed types on state changes, never on every 100 ms player sample.
         scope.launch {
-            val isRadioFlow = playbackController.currentTrack.map { it?.isRadio == true }.distinctUntilChanged()
-            combine(
-                playbackController.isPlaying,
-                screenInteractiveState.isInteractive,
-                playbackController.plusBlocked,
-                isRadioFlow,
-                presenceVersion
-            ) { playing, interactive, blocked, isRadio, _ ->
-                shouldRunProgressTicker(
-                    isPlaying = playing,
-                    isScreenInteractive = interactive,
-                    isPlusBlocked = blocked,
-                    isRadio = isRadio,
-                    hasProgressWidget = currentPresence().hasProgress
-                )
+            combine(trackState, screenInteractiveState.isInteractive, presenceVersion) { state, awake, _ ->
+                val (track, flags) = state
+                val (playing, blocked) = flags
+                if (track == null || (track.durationMs ?: 0L) <= 0L) return@combine null
+                val presence = currentPresence()
+                val ticking = shouldRunProgressTicker(playing, awake, blocked, track.isRadio, presence.hasProgress)
+                val paused = !playing && canDisplayPosition(awake, blocked, track.isRadio, presence.hasProgress)
+                if (ticking || paused) ProgressTarget(track.idString, presence, ticking) else null
             }
                 .distinctUntilChanged()
-                .collectLatest { tick ->
-                    while (tick) {
-                        delay(WIDGET_ACTIVE_TICK_MS)
-                        val presence = currentPresence()
-                        if (!presence.hasProgress) break
-                        WidgetClock.advance()
-                        updatePresent(presence, includeCover = false)
+                .collectLatest { target ->
+                    if (target == null) return@collectLatest
+                    // A seek can finish after the seek command, even when paused. Observe the committed value.
+                    val updates = if (target.playing) {
+                        playbackController.progress.widgetSeconds()
+                    } else {
+                        playbackController.progress
+                    }
+                    updates.collect {
+                        WidgetClock.advanceProgress()
+                        updatePresent(target.widgets, includeCover = false)
                     }
                 }
         }
