@@ -21,7 +21,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.player.AudioFocusBridge
 import com.korenskoy.yandexmusic.data.player.PlaybackController
+import com.korenskoy.yandexmusic.data.player.PlaybackJournal
+import com.korenskoy.yandexmusic.data.player.StopCause
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
@@ -48,7 +51,7 @@ class SessionPositionInstrumentedTest {
 
     @Test
     fun lastFiniteTrackKeepsItsPositionWithoutAContentLength() = withLocalSession { platform, vm, repository, queue, bytes ->
-        assertPosition(platform, vm, "known length")
+        assertPosition(platform, vm, repository, "known length")
         // Same player, identity, queue and bytes, now with no length at open().
         val source = ProgressiveMediaSource.Factory(DataSource.Factory { WithoutLength(ByteArrayDataSource(bytes)) })
         instrumentation.runOnMainSync {
@@ -63,7 +66,7 @@ class SessionPositionInstrumentedTest {
         }
         check(vm.currentTrack.value?.idString == queue.last().idString)
         check(vm.currentTrackIndex.value == queue.lastIndex)
-        assertPosition(platform, vm, "unknown length")
+        assertPosition(platform, vm, repository, "unknown length")
     }
 
     @Test
@@ -152,6 +155,68 @@ class SessionPositionInstrumentedTest {
         pauseAndResume(queue.lastIndex)
     }
 
+    @Test
+    fun streamMutePausesAndUnmuteRestoresOnlyOwnedPause() = withLocalSession { _, vm, repo, _, _ ->
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val music = android.media.AudioManager.STREAM_MUSIC
+        val controller: PlaybackController = field(vm, "playbackController")
+        val journal: PlaybackJournal = field(controller, "journal")
+        journal.clear()
+        val initial = audio.getStreamVolume(music)
+        check(!audio.isStreamMute(music) && initial > 0) { "Disposable AVD must start unmuted" }
+        fun mute(on: Boolean) {
+            val direction = if (on) android.media.AudioManager.ADJUST_MUTE else android.media.AudioManager.ADJUST_UNMUTE
+            audio.adjustStreamVolume(music, direction, 0)
+            waitFor { audio.isStreamMute(music) == on }
+        }
+        try {
+            mute(true)
+            waitFor { !repo.isPlaying.value }
+            val position = vm.progress.value
+            Thread.sleep(800)
+            check(kotlin.math.abs(vm.progress.value - position) < 300)
+            mute(false)
+            waitFor { repo.isPlaying.value && vm.progress.value > position + 300 }
+            mute(true)
+            waitFor { !repo.isPlaying.value }
+            instrumentation.runOnMainSync { vm.setPlayingByVoice(false) }
+            mute(false)
+            Thread.sleep(900)
+            check(!repo.isPlaying.value)
+            check(audio.getStreamVolume(music) == initial)
+            val reports = journal.focusReport().split("Эпизод №").drop(1)
+            check(reports.size == 2 && reports.all { " MUTE " in it && " UNMUTE " in it })
+            check(" PLAY " !in reports.first() && " PLAY " in reports.last())
+        } finally {
+            if (audio.isStreamMute(music)) mute(false)
+        }
+    }
+
+    @Test
+    fun simulatedHeadUnitSleepCancelsProbeAndReleasesFocus() = withLocalSession { _, vm, repo, _, _ ->
+        val controller: PlaybackController = field(vm, "playbackController")
+        val journal: PlaybackJournal = field(controller, "journal")
+        val bridge: AudioFocusBridge = field(controller, "audioFocusBridge")
+        journal.clear()
+        try {
+            // Same two actions as DeviceWake. No claim about receiving a vendor-specific broadcast.
+            instrumentation.runOnMainSync {
+                controller.pause(StopCause.USER_DEVICE)
+                bridge.releaseFocusAndSessionNow()
+            }
+            waitFor { !repo.isPlaying.value }
+            Thread.sleep(1_100)
+            instrumentation.runOnMainSync { check(!bridge.ensureFocusBeforePlay()) }
+            val report = journal.focusReport()
+            check(" BLOCK_SLEEP " in report)
+            check(" SLEEP " in report && " RELEASE " in report)
+            check(" MOVING " !in report && " RESUME " !in report)
+            check(!repo.isPlaying.value)
+        } finally {
+            instrumentation.runOnMainSync { bridge.onHeadUnitAwake() }
+        }
+    }
+
     private fun withLocalSession(
         probe: (MediaController, MainViewModel, PlayerRepository, List<TrackDetailsDto>, ByteArray) -> Unit
     ) {
@@ -198,6 +263,7 @@ class SessionPositionInstrumentedTest {
     }
 
     private fun platformController(): MediaController {
+        if (android.os.Build.VERSION.SDK_INT <= 30) return notificationController(context)
         val automation = instrumentation.uiAutomation
         automation.adoptShellPermissionIdentity("android.permission.MEDIA_CONTENT_CONTROL")
         try {
@@ -208,13 +274,25 @@ class SessionPositionInstrumentedTest {
         }
     }
 
-    private fun assertPosition(platform: MediaController, vm: MainViewModel, phase: String) {
+    private fun assertPosition(platform: MediaController, vm: MainViewModel, repository: PlayerRepository, phase: String) {
         waitFor { platform.playbackState?.state == PlaybackState.STATE_PLAYING }
-        val state = checkNotNull(platform.playbackState)
-        val ui = vm.progress.value
-        val detail = "$phase ui=$ui position=${state.position} buffered=${state.bufferedPosition}"
-        Log.i("SessionPosition", detail)
-        assertTrue(detail, state.position >= 0 && state.bufferedPosition >= 0 && abs(state.position - ui) < 1_000)
+        val posted = SystemClock.elapsedRealtime()
+        var valid = false
+        lateinit var detail: String
+        instrumentation.runOnMainSync {
+            val started = SystemClock.elapsedRealtime()
+            val state = checkNotNull(platform.playbackState)
+            val player = repository.activePlayerState.value
+            val ui = vm.progress.value
+            val raw = player.currentPosition
+            detail = "$phase ui=$ui position=${state.position} buffered=${state.bufferedPosition}" +
+                " player=$raw repository=${repository.progress.value} speed=${state.playbackSpeed}" +
+                " mainDelay=${started - posted} readMs=${SystemClock.elapsedRealtime() - started}" +
+                " sessionAge=${started - state.lastPositionUpdateTime} duration=${player.duration}"
+            Log.i("SessionPosition", detail)
+            valid = state.position >= 0 && state.bufferedPosition >= 0 && abs(state.position - ui) < 1_000
+        }
+        assertTrue(detail, valid)
     }
 
     private fun waitFor(condition: () -> Boolean) {

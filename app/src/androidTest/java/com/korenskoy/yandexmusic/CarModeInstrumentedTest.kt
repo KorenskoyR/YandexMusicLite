@@ -61,12 +61,31 @@ class CarModeInstrumentedTest {
             assertTrue("car screen", waitFor(10_000) { device.findObject(By.text("Моя волна")) != null })
             assertTrue(
                 "bottom bar hidden in car mode",
-                waitFor(3_000) { !hasDesc("В авто") && !hasDesc("Волна") && hasDesc("Выйти из режима В авто") }
+                waitFor(3_000) {
+                    !hasDesc("В авто") && !hasDesc("Волна") && hasDesc("Меню") &&
+                        !hasDesc("Выйти из режима В авто") && device.findObject(By.text("Выйти из авто")) == null
+                }
             )
             device.executeShellCommand("screencap -p /data/local/tmp/car_mode.png")
 
+            val menu = By.desc("Меню").pkg(context.packageName)
+            val exit = By.text("Выйти из авто").pkg(context.packageName)
+            device.findObject(menu).click()
+            assertTrue("exit is in the car menu", waitFor(3_000) { device.findObject(exit) != null })
             device.pressBack()
-            assertTrue("bottom bar back after leaving car mode", waitFor(5_000) { hasDesc("В авто") && hasDesc("Волна") && hasDesc("Музыка") })
+            assertTrue("first Back only closes the menu", waitFor(3_000) {
+                !hasDesc("В авто") && device.findObject(menu) != null && device.findObject(exit) == null
+            })
+            device.pressBack()
+            fun classicBarShown() = hasDesc("В авто") && hasDesc("Волна") && hasDesc("Музыка")
+            assertTrue("Back returns to the classic bar", waitFor(5_000) { classicBarShown() })
+
+            device.findObject(By.desc("В авто")).click()
+            assertTrue("reopened car screen", waitFor(5_000) { !hasDesc("В авто") && device.findObject(menu) != null })
+            device.findObject(menu).click()
+            assertTrue("exit is available again", waitFor(3_000) { device.findObject(exit) != null })
+            device.findObject(exit).click()
+            assertTrue("manual car mode needs no confirmation", waitFor(5_000) { classicBarShown() })
         } finally {
             accounts?.let { vm -> instrumentation.runOnMainSync { vm.logoutAllAccounts() } }
             scenario.close()

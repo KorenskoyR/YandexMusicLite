@@ -254,7 +254,8 @@ class PromoScreenshots {
                     onPlayMyVibe = {}, onPlayFavorites = {}, onPlayHits = {}, onPlayDownloaded = {}, onPlayRadio = {}, onExit = {},
                     isLandscape = true, steeringWheelOnLeft = true, progress = { 82_000L }, durationMs = 286_000,
                     upcoming = tracks.drop(1).take(upcomingCount), source = PlaylistSource.LIBRARY,
-                    layout = layout, shuffled = true, repeatMode = RepeatMode.ALL
+                    layout = layout, shuffled = true, repeatMode = RepeatMode.ALL,
+                    onOpenSettings = {}, onOpenSearch = {}, onVoiceSearch = {}, onOpenLibrary = {}
                 )
             }
         }
@@ -266,7 +267,7 @@ class PromoScreenshots {
             track = nowPlaying, isPlaying = true, isLiked = true, progress = { 82_000L }, queue = tracks,
             onPlayPauseClick = {}, onToggleLike = {}, onNextClick = {}, onPrevClick = {}, onSeekTo = {},
             onTrackSelect = {}, onRemoveFromQueue = {}, onCollapse = {}, onCloseAndClear = {}, onDislikeClick = {},
-            sourceLabel = "Мне нравится", initialQueueOpen = queueOpen,
+            sourceLabel = "Мне нравится", initialQueueOpen = queueOpen, onShareClick = {},
             repeatMode = RepeatMode.ALL, shuffled = true, showRepeatAndShuffle = true
         )
     }

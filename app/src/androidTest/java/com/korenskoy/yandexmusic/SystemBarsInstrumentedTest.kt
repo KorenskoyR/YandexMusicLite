@@ -161,7 +161,6 @@ class SystemBarsInstrumentedTest {
             problems += underBars(bars, "car")
             // The source dock: every source there with its name, none squeezed
             val labels = listOf(
-                "Назад" to "Выйти из режима В авто",
                 "Моя волна" to "Моя волна",
                 "Поиск" to "Поиск",
                 "Музыка" to "Музыка",
@@ -177,7 +176,21 @@ class SystemBarsInstrumentedTest {
                 if (b.height() < 8) problems += "car: the source «$label» squeezed to $b"
             }
 
-            device.findObject(By.desc("Настройки"))?.click()
+            if (device.findObject(By.desc("Выйти из режима В авто")) != null ||
+                device.findObject(By.text("Выйти из авто")) != null
+            ) problems += "car: exit must only be available in the menu"
+
+            val menu = By.desc("Меню").pkg(context.packageName)
+            val exit = By.text("Выйти из авто").pkg(context.packageName)
+            assertTrue("car menu button", waitFor(3_000) { device.findObject(menu) != null })
+            device.findObject(menu).click()
+            assertTrue("exit in the menu", waitFor(3_000) { device.findObject(exit) != null })
+            problems += underBars(bars, "car menu")
+            device.pressBack()
+            assertTrue("car screen after closing menu", waitFor(3_000) {
+                device.findObject(exit) == null && device.findObject(By.desc("Настройки")) != null
+            })
+            device.findObject(By.desc("Настройки")).click()
             assertTrue("settings", waitFor(10_000) { device.findObject(By.text("Настройки")) != null })
             Thread.sleep(1_500)
             shot("r${rotation}_settings")

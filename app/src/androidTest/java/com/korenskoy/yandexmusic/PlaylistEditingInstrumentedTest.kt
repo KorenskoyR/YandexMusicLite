@@ -214,7 +214,10 @@ class PlaylistEditingInstrumentedTest {
             return ResponseWrapper(result = dto(true))
         }
 
-        override suspend fun getTracksMetadata(trackIds: List<String>) = ResponseWrapper(result = trackIds.map { track(it) })
+        override suspend fun getTracksMetadata(
+            trackIds: List<String>,
+            session: com.korenskoy.yandexmusic.domain.repository.AccountSession?
+        ) = ResponseWrapper(result = trackIds.map { track(it) })
 
         override suspend fun changePlaylist(userId: String, kind: String, diff: String, revision: Int, session: com.korenskoy.yandexmusic.domain.repository.AccountSession?): ResponseWrapper<UserPlaylistDto> {
             if (failChanges) throw IllegalStateException("HTTP 500")

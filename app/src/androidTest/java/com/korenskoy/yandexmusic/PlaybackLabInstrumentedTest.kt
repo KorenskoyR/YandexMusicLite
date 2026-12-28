@@ -3,18 +3,22 @@ package com.korenskoy.yandexmusic
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.player.JournalStore
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.data.player.StopCause
+import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,6 +26,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -29,7 +34,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
-internal fun writeLabTone(file: File, seconds: Int) {
+internal fun writeLabTone(file: File, seconds: Int, frequency: Int = 330) {
     val rate = 8_000
     val size = seconds * rate * 2
     val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -38,7 +43,7 @@ internal fun writeLabTone(file: File, seconds: Int) {
         put("data".toByteArray()).putInt(size)
     }
     val samples = ByteBuffer.allocate(rate * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
-        repeat(rate) { putShort((sin(2 * PI * 330 * it / rate) * 950).toInt().toShort()) }
+        repeat(rate) { putShort((sin(2 * PI * frequency * it / rate) * 950).toInt().toShort()) }
     }
     file.outputStream().use { stream ->
         stream.write(header.array())
@@ -120,6 +125,98 @@ class PlaybackLabInstrumentedTest {
         waitFor("player volume restored", 4_000) { abs(volume() - baseline) < 0.02f }
     }
 
+    /** Optional on a disposable emulator only. Never send the ordinary journal or an assertion containing it. */
+    private inner class FocusTrace(private val id: String) {
+        private val file = File(context.filesDir, PlaybackJournal.FILE_NAME)
+        private val privateMarkers = listOf(
+            "local_lab_", "Lab ", ".wav", "://", "journal 1", "eqAnnounces=", context.packageName, probe.substringBefore('/')
+        )
+        private val timed = Regex("""^\+\d+\s+мс\s+""")
+        private val transition = Regex("""\b(?:NEXT|SWITCH|TRACK|DISCONTINUITY|PREPARE)\b""")
+        private var beforeNext = ""
+
+        fun interrupted() {
+            if (id == "nav") {
+                beforeNext = journal.focusReport()
+                val rows = publish("focus", beforeNext)
+                check(rows.any { " NAV_AUDIO " in it || " DUCK " in it })
+                check(rows.none { " PAUSE " in it || " PAUSED " in it || " PLAY " in it })
+                return
+            }
+            waitFor("position probes after permitted Play", 7_000) {
+                val latest = journal.focusReport().substringAfter("Эпизод №").substringBefore("Эпизод №")
+                latest.lines().count { " CHECK " in it || " STILL " in it } >= 2
+            }
+            beforeNext = journal.focusReport()
+            val rows = publish("focus", beforeNext)
+            val loss = if (id == "media") "LOSS" else "TRANSIENT"
+            val required = if (id == "twoCalls") 2 else 1
+            check(rows.count { " $loss " in it } >= required) { "Missing $loss in $id focus trace" }
+            val decision = when (id) {
+                "manual" -> "LISTENER_CANCELLED"
+                "media" -> "PERMANENT_LOSS"
+                else -> "RESUME"
+            }
+            check(rows.any { " $decision " in it }) { "Missing $decision in $id" }
+            check(rows.any { " MOVING " in it })
+            check(rows.none { " STILL " in it })
+            if (id == "manual" || id == "media") check(rows.none { " RESUME " in it })
+        }
+
+        fun switched() {
+            var saved = ""
+            waitFor("saved focus trace after Next", 12_000) {
+                saved = journal.focusReport()
+                val changed = saved.substringAfter("Эпизод №").substringBefore("Эпизод №")
+                val transitionAt = transition.find(changed)?.range?.first ?: return@waitFor false
+                val after = changed.substring(transitionAt)
+                " MOVING " in after && " CHECK " in after && saved != beforeNext && restoredBlock() == saved
+            }
+            val rows = publish("next", saved)
+            check(rows.any { transition.containsMatchIn(it) }) { "Missing track transition in $id focus trace" }
+        }
+
+        fun clearAndVerify() {
+            waitFor("player stopped before clearing focus trace") { !repo.isPlaying.value }
+            instrumentation.runOnMainSync { journal.clear() }
+            check(journal.focusReport().isEmpty()) { "Focus trace retained after clear" }
+            waitFor("cleared focus trace persisted", 10_000) { restoredBlock() == "" }
+            check(journal.focusReport().isEmpty()) { "Late event restored the cleared focus trace" }
+        }
+
+        // A fresh instance exercises the on-disk decoder. Never attach a second writer to the real store.
+        private fun restoredBlock(): String? {
+            val snapshot = try {
+                file.readText()
+            } catch (_: IOException) {
+                return null
+            }
+            if (!snapshot.startsWith("journal ") || !snapshot.contains("\nS\t") || !snapshot.endsWith('\n')) return null
+            val readOnly = object : JournalStore {
+                override fun load() = snapshot
+                override fun requestSave(urgent: Boolean, text: () -> String) = Unit
+            }
+            return PlaybackJournal(store = readOnly).focusReport()
+        }
+
+        // am instrument -w -r. Join chunks by case, phase and 1-based index, then decode the UTF-8 block.
+        private fun publish(phase: String, block: String): List<String> {
+            check(block.startsWith("Аудиофокус")) { "Missing focus report header ($id/$phase)" }
+            check(privateMarkers.none { block.contains(it, ignoreCase = true) }) { "Unexpected private data in focus report" }
+            val lines = block.lines().map { it.trimStart() }
+            val minimum = if (id == "twoCalls") 2 else 1
+            check(lines.count { it.startsWith("Эпизод №") } in minimum..10) { "Unexpected number of focus episodes" }
+            val rows = lines.filter { timed.containsMatchIn(it) }
+            check(rows.isNotEmpty()) { "Missing monotonic event times in focus report" }
+            val parts = Base64.encodeToString(block.toByteArray(Charsets.UTF_8), Base64.NO_WRAP).chunked(2400)
+            parts.forEachIndexed { index, part ->
+                val payload = "$id:$phase:${index + 1}/${parts.size}:$part"
+                instrumentation.sendStatus(2, Bundle().apply { putString("ymlFocusTrace", payload) })
+            }
+            return rows
+        }
+    }
+
     private fun hasTransport(type: Int): Boolean =
         connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(type) == true
 
@@ -187,14 +284,80 @@ class PlaybackLabInstrumentedTest {
         progress()
     }
 
+    /** Same service and output as the local-file run, but with a real, continuous HTTPS stream. */
+    private fun backgroundRadio() {
+        val args = InstrumentationRegistry.getArguments()
+        val seconds = requireNotNull(args.getString("radioSeconds")).toInt()
+        check(seconds in setOf(60, 1_800, 7_200))
+        val station = RadioRepository(context).getBuiltinStations().single { it.id == "rus_radio" }
+        TestAuthSeed.seedVerifiedPlusAccount(context)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                activity.onActivity {
+                    vm = ViewModelProvider(it)[MainViewModel::class.java]
+                    controller = field(vm, "playbackController")
+                    repo = field(controller, "playerRepository")
+                    journal = field(controller, "journal")
+                    journal.clear()
+                    controller.playRadioStation(station)
+                }
+                try {
+                    waitFor("live audio", 40_000L) { repo.soundingTrackId.value == "radio_${station.id}" }
+                    val start = SystemClock.elapsedRealtime()
+                    val first = repo.progress.value
+                    var next = 60_000L
+                    var longest = 0L
+                    var lastMove = start
+                    var previous = first
+                    do {
+                        Thread.sleep(250)
+                        val now = SystemClock.elapsedRealtime()
+                        val elapsed = now - start
+                        val position = repo.progress.value
+                        check(repo.isPlaying.value && repo.currentTrackId.value == "radio_${station.id}") {
+                            "Radio paused or replaced after ${elapsed}ms"
+                        }
+                        longest = maxOf(longest, now - lastMove)
+                        if (position > previous) lastMove = now
+                        previous = position
+                        if (elapsed >= next) {
+                            Log.i("YmlLab", "sampleMs=$elapsed positionDelta=${position - first} maxGap=$longest")
+                            next += 60_000L
+                        }
+                    } while (elapsed < seconds * 1_000L)
+                    val elapsed = SystemClock.elapsedRealtime() - start
+                    val delta = repo.progress.value - first
+                    Log.i("YmlLab", "radioMs=$elapsed positionDelta=$delta maxGap=$longest")
+                    check(longest < 2_500 && abs(delta - elapsed) < 2_500) {
+                        "Radio motion gap=$longest drift=${delta - elapsed} ms"
+                    }
+                } finally {
+                    instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+                }
+            }
+        } finally {
+            TestAuthSeed.clearAccounts(context)
+        }
+        Log.i("YmlLab", "COMPLETE backgroundRadio")
+    }
+
     @Test
     fun runScenario() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue("requires a dedicated lab emulator", args.getString("ymlLab") == "disposable")
         check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         val id = requireNotNull(args.getString("ymlCase"))
+        if (id == "backgroundRadio") return backgroundRadio()
         val runId = requireNotNull(args.getString("ymlRun"))
-        val seconds = if (id == "offline1800") 1_920 else 360
+        val trace = if (args.getString("ymlFocusTrace") == "verify") {
+            require(id in setOf("twoCalls", "manual", "media", "assistant", "nav")) { "Unsupported focus trace case" }
+            FocusTrace(id)
+        } else null
+        val seconds = when (id) {
+            "offline7200" -> 7_320
+            "offline1800" -> 1_920
+            else -> 360
+        }
         val file = File.createTempFile("lab", ".wav", context.cacheDir)
         val queue = (1..3).map {
             TrackDetailsDto(
@@ -219,6 +382,11 @@ class PlaybackLabInstrumentedTest {
                     when (id) {
                         "nav", "hud", "assistant", "notification", "transient", "alarm", "media" -> focus(id)
                         "manual" -> focus("transient", manual = true)
+                        "twoCalls" -> {
+                            repeat(2) { focus("transient") }
+                            focus("hud")
+                            focus("assistant")
+                        }
                         "offlineNav" -> withNetworkChanges { outage(12) { focus("nav") } }
                         "offlineCall" -> withNetworkChanges { outage(15) { focus("transient") } }
                         "offlineManual" -> withNetworkChanges { outage(15) { focus("transient", manual = true) } }
@@ -236,7 +404,7 @@ class PlaybackLabInstrumentedTest {
                         }
                         else -> {
                             val duration = id.removePrefix("offline").toInt()
-                            check(duration in listOf(1, 3, 5, 15, 30, 60, 90, 120, 180, 1800))
+                            check(duration in listOf(1, 3, 5, 15, 30, 60, 90, 120, 180, 1800, 7200))
                             withNetworkChanges { outage(duration) }
                         }
                     }
@@ -248,12 +416,15 @@ class PlaybackLabInstrumentedTest {
                     val result = "scenario=$id POSITION_BACK=${backwards.size} OUTPUT_STALL=${stalls.size}"
                     Log.i("YmlLab", result)
                     check(backwards.isEmpty() && stalls.isEmpty()) { result }
+                    trace?.interrupted()
                     instrumentation.runOnMainSync { vm.playNext() }
                     waitFor("next track") { vm.currentTrack.value?.idString == queue[1].idString }
                     waitFor("second track progresses") { vm.progress.value in 400L..14_000L && repo.isPlaying.value }
+                    trace?.switched()
                 } finally {
                     instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
                 }
+                trace?.clearAndVerify()
             }
         } finally {
             TestAuthSeed.clearAccounts(context)

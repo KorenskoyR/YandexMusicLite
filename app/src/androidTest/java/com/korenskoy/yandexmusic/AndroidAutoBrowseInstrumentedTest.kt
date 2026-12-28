@@ -73,6 +73,75 @@ class AndroidAutoBrowseInstrumentedTest {
     }
 
     @Test
+    fun rootHintsAreSpecificToTheRequestAndKeepEverySourceReachable() {
+        val legacy = call { getLibraryRoot(null) }.value!!.mediaId
+        val constrained = (1..4).associateWith { limit ->
+            val params = androidx.media3.session.MediaLibraryService.LibraryParams.Builder()
+                .setExtras(android.os.Bundle().apply {
+                    putInt("androidx.media.MediaBrowserCompat.Extras.KEY_ROOT_CHILDREN_LIMIT", limit)
+                    putBoolean("androidx.media3.session.LibraryParams.Extras.KEY_ROOT_CHILDREN_BROWSABLE_ONLY", true)
+                }).build()
+            call { getLibraryRoot(params) }.value!!.mediaId
+        }
+        for ((limit, id) in constrained) {
+            val tabs = call { getChildren(id, 0, 100, null) }.value.orEmpty()
+            assertEquals(limit, tabs.size)
+            assertTrue(tabs.all { it.mediaMetadata.isBrowsable == true && it.mediaMetadata.isPlayable == false })
+            val reachable = tabs.flatMap { tab ->
+                if (tab.mediaId == "radio") listOf(tab.mediaId)
+                else call { getChildren(tab.mediaId, 0, 100, null) }.value.orEmpty().map { it.mediaId }
+            }
+            assertTrue(reachable.containsAll(listOf("wave", "liked", "playlists", "radio", "downloaded_app", "device")))
+            assertEquals(reachable.distinct(), reachable)
+        }
+        assertEquals(5, call { getChildren(legacy, 0, 100, null) }.value.orEmpty().size)
+    }
+
+    @Test
+    fun browserSearchDoesNotStartPlaybackAndRespectsPaging() {
+        val requested = call { search("radio record", null) }
+        assertEquals(0, requested.resultCode)
+        val results = call { getSearchResult("radio record", 0, 20, null) }.value.orEmpty()
+        assertEquals(listOf("radio/record"), results.map { it.mediaId })
+        assertTrue(call { getSearchResult("radio record", 1, 20, null) }.value.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun expiryHidesCatalogueLinksAndInvalidatesEarlierSearchWithoutLockingRadio() {
+        assertEquals(0, call { search("Включи мою волну", null) }.resultCode)
+        assertEquals(listOf("wave"), call { getSearchResult("Включи мою волну", 0, 10, null) }.value.orEmpty().map { it.mediaId })
+        val auth = dagger.hilt.android.EntryPointAccessors.fromApplication(
+            context.applicationContext, DebugAuthEntryPoint::class.java
+        ).authRepository()
+        val active = requireNotNull(auth.getActiveAccount())
+        val expired = active.copy(hasPlus = false, plusCheckedAt = active.plusCheckedAt + 1, plusExpiresAt = null)
+        auth.saveOrUpdateAccount(expired)
+        assertTrue(auth.getActiveAccount()?.activated == true)
+        val root = call { getLibraryRoot(null) }.value!!.mediaId
+        val allowed = call { getChildren(root, 0, 100, null) }.value.orEmpty()
+        assertEquals(listOf("device", "radio"), allowed.map { it.mediaId })
+        assertTrue(call { getChildren("liked", 0, 20, null) }.resultCode < 0)
+        assertTrue(call { getItem("wave") }.resultCode < 0)
+        assertTrue(call { getItem("downloaded_app") }.resultCode < 0)
+        assertTrue(call { getSearchResult("Включи мою волну", 0, 10, null) }.resultCode < 0)
+        assertEquals("radio/record", call { getItem("radio/record") }.value?.mediaId)
+        assertEquals(0, call { search("radio record", null) }.resultCode)
+        assertEquals(listOf("radio/record"), call { getSearchResult("radio record", 0, 10, null) }.value.orEmpty().map { it.mediaId })
+    }
+
+    @Test
+    fun offlineAndRecentRequestsDoNotPolluteDefaultRoot() {
+        val offline = androidx.media3.session.MediaLibraryService.LibraryParams.Builder().setOffline(true).build()
+        val recent = androidx.media3.session.MediaLibraryService.LibraryParams.Builder().setRecent(true).build()
+        val folders = call { getLibraryRoot(offline) }.value!!.mediaId
+        val last = call { getLibraryRoot(recent) }.value!!.mediaId
+        assertEquals(listOf("downloaded_app", "device"), call { getChildren(folders, 0, 20, null) }.value.orEmpty().map { it.mediaId })
+        val resume = call { getChildren(last, 0, 20, null) }.value.orEmpty()
+        assertTrue(resume.size <= 1 && resume.all { it.mediaId == "continue" })
+        assertEquals("root", call { getLibraryRoot(null) }.value!!.mediaId)
+    }
+
+    @Test
     fun radioStationsArePlayableWithArtworkAndPaged() {
         val all = call { getChildren("radio", 0, 1_000, null) }.value.orEmpty()
         assertTrue("stations listed", all.size > 10)

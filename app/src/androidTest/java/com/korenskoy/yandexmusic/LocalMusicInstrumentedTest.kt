@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.ContentValues
@@ -26,6 +27,18 @@ import com.korenskoy.yandexmusic.data.local.LocalTrack
 import com.korenskoy.yandexmusic.data.player.MusicService
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
+import com.korenskoy.yandexmusic.presentation.voice.VoiceGrammar
+import com.korenskoy.yandexmusic.presentation.voice.VoiceIntent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import dagger.hilt.android.EntryPointAccessors
+import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.history.ListenEvent
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -152,6 +165,10 @@ class LocalMusicInstrumentedTest {
     @Before
     fun setUp() {
         TestAuthSeed.seedVerifiedPlusAccount(context)
+        // On a fresh API 33+ install the notification prompt otherwise covers the library.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, LocalMusicRepository.PERMISSION)
         clearOldFiles()
         val win = Charset.forName("windows-1251")
@@ -229,6 +246,90 @@ class LocalMusicInstrumentedTest {
     }
 
     @Test
+    fun activatedProfileKeepsLocalMusicAndCanOpenHistoryAfterExpiry() {
+        val auth = EntryPointAccessors.fromApplication(context.applicationContext, DebugAuthEntryPoint::class.java)
+            .authRepository()
+        val account = requireNotNull(auth.getActiveAccount())
+        val owner = account.uid
+        val now = System.currentTimeMillis()
+        val queue = com.korenskoy.yandexmusic.data.local.LocalRules.inFolderOrder(ours)
+        val store = vm.listening
+        val device = UiDevice.getInstance(instrumentation)
+        runBlocking {
+            store.clear(owner)
+            store.pause(owner, false)
+            queue.forEachIndexed { index, song ->
+                val event = ListenEvent.from(owner, vm.localTrack(song), "DEVICE", now - 60_000L * index)
+                store.record(event, store.revision.value) { true }
+            }
+        }
+        try {
+            instrumentation.runOnMainSync {
+                auth.saveOrUpdateAccount(account.copy(hasPlus = false,
+                    plusCheckedAt = maxOf(now, account.plusCheckedAt + 1), plusExpiresAt = null))
+            }
+            waitUntil(6000, "expired profile stays activated") {
+                vm.plusBlocked.value && vm.activeAccount.value?.activated == true
+            }
+            check(device.wait(Until.hasObject(By.text("Мои аудиофайлы")), 8000))
+            device.findObject(By.text("Мои аудиофайлы")).click()
+            check(device.wait(Until.hasObject(By.text("Тест Один")), 8000))
+            instrumentation.runOnMainSync { vm.playLocal(queue.first(), queue) }
+            assertPlaysAudibly(queue.first().id)
+            val catalogue = TrackDetailsDto(id = JsonPrimitive("1234"), title = "Unavailable")
+            instrumentation.runOnMainSync { vm.playTrack(catalogue.idString, listOf(catalogue)) }
+            assertPlaysAudibly(queue.first().id)
+            instrumentation.runOnMainSync { vm.setPlayingByVoice(false) }
+            repeat(4) {
+                if (!device.hasObject(By.text("История прослушивания"))) {
+                    device.pressBack()
+                    Thread.sleep(500)
+                }
+            }
+            val row = device.wait(Until.findObject(By.text("История прослушивания")), 5000)
+            requireNotNull(row).click()
+            check(device.wait(Until.hasObject(By.text("Поиск по истории")), 5000))
+            val title = device.wait(Until.findObject(By.text("Кукушка")), 5000)
+            requireNotNull(title).click()
+            assertPlaysAudibly(queue.first { it.title == "Кукушка" }.id)
+        } finally {
+            runBlocking { store.clear(owner, profileRemoved = true) }
+        }
+    }
+
+    @Test
+    fun localHistoryCountsHeardTimeAndRejoinsThePreviousQueue() {
+        val queue = com.korenskoy.yandexmusic.data.local.LocalRules.inFolderOrder(ours)
+        val owner = requireNotNull(vm.activeAccount.value?.uid)
+        val store = vm.listening
+        runBlocking {
+            store.clear(owner)
+            store.pause(owner, false)
+        }
+        fun recent() = runBlocking { store.dao.observe(owner, 0, 10).first() }
+        instrumentation.runOnMainSync { vm.playLocal(queue.first(), queue) }
+        assertPlaysAudibly(queue.first().id)
+        instrumentation.runOnMainSync { vm.seekTo(24000) }
+        waitUntil(4000, "seek completed") { vm.progress.value >= 24000L }
+        Thread.sleep(800)
+        assertTrue(recent().isEmpty())
+        instrumentation.runOnMainSync { vm.seekTo(0) }
+        waitUntil(30000, "half of the file actually played") { recent().isNotEmpty() }
+        val record = recent().single()
+        assertTrue(record.local)
+        assertNull(record.track().localUri)
+        assertEquals(queue.first().id, record.trackId)
+        instrumentation.runOnMainSync { vm.playNext() }
+        assertPlaysAudibly(queue[1].id)
+        instrumentation.runOnMainSync { assertTrue(vm.playFromHistory(vm.localTrack(queue.first()))) }
+        assertPlaysAudibly(queue.first().id)
+        instrumentation.runOnMainSync { vm.playNext() }
+        assertPlaysAudibly(queue[2].id)
+        assertEquals(1, recent().size)
+        runBlocking { store.clear(owner) }
+    }
+
+    @Test
     fun aFileGoneFromTheQueueIsPassedOver() {
         val queue = com.korenskoy.yandexmusic.data.local.LocalRules.inFolderOrder(ours)
         // The middle file goes before it is ever opened (as with a drive taken out). A file the player has open
@@ -247,6 +348,146 @@ class LocalMusicInstrumentedTest {
         resolver.delete(queue[2].uri.toUri(), null, null)
         instrumentation.runOnMainSync { vm.playLocal(queue[0], queue) }
         waitUntil(20_000, "the music stops: ${vm.currentTrack.value?.title} playing=${vm.isPlaying.value}") { !vm.isPlaying.value }
+    }
+
+    @Test
+    fun voiceStartsPhoneFilesAndReturnsThePauseOnMissingBook() {
+        val phone = vm.localLibrary.value.tracks.filter { it.source == LocalSource.PHONE }
+        val queue = com.korenskoy.yandexmusic.data.local.LocalRules.inFolderOrder(phone)
+        val start = VoiceGrammar.parse("Включи музыку с телефона") as VoiceIntent.Media
+        assertTrue(start.play)
+        runBlocking(Dispatchers.Main) {
+            vm.pauseForVoice()
+            assertTrue(vm.playByVoice(start.phrase))
+        }
+        assertPlaysAudibly(queue.first().id)
+        assertEquals(PlaylistSource.DEVICE, vm.currentSource.value)
+        assertEquals(queue.map { it.id }, vm.currentPlaylist.value.map { it.idString })
+        val missing = VoiceGrammar.parse("Продолжи книгу НесуществующаяКнига1178") as VoiceIntent.Spoken
+        runBlocking(Dispatchers.Main) {
+            val paused = vm.pauseForVoice()
+            assertTrue(paused)
+            val request = vm.voiceSessionId
+            assertFalse(vm.continueSpoken(missing.book, missing.title, missing.part))
+            vm.resumeAfterVoice(paused, request)
+        }
+        assertPlaysAudibly(queue.first().id)
+    }
+
+    @Test
+    fun cancelledVoiceCannotResumeAnOldPauseOrOverrideAManualPause() {
+        val queue = com.korenskoy.yandexmusic.data.local.LocalRules.inFolderOrder(ours)
+        val track = queue.first()
+        instrumentation.runOnMainSync { vm.playLocal(track, queue) }
+        assertPlaysAudibly(track.id)
+        fun listen() {
+            instrumentation.runOnMainSync { assertTrue(vm.pauseForVoice()) }
+            waitUntil(5_000, "the microphone paused the track") { !vm.isPlaying.value }
+        }
+        fun remainsPaused() {
+            val until = android.os.SystemClock.elapsedRealtime() + 1_000L
+            while (android.os.SystemClock.elapsedRealtime() < until) {
+                assertFalse("a stale voice request resumed the player", vm.isPlaying.value)
+                Thread.sleep(50L)
+            }
+        }
+        // Closing an ordinary listening window returns the pause owned by that session.
+        listen()
+        instrumentation.runOnMainSync { vm.resumeAfterVoice(true) }
+        assertPlaysAudibly(track.id)
+        // A manual Pause while listening revokes ownership even with the same profile, source and song.
+        listen()
+        instrumentation.runOnMainSync {
+            vm.setPlayingByVoice(false)
+            vm.resumeAfterVoice(true)
+        }
+        remainsPaused()
+        instrumentation.runOnMainSync { vm.setPlayingByVoice(true) }
+        assertPlaysAudibly(track.id)
+        // Simulate interruption. The first request never hands the voice pause back. A later request
+        // starts on a paused track and asks to restore after a failed lookup. It never held this pause.
+        listen()
+        instrumentation.runOnMainSync {
+            assertFalse(vm.pauseForVoice())
+            vm.resumeAfterVoice(true)
+        }
+        remainsPaused()
+        val abandoned = vm.voiceSessionId
+        instrumentation.runOnMainSync { vm.setPlayingByVoice(true) }
+        assertPlaysAudibly(track.id)
+        listen()
+        // A late lookup can neither restore nor consume a newer request's pause.
+        instrumentation.runOnMainSync { vm.resumeAfterVoice(true, abandoned) }
+        remainsPaused()
+        instrumentation.runOnMainSync { vm.resumeAfterVoice(true, vm.voiceSessionId) }
+        assertPlaysAudibly(track.id)
+    }
+
+    @Test
+    fun androidAutoSearchKeepsPhoneFilesInItsSelection() {
+        val token = SessionToken(context, ComponentName(context, MusicService::class.java))
+        val browser = MediaBrowser.Builder(context, token).buildAsync().get(10, TimeUnit.SECONDS)
+        fun <T : Any> browse(request: MediaBrowser.() -> ListenableFuture<LibraryResult<T>>): LibraryResult<T> {
+            lateinit var future: ListenableFuture<LibraryResult<T>>
+            instrumentation.runOnMainSync { future = browser.request() }
+            return future.get(10, TimeUnit.SECONDS)
+        }
+        try {
+            val phrase = "Включи музыку с телефона"
+            assertEquals(0, browse { search(phrase, null) }.resultCode)
+            val found = browse { getSearchResult(phrase, 0, 100, null) }.value.orEmpty()
+            val selected = found.first { it.mediaMetadata.title == "Тест Один" }
+            assertEquals(0, browse { getItem(selected.mediaId) }.resultCode)
+            instrumentation.runOnMainSync {
+                browser.setMediaItem(selected)
+                browser.prepare()
+                browser.play()
+            }
+            assertPlaysAudibly(ours.first { it.title == "Тест Один" }.id)
+            val phoneIds = vm.localLibrary.value.tracks.filter { it.source == LocalSource.PHONE }.map { it.id }.toSet()
+            assertEquals(phoneIds, vm.currentPlaylist.value.map { it.idString }.toSet())
+            assertEquals(0, browse { search("radio record", null) }.resultCode)
+            // A stale local search must not become a request for all folders on every drive.
+            assertTrue(browse { getItem(selected.mediaId) }.resultCode < 0)
+        } finally {
+            instrumentation.runOnMainSync {
+                browser.pause()
+                browser.release()
+            }
+        }
+    }
+
+    @Test
+    fun androidAutoQueueUsesThePlayingSourceAndRejectsAnOldSelection() {
+        val token = SessionToken(context, ComponentName(context, MusicService::class.java))
+        val browser = MediaBrowser.Builder(context, token).buildAsync().get(10, TimeUnit.SECONDS)
+        fun <T : Any> browse(request: MediaBrowser.() -> ListenableFuture<LibraryResult<T>>): LibraryResult<T> {
+            lateinit var future: ListenableFuture<LibraryResult<T>>
+            instrumentation.runOnMainSync { future = browser.request() }
+            return future.get(10, TimeUnit.SECONDS)
+        }
+        try {
+            val queue = com.korenskoy.yandexmusic.data.local.LocalRules.inFolderOrder(ours)
+            instrumentation.runOnMainSync { vm.playLocal(queue.first(), queue) }
+            assertPlaysAudibly(queue.first().id)
+            val home = browse { getChildren("car/home", 0, 40, null) }.value.orEmpty()
+            val folder = home.single { it.mediaId == "car/queue" }
+            val shown = browse { getChildren(folder.mediaId, 0, 40, null) }.value.orEmpty()
+            assertEquals(queue.map { it.title }, shown.map { it.mediaMetadata.title.toString() })
+            assertTrue(shown.all { it.mediaMetadata.isPlayable == true && it.mediaMetadata.artworkUri == null })
+            val second = shown[1]
+            instrumentation.runOnMainSync {
+                browser.setMediaItem(second)
+                browser.prepare()
+                browser.play()
+            }
+            assertPlaysAudibly(queue[1].id)
+            assertEquals(PlaylistSource.DEVICE, vm.currentSource.value)
+            assertEquals(queue.map { it.id }, vm.currentPlaylist.value.map { it.idString })
+            assertTrue(browse { getItem(shown.last().mediaId) }.resultCode < 0)
+        } finally {
+            instrumentation.runOnMainSync { browser.pause(); browser.release() }
+        }
     }
 
     @Test

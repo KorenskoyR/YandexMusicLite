@@ -212,14 +212,16 @@ class UserPlaylistsInstrumentedTest {
             assertTrue("error shown", hasText("Не удалось изменить плейлист. Проверьте подключение", 30_000))
             assertTrue("name kept", hasText("Тестовый плейлист", 1_000))
 
-            // Player: "add to playlist" opens the picker directly. The track cannot stream with the fake
+            // Player menu: "add to playlist" opens the picker directly. The track cannot stream with the fake
             // token, but it stays in the mini-player, which opens the player.
             // (the queue may move on to another track that fails too, so the mini-player is found by its button)
             device.findObject(By.text("Вторая песня")).click()
             assertTrue("mini-player", hasDesc("Воспроизведение или пауза", 10_000))
             device.findObjects(By.desc("Обложка")).maxBy { it.visibleBounds.top }.click() // the mini-player's cover
-            assertTrue("player button", hasDesc("Добавить в плейлист", 10_000))
+            assertTrue("player header", hasDesc("Свернуть плеер", 10_000) && hasDesc("Меню", 2_000))
             device.executeShellCommand("screencap -p /data/local/tmp/player_track.png")
+            device.findObject(By.desc("Меню").pkg(context.packageName)).click()
+            assertTrue("player menu action", hasDesc("Добавить в плейлист", 5_000))
             device.findObject(By.desc("Добавить в плейлист")).click()
             assertTrue("player picker", hasText("Второй плейлист", 5_000) && hasText("Новый плейлист", 1_000))
             assertTrue("straight to the picker", !hasText("Играть следующим", 500))

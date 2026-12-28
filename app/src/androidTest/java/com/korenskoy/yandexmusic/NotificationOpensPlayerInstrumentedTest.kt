@@ -9,7 +9,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import com.korenskoy.yandexmusic.domain.model.RadioCategory
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
 import com.korenskoy.yandexmusic.presentation.radio.RadioViewModel
@@ -151,14 +153,21 @@ class NotificationOpensPlayerInstrumentedTest {
                 )
             }
             assertTrue("notification tap opens the full-screen player", hasDesc("Свернуть плеер", 10_000))
-            // The sleep timer button sits in the player header
-            assertTrue("sleep timer button is shown", hasDesc("Таймер сна", 2_000))
+            assertTrue("player menu is shown", hasDesc("Меню", 2_000))
+            assertFalse("timer must not duplicate the menu action in the header", hasDesc("Таймер сна", 500))
             Thread.sleep(1_500) // let the cover settle
             // Kept for visual review of the opened player
             snap("notification_player")
 
-            device.findObject(By.desc("Таймер сна")).click()
+            device.findObject(By.desc("Меню").pkg(context.packageName)).click()
+            val target = Until.findObject(By.desc("Таймер сна").pkg(context.packageName))
+            val timer = device.wait(target, 2_000)
+                ?: device.wait(Until.findObject(By.scrollable(true).pkg(context.packageName)), 3_000)
+                    ?.scrollUntil(Direction.DOWN, target)
+            assertTrue("sleep timer is accessible from the player menu", timer?.isEnabled == true)
+            checkNotNull(timer).click()
             assertTrue("sleep timer menu opens", hasText("Через 15 мин", 3_000))
+            assertFalse("radio has no track ending", hasText("В конце трека", 500))
             device.findObject(By.text("Через 15 мин")).click()
             assertTrue("remaining time is shown", hasText("Сон через 15 мин", 3_000))
             snap("sleep_timer")
