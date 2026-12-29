@@ -46,6 +46,7 @@ import com.korenskoy.yandexmusic.data.player.DeliveryLevel
 import com.korenskoy.yandexmusic.data.player.DeliverySnapshot
 import com.korenskoy.yandexmusic.data.player.DeliverySource
 import com.korenskoy.yandexmusic.data.player.DeliveryTransport
+import com.korenskoy.yandexmusic.data.player.DeliveryWarning
 import com.korenskoy.yandexmusic.data.player.SoundQuality
 import com.korenskoy.yandexmusic.data.repository.PlayerRepositoryImpl
 import com.korenskoy.yandexmusic.domain.model.RepeatMode
@@ -288,7 +289,7 @@ class TitleRowLayoutTest {
         var calls = 0
         var snapshot = DeliverySnapshot(
             DeliveryLevel.GOOD, DeliveryTransport.WIFI, 2_450, SoundQuality.OPTIMAL,
-            "AAC · 192 кбит/с", DeliverySource.STREAM, 3
+            "AAC · 192 кбит/с", DeliverySource.STREAM, 3, speedAgeMs = 800L
         )
         renderPlayer(
             withLyrics = false, showRepeatAndShuffle = true, streamQuality = "AAC · 192 кбит/с",
@@ -301,20 +302,30 @@ class TitleRowLayoutTest {
         for (text in listOf("Связь и воспроизведение", "Хорошая связь", "Wi-Fi", "2,5 Мбит/с", "Оптимальное", "AAC · 192 кбит/с", "Поток", "3")) {
             compose.onNodeWithText(text).assertIsDisplayed()
         }
-        snapshot = snapshot.copy(level = DeliveryLevel.WEAK, transport = DeliveryTransport.CELLULAR, speedKbps = 477, source = DeliverySource.CACHE)
+        compose.onNodeWithText("Скорость загрузки").assertIsDisplayed()
+        snapshot = snapshot.copy(
+            level = DeliveryLevel.WEAK, transport = DeliveryTransport.CELLULAR,
+            speedKbps = 477, source = DeliverySource.CACHE,
+            speedAgeMs = 12_000L, warning = DeliveryWarning.NETWORK_ERROR
+        )
         compose.mainClock.advanceTimeBy(1_500)
-        for (text in listOf("Слабая связь", "Мобильная сеть", "477 кбит/с", "Кэш")) {
+        compose.onAllNodesWithText("Скорость загрузки").assertCountEquals(0)
+        val cachedSpeed = "477 кбит/с · 12 с назад"
+        for (text in listOf("Слабая связь", "Недавний сбой загрузки", "Мобильная сеть", "Последний замер", cachedSpeed, "Кэш")) {
             compose.onNodeWithText(text).assertIsDisplayed()
         }
         snapshot = snapshot.copy(
             level = DeliveryLevel.NONE, transport = DeliveryTransport.NONE,
-            speedKbps = null, format = null, source = DeliverySource.UNKNOWN, readyTracks = 0
+            speedKbps = null, format = null, source = DeliverySource.UNKNOWN, readyTracks = 0,
+            speedAgeMs = null, warning = null
         )
         compose.mainClock.advanceTimeBy(1_500)
-        compose.onNodeWithText("Нет замера").assertIsDisplayed()
+        compose.onNodeWithText("Нет свежих данных").assertIsDisplayed()
+        compose.onAllNodesWithText("Недавний сбой загрузки").assertCountEquals(0)
+        compose.onAllNodesWithText(cachedSpeed).assertCountEquals(0)
         compose.onNodeWithText("Нет подключения").assertIsDisplayed()
         compose.onAllNodesWithText("—").assertCountEquals(2)
-        compose.onAllNodesWithText("477 кбит/с").assertCountEquals(0)
+        compose.onAllNodesWithText("477 кбит/с", substring = true).assertCountEquals(0)
         compose.onNodeWithText("Понятно").performClick()
         compose.mainClock.advanceTimeBy(2_000)
         compose.onAllNodesWithText("Связь и воспроизведение").assertCountEquals(0)
