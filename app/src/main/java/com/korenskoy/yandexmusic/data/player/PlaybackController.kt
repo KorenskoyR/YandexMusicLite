@@ -190,8 +190,7 @@ class PlaybackController @Inject constructor(
         cancelReplaySeek()
         startRequestId++
         currentPlayJob?.cancel()
-        radioRetryJob?.cancel()
-        radioRetryJob = null
+        cancelRadioReconnect()
         standbyJob?.cancel()
         isInitialVibeWaitJob?.cancel()
         _isStarting.value = false
@@ -720,7 +719,7 @@ class PlaybackController @Inject constructor(
     internal val waitingForNetwork: Boolean get() = waitingForConnection
     /** Main thread. Mirrors the natural end offer without treating an ended queue as playing. */
     internal fun hasPendingStartForFocusLoss(): Boolean {
-        if (waitingForConnection || spokenStart?.isActive == true) return true
+        if (waitingForConnection || radioReconnectPending || spokenStart?.isActive == true) return true
         val player = playerRepository.activePlayerState.value
         return player.playWhenReady && player.playbackState == Player.STATE_ENDED
     }
@@ -960,11 +959,25 @@ class PlaybackController @Inject constructor(
             b.any { it.idString == trackId }
     }
 
+    internal val radioReconnectPending: Boolean get() = radioRetryJob?.isActive == true
+
+    /** Do not give up an existing focus listener in the short gap before an automatic retry. */
+    internal suspend fun awaitRadioReconnect() {
+        while (true) {
+            val pending = radioRetryJob?.takeIf { it.isActive } ?: return
+            pending.join()
+        }
+    }
+
+    internal fun cancelRadioReconnect() {
+        radioRetryJob?.cancel()
+        radioRetryJob = null
+    }
+
     private fun cancelActivePlaybackJobs() {
         currentPlayJob?.cancel()
         standbyJob?.cancel()
-        radioRetryJob?.cancel()
-        radioRetryJob = null
+        cancelRadioReconnect()
         radioPauseStopJob?.cancel()
         isInitialVibeWaitJob?.cancel()
         smoothSwitchJob?.cancel()
@@ -1025,7 +1038,7 @@ class PlaybackController @Inject constructor(
             degradedToHqIds.remove(trackId)
             degradedToLightIds.remove(trackId)
         }
-        radioRetryJob?.cancel()
+        cancelRadioReconnect()
         radioPauseStopJob?.cancel()
         standbyJob?.cancel()
         preparedId = null
@@ -1337,6 +1350,12 @@ class PlaybackController @Inject constructor(
         }
         // A start is already in flight (e.g. a second Play from a headset): don't restart it
         if (_isStarting.value) return
+        if (current.isRadio && radioReconnectPending) {
+            // A direct Play supersedes the timer, even if the old player still holds the failed item.
+            cancelRadioReconnect()
+            resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
+            return
+        }
         if (playerRepository.currentTrackId.value == current.idString) {
             if (current.isRadio) {
                 val pausedMs = afterRest.pausedFor()
@@ -3431,10 +3450,11 @@ class PlaybackController @Inject constructor(
             Recovery.RETRY -> {
                 if (current.isRadio) {
                     val attempt = ++radioRetryCount
-                    radioRetryJob?.cancel()
+                    cancelRadioReconnect()
+                    val revision = startRequestId
                     radioRetryJob = scope.launch {
                         delay(1_500L * attempt)
-                        if (_currentTrack.value?.idString == current.idString) {
+                        if (revision == startRequestId && _currentTrack.value?.idString == current.idString) {
                             Log.w(TAG, "Reconnecting live radio ${current.idString} (attempt $attempt)")
                             resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
                         }

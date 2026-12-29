@@ -284,10 +284,61 @@ class PlaybackLabInstrumentedTest {
         progress()
     }
 
+    /** Fail only the current item. The next open uses the unmodified station and a real audio focus owner. */
+    private fun interruptRadioRetry(case: String) {
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val missing = File(context.cacheDir, "absent-$token.wav")
+        check(!missing.exists())
+        val stationId = repo.currentTrackId.value
+        instrumentation.runOnMainSync {
+            val player = repo.getPlayer()
+            val item = checkNotNull(player.currentMediaItem)
+            player.setMediaItem(item.buildUpon().setUri(Uri.fromFile(missing)).build())
+            player.prepare()
+        }
+        fun pending(): Boolean {
+            var active = false
+            instrumentation.runOnMainSync { active = field<kotlinx.coroutines.Job?>(controller, "radioRetryJob")?.isActive == true }
+            return active
+        }
+        waitFor("radio retry scheduled", 10_000) { pending() && !repo.isPlaying.value }
+        val errorAt = SystemClock.elapsedRealtime()
+        Thread.sleep(720)
+        check(pending()) { "Retry already over before focus probe" }
+        if (case != "radioRetry") {
+            val mode = if (case == "radioLoss") "media" else "transient"
+            val launch = shell("am start -W -n $probe --es mode $mode --es token $token --ei holdMs 3700")
+            check("Error" !in launch)
+            fun saw(stage: String): Boolean = shell("logcat -d -s YmlProbe:I").contains("$token $stage $mode")
+            waitFor("radio competitor acquired focus", 4_000) { saw("GRANTED") }
+            val waited = SystemClock.elapsedRealtime() - errorAt
+            Log.i("YmlLab", "radio case=$case probeAfterMs=$waited")
+            check(waited < 1_500) { "Retry window elapsed before the focus grant was observed" }
+            val loss = if (case == "radioLoss") "LOSS" else "TRANSIENT"
+            var restarted = false
+            waitFor("radio competitor released", 6_000) {
+                val released = saw("RELEASED")
+                if (!released && repo.isPlaying.value) restarted = true
+                released
+            }
+            val observed = journal.focusReport().lines().any { " $loss " in it }
+            Log.i("YmlLab", "radio case=$case observed=$observed restarted=$restarted")
+            check(observed && !restarted) { "Radio lost focus listener or replayed during interruption" }
+        }
+        if (case == "radioLoss") {
+            Thread.sleep(1_500)
+            check(!repo.isPlaying.value && !pending()) { "Radio replayed after permanent loss" }
+            instrumentation.runOnMainSync { controller.play() }
+        }
+        waitFor("station playing again", 40_000) { repo.soundingTrackId.value == stationId && repo.isPlaying.value }
+        progress()
+        Log.i("YmlLab", "COMPLETE $case")
+    }
+
     /** Same service and output as the local-file run, but with a real, continuous HTTPS stream. */
-    private fun backgroundRadio() {
+    private fun backgroundRadio(case: String) {
         val args = InstrumentationRegistry.getArguments()
-        val seconds = requireNotNull(args.getString("radioSeconds")).toInt()
+        val seconds = if (case == "backgroundRadio") requireNotNull(args.getString("radioSeconds")).toInt() else 60
         check(seconds in setOf(60, 1_800, 7_200))
         val station = RadioRepository(context).getBuiltinStations().single { it.id == "rus_radio" }
         TestAuthSeed.seedVerifiedPlusAccount(context)
@@ -303,6 +354,7 @@ class PlaybackLabInstrumentedTest {
                 }
                 try {
                     waitFor("live audio", 40_000L) { repo.soundingTrackId.value == "radio_${station.id}" }
+                    if (case != "backgroundRadio") return interruptRadioRetry(case)
                     val start = SystemClock.elapsedRealtime()
                     val first = repo.progress.value
                     var next = 60_000L
@@ -347,7 +399,7 @@ class PlaybackLabInstrumentedTest {
         assumeTrue("requires a dedicated lab emulator", args.getString("ymlLab") == "disposable")
         check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         val id = requireNotNull(args.getString("ymlCase"))
-        if (id == "backgroundRadio") return backgroundRadio()
+        if (id in setOf("backgroundRadio", "radioLoss", "radioTransient", "radioRetry")) return backgroundRadio(id)
         val runId = requireNotNull(args.getString("ymlRun"))
         val trace = if (args.getString("ymlFocusTrace") == "verify") {
             require(id in setOf("twoCalls", "manual", "media", "assistant", "nav")) { "Unsupported focus trace case" }

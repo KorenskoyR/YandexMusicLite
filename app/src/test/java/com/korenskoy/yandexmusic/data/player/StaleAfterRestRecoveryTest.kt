@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -949,6 +950,73 @@ class StaleAfterRestRecoveryTest {
         assertEquals("off_1", h.controller.currentTrack.value?.idString)
         assertTrue(h.player.playCalls.isEmpty())
         assertTrue(h.journal.state.value.events.none { it.kind == PlaybackJournal.Kind.ERROR })
+    }
+
+    private suspend fun radioWaitingToReconnect(): Harness {
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value && h.controller.linkState.value == LinkState.GOOD })
+        val track = TrackDetailsDto(id = JsonPrimitive("radio_detskoe_radio"), title = "Detskoe Radio", isRadio = true)
+        setCurrentQueue(h.controller, listOf(track), track)
+        h.player.currentTrackId.value = track.idString
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 5_000L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        assertTrue(awaitUntil { h.controller.field<Job?>("radioRetryJob")?.isActive == true })
+        return h
+    }
+
+    @Test
+    fun radioReconnectCannotTakeBackSoundAfterPermanentLoss() = runBlocking {
+        val h = radioWaitingToReconnect()
+        val policy = FocusPolicy(object : FocusPolicy.Actions {
+            override fun request() = android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            override fun abandon() = Unit
+            override fun wantsToPlay() = h.player.isPlaying.value || h.controller.isStarting.value
+            override fun hasPendingStart() = h.controller.hasPendingStartForFocusLoss()
+            override fun pause(cause: StopCause) {
+                h.controller.pauseForFocus(cause, silent = true)
+            }
+            override fun resume() = h.controller.play()
+            override fun duck(on: Boolean) = Unit
+        })
+        assertTrue(policy.requestBeforePlay())
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS)
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue("The failed station restarted after permanent loss", h.player.playCalls.isEmpty())
+        assertFalse(h.controller.hasPendingStartForFocusLoss())
+    }
+
+    @Test
+    fun radioReconnectStillRunsOnceWithoutAnInterruption() = runBlocking {
+        val h = radioWaitingToReconnect()
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(listOf("radio_detskoe_radio"), h.player.playCalls.map { it.trackId })
+        assertFalse(h.controller.hasPendingStartForFocusLoss())
+    }
+
+    @Test
+    fun radioReconnectIsNotAnIdleGapAndAUserPauseReleasesIt() = runBlocking {
+        val h = radioWaitingToReconnect()
+        val release = h.controller.field<CoroutineScope>("scope").launch {
+            h.controller.awaitRadioReconnect()
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(900, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertFalse(release.isCompleted)
+        assertTrue(h.controller.radioReconnectPending)
+        h.controller.pause()
+        shadowOf(Looper.getMainLooper()).idleFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(release.isCompleted)
+        assertFalse(h.controller.radioReconnectPending)
+        assertTrue(h.player.playCalls.isEmpty())
+    }
+
+    @Test
+    fun radioReconnectExplicitPlayConsumesTheRetryOnce() = runBlocking {
+        val h = radioWaitingToReconnect()
+        shadowOf(Looper.getMainLooper()).idleFor(900, java.util.concurrent.TimeUnit.MILLISECONDS)
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        assertFalse(h.controller.radioReconnectPending)
+        shadowOf(Looper.getMainLooper()).idleFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(1, h.player.playCalls.size)
     }
 
     @Test

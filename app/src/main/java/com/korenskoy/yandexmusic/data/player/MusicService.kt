@@ -157,7 +157,7 @@ class MusicService : MediaLibraryService() {
             return false
         }
 
-        override fun wantsToPlay(): Boolean = playerRepository.isPlaying.value || playbackController.isStarting.value
+        override fun wantsToPlay(): Boolean = hasPlaybackIntent()
         override fun hasPendingStart(): Boolean = playbackController.hasPendingStartForFocusLoss()
         override fun wasRecentlyInterruptedByOutput(): Boolean = journal.lastPause()?.let {
             it.cause == StopCause.OUTPUT_GONE && (System.currentTimeMillis() - it.atMs) <= 4_000L
@@ -414,6 +414,8 @@ class MusicService : MediaLibraryService() {
                     } else {
                         focusAbandonJob = serviceScope.launch {
                             delay(600L)
+                            // Stay subscribed to LOSS through the bounded radio backoff. Never request focus here.
+                            playbackController.awaitRadioReconnect()
                             if (!MusicServiceFocusRules.shouldHoldFocus(playerRepository.isPlaying.value, playbackController.isStarting.value)) {
                                 focus.onWantsToPlay(false)
                             }
@@ -721,12 +723,14 @@ class MusicService : MediaLibraryService() {
         promiseWatchHandler.postDelayed({ watchThePromise(startId, deadline) }, PROMISE_STEP_MS)
     }
 
+    private fun hasPlaybackIntent(): Boolean =
+        playerRepository.isPlaying.value || playbackController.isStarting.value || playbackController.radioReconnectPending
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         playbackController.persistNow()
-        val activePlayback = playerRepository.isPlaying.value || playbackController.isStarting.value
         val awaitingFocus = focus.resumeOnGain || focus.lostForAWhile
         val startPending = promiseForegroundActive || resumptionPending || backgroundStartPending
-        if (!activePlayback && !awaitingFocus && !startPending) {
+        if (!hasPlaybackIntent() && !awaitingFocus && !startPending) {
             // Paused with no pending resumption: stop service while keeping saved session on disk.
             if (latestStartId > 0) stopSelfResult(latestStartId) else stopSelf()
         }
@@ -768,6 +772,7 @@ class MusicService : MediaLibraryService() {
         diagnostics?.signal(FocusEvent.SERVICE_END)
         diagnostics = null
         traceStart("destroyed")
+        playbackController.cancelRadioReconnect()
         if (muteObserverRegistered) unregisterReceiver(muteObserver)
         playbackController.mediaMute.cancelResume()
         playbackController.onMediaMute(false)
