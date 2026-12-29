@@ -280,14 +280,14 @@ class LocalMusicInstrumentedTest {
             instrumentation.runOnMainSync { vm.playTrack(catalogue.idString, listOf(catalogue)) }
             assertPlaysAudibly(queue.first().id)
             instrumentation.runOnMainSync { vm.setPlayingByVoice(false) }
-            repeat(4) {
-                if (!device.hasObject(By.text("История прослушивания"))) {
-                    device.pressBack()
-                    Thread.sleep(500)
-                }
+            // The local page is nested under Downloads. A blind third Back exits the library.
+            device.pressBack()
+            check(device.wait(Until.hasObject(By.text(context.getString(R.string.library_downloaded))), 5000)) {
+                "Back from local music did not reach Downloads"
             }
-            val row = device.wait(Until.findObject(By.text("История прослушивания")), 5000)
-            requireNotNull(row).click()
+            device.pressBack()
+            val row = device.wait(Until.findObject(By.text(context.getString(R.string.listen_history))), 5000)
+            checkNotNull(row) { "Back from Downloads did not reveal listening history" }.click()
             check(device.wait(Until.hasObject(By.text("Поиск по истории")), 5000))
             val title = device.wait(Until.findObject(By.text("Кукушка")), 5000)
             requireNotNull(title).click()
