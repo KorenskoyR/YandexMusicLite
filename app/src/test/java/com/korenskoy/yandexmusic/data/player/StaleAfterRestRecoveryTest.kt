@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.player
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Looper
@@ -27,6 +28,7 @@ import com.korenskoy.yandexmusic.data.repository.RadioRepository
 import com.korenskoy.yandexmusic.data.reserve.ProtectedCacheWindow
 import com.korenskoy.yandexmusic.data.reserve.ReserveEntry
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
+import com.korenskoy.yandexmusic.data.start.DeviceWake
 import com.korenskoy.yandexmusic.data.wave.WaveHistoryStore
 import com.korenskoy.yandexmusic.data.wave.WaveTuningStore
 import com.korenskoy.yandexmusic.domain.model.UserAccount
@@ -961,6 +963,143 @@ class StaleAfterRestRecoveryTest {
         h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 5_000L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
         assertTrue(awaitUntil { h.controller.field<Job?>("radioRetryJob")?.isActive == true })
         return h
+    }
+
+    private fun sleepAndWake(h: Harness) {
+        val bridge = h.controller.field<AudioFocusBridge>("audioFocusBridge")
+        val wake = DeviceWake(context, { h.controller }, fakeSettings(0), bridge, { 5_000L }) { _, _ ->
+            error("A short sleep should not trigger automatic startup")
+        }
+        wake.dispatchForTest(Intent("com.dudu.acc.off"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(bridge.headUnitAsleep)
+        wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_ON))
+        assertFalse(bridge.headUnitAsleep)
+    }
+
+    @Test
+    fun lateRadioFailureCannotUndoALongLivedPause() = runBlocking {
+        val h = radioWaitingToReconnect()
+        h.controller.pause()
+        assertFalse(h.controller.radioReconnectPending)
+        val track = requireNotNull(h.controller.currentTrack.value)
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("Paused station rearmed a retry", h.controller.radioReconnectPending)
+        h.controller.play()
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 0L, "RESUME_IDLE"))
+        assertTrue(awaitUntil { h.controller.radioReconnectPending })
+    }
+
+    @Test
+    fun phoneScreenOffDoesNotCancelBackgroundRadioRetry() = runBlocking {
+        val h = radioWaitingToReconnect()
+        val bridge = h.controller.field<AudioFocusBridge>("audioFocusBridge")
+        val wake = DeviceWake(context, { h.controller }, fakeSettings(0), bridge, { 5_000L }) { _, _ ->
+            error("Screen off is not a startup signal")
+        }
+        wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_OFF))
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(bridge.headUnitAsleep)
+        assertEquals(listOf("radio_detskoe_radio"), h.player.playCalls.map { it.trackId })
+    }
+
+    @Test
+    fun radioReconnectCannotStartUnderMuteAndUnmutesOnce() = runBlocking {
+        val h = radioWaitingToReconnect()
+        h.controller.onMediaMute(true)
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue("Radio reopened while muted", h.player.playCalls.isEmpty())
+        assertFalse(h.controller.radioReconnectPending)
+        h.controller.onMediaMute(false)
+        h.controller.onMediaMute(false)
+        assertEquals(1, h.player.resumes + h.player.playCalls.size)
+    }
+
+    @Test
+    fun shortHeadUnitSleepCancelsRadioRetry() = runBlocking {
+        val h = radioWaitingToReconnect()
+        sleepAndWake(h)
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue("Old radio retry survived ignition off/on", h.player.playCalls.isEmpty())
+        assertFalse(h.controller.hasPendingStartForFocusLoss())
+    }
+
+    private suspend fun waitingForNetwork(next: Boolean): Harness {
+        val h = finiteQueueAt(5_000L)
+        val track = requireNotNull(h.controller.currentTrack.value)
+        val upcoming = TrackDetailsDto(id = JsonPrimitive("local_next"), title = "Next", localUri = "file:///next.mp3")
+        setCurrentQueue(h.controller, listOf(track, upcoming), track)
+        h.player.isPlaying.value = false
+        h.controller.field<MutableStateFlow<LinkState>>("_linkState").value = LinkState.WEAK
+        shadowOf(Looper.getMainLooper()).idle()
+        h.controller.setField("waitingForConnection", true)
+        h.controller.setField("waitingForNext", next)
+        return h
+    }
+
+    private fun reconnect(h: Harness) {
+        h.controller.field<MutableStateFlow<LinkState>>("_linkState").value = LinkState.GOOD
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun unmuteAfterReconnectionAdvancesToWaitingTrackExactlyOnce() = runBlocking {
+        val h = waitingForNetwork(next = true)
+        h.controller.onMediaMute(true)
+        reconnect(h)
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(0, h.player.resumes)
+        h.controller.onMediaMute(false)
+        h.controller.onMediaMute(false)
+        assertTrue("Lost the pending next track", awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(listOf("local_next"), h.player.playCalls.map { it.trackId })
+        assertEquals(0, h.player.resumes)
+    }
+
+    @Test
+    fun unmuteBeforeReconnectionPreservesTheWaitForThisItem() = runBlocking {
+        val h = waitingForNetwork(next = false)
+        h.controller.onMediaMute(true)
+        h.controller.onMediaMute(false)
+        assertTrue(h.controller.waitingForNetwork)
+        assertEquals(0, h.player.resumes)
+        reconnect(h)
+        assertEquals(1, h.player.resumes)
+        assertTrue(h.player.playCalls.isEmpty())
+    }
+
+    @Test
+    fun explicitPauseWhileMutedCancelsNetworkReturn() = runBlocking {
+        val h = waitingForNetwork(next = true)
+        h.controller.onMediaMute(true)
+        h.controller.pause()
+        reconnect(h)
+        h.controller.onMediaMute(false)
+        assertFalse(h.controller.waitingForNetwork)
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(0, h.player.resumes)
+    }
+
+    @Test
+    fun shortHeadUnitSleepCancelsOfflineReturn() = runBlocking {
+        val h = waitingForNetwork(next = true)
+        sleepAndWake(h)
+        assertFalse("Network recovery survived ignition off/on", h.controller.waitingForNetwork)
+        assertFalse(h.controller.field<Boolean>("waitingForNext"))
+    }
+
+    @Test
+    fun unmuteAfterHeadUnitSleepDoesNotWakeTheOldSession() = runBlocking {
+        val h = finiteQueueAt(5_000L)
+        h.player.isPlaying.value = true
+        h.controller.onMediaMute(true)
+        assertFalse(h.player.isPlaying.value)
+        val starts = h.player.resumes + h.player.playCalls.size
+        sleepAndWake(h)
+        h.controller.onMediaMute(false)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Unmute restarted a session after ignition off", starts, h.player.resumes + h.player.playCalls.size)
     }
 
     @Test

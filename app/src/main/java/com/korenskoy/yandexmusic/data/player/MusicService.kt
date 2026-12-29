@@ -157,7 +157,7 @@ class MusicService : MediaLibraryService() {
             return false
         }
 
-        override fun wantsToPlay(): Boolean = hasPlaybackIntent()
+        override fun wantsToPlay(): Boolean = playbackController.hasPlaybackIntent()
         override fun hasPendingStart(): Boolean = playbackController.hasPendingStartForFocusLoss()
         override fun wasRecentlyInterruptedByOutput(): Boolean = journal.lastPause()?.let {
             it.cause == StopCause.OUTPUT_GONE && (System.currentTimeMillis() - it.atMs) <= 4_000L
@@ -723,14 +723,11 @@ class MusicService : MediaLibraryService() {
         promiseWatchHandler.postDelayed({ watchThePromise(startId, deadline) }, PROMISE_STEP_MS)
     }
 
-    private fun hasPlaybackIntent(): Boolean =
-        playerRepository.isPlaying.value || playbackController.isStarting.value || playbackController.radioReconnectPending
-
     override fun onTaskRemoved(rootIntent: Intent?) {
         playbackController.persistNow()
         val awaitingFocus = focus.resumeOnGain || focus.lostForAWhile
         val startPending = promiseForegroundActive || resumptionPending || backgroundStartPending
-        if (!hasPlaybackIntent() && !awaitingFocus && !startPending) {
+        if (!playbackController.hasPlaybackIntent() && !awaitingFocus && !startPending) {
             // Paused with no pending resumption: stop service while keeping saved session on disk.
             if (latestStartId > 0) stopSelfResult(latestStartId) else stopSelf()
         }

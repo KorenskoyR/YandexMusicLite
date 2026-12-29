@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic
 
+import android.content.Intent
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -13,6 +15,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.player.AudioFocusBridge
 import com.korenskoy.yandexmusic.data.player.JournalStore
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
@@ -284,6 +287,39 @@ class PlaybackLabInstrumentedTest {
         progress()
     }
 
+    private fun interruptRetryOnDevice(case: String) {
+        val audio = checkNotNull(context.getSystemService(AudioManager::class.java))
+        val mute = case == "radioMute"
+        check(!audio.isStreamMute(AudioManager.STREAM_MUSIC))
+        try {
+            if (mute) {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                waitFor("music stream muted", 600) { audio.isStreamMute(AudioManager.STREAM_MUSIC) }
+            } else {
+                val wake = (context.applicationContext as YandexMusicApp).deviceWake.get()
+                instrumentation.runOnMainSync {
+                    val bridge = field<AudioFocusBridge>(controller, "audioFocusBridge")
+                    wake.dispatchForTest(Intent("com.dudu.acc.off"))
+                    check(bridge.headUnitAsleep)
+                    wake.dispatchForTest(Intent(Intent.ACTION_SCREEN_ON))
+                    check(!bridge.headUnitAsleep)
+                }
+            }
+            // Cross the original retry deadline, including the case of a slow first buffer.
+            val until = SystemClock.elapsedRealtime() + 2_500
+            do {
+                Thread.sleep(100)
+                check(!repo.isPlaying.value && !controller.isStarting.value) { "Radio restarted during $case" }
+            } while (SystemClock.elapsedRealtime() < until)
+            var pending = true
+            instrumentation.runOnMainSync { pending = controller.radioReconnectPending }
+            check(!pending) { "Radio retry survived $case" }
+        } finally {
+            if (mute) audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+        if (!mute) instrumentation.runOnMainSync { controller.play() }
+    }
+
     /** Fail only the current item. The next open uses the unmodified station and a real audio focus owner. */
     private fun interruptRadioRetry(case: String) {
         val token = UUID.randomUUID().toString().replace("-", "")
@@ -305,7 +341,9 @@ class PlaybackLabInstrumentedTest {
         val errorAt = SystemClock.elapsedRealtime()
         Thread.sleep(720)
         check(pending()) { "Retry already over before focus probe" }
-        if (case != "radioRetry") {
+        if (case == "radioMute" || case == "radioSleep") {
+            interruptRetryOnDevice(case)
+        } else if (case != "radioRetry") {
             val mode = if (case == "radioLoss") "media" else "transient"
             val launch = shell("am start -W -n $probe --es mode $mode --es token $token --ei holdMs 3700")
             check("Error" !in launch)
@@ -399,7 +437,7 @@ class PlaybackLabInstrumentedTest {
         assumeTrue("requires a dedicated lab emulator", args.getString("ymlLab") == "disposable")
         check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         val id = requireNotNull(args.getString("ymlCase"))
-        if (id in setOf("backgroundRadio", "radioLoss", "radioTransient", "radioRetry")) return backgroundRadio(id)
+        if (id in setOf("backgroundRadio", "radioLoss", "radioTransient", "radioRetry", "radioMute", "radioSleep")) return backgroundRadio(id)
         val runId = requireNotNull(args.getString("ymlRun"))
         val trace = if (args.getString("ymlFocusTrace") == "verify") {
             require(id in setOf("twoCalls", "manual", "media", "assistant", "nav")) { "Unsupported focus trace case" }

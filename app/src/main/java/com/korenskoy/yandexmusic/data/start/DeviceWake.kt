@@ -22,7 +22,6 @@ import android.content.res.Configuration
 import android.app.UiModeManager
 import com.korenskoy.yandexmusic.data.player.AudioFocusBridge
 import com.korenskoy.yandexmusic.data.player.PlaybackController
-import com.korenskoy.yandexmusic.data.player.StopCause
 import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -154,10 +153,7 @@ class DeviceWake internal constructor(
     }
 
     private fun pauseAndReleaseForSleep(detail: String) {
-        val controller = playbackController.get()
-        if (controller.isPlaying.value || controller.isStarting.value) {
-            controller.pause(StopCause.USER_DEVICE, detail)
-        }
+        playbackController.get().pauseForHeadUnitSleep(detail)
         audioFocusBridge.releaseFocusAndSessionNow()
     }
 

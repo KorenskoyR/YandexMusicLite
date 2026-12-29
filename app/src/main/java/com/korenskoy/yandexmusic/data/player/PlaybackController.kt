@@ -703,17 +703,43 @@ class PlaybackController @Inject constructor(
     /** Incremented on every explicit start/stop so stale async callbacks can tell they were superseded. */
     private var startRequestId = 0L
 
+    // A buffered item can still fail after Pause. Only a new start or resume may recover it.
+    private var playerPausedByController = false
+
+    /** Main thread. A retry is still a playback request even when ExoPlayer is idle. */
+    internal fun hasPlaybackIntent(): Boolean =
+        playerRepository.isPlaying.value || _isStarting.value || radioReconnectPending
+
+    internal fun pauseForHeadUnitSleep(detail: String) {
+        mediaMute.cancelResume()
+        if (hasPlaybackIntent() || hasPendingStartForFocusLoss()) {
+            pause(StopCause.USER_DEVICE, detail)
+        } else {
+            // The player can report its error just before the retry is scheduled.
+            playerPausedByController = true
+        }
+    }
+
     internal fun onMediaMute(muted: Boolean, frame: FocusFrame? = null) {
         if (muted != mediaMute.muted) {
             journal.focusTrace.signal(if (muted) FocusEvent.MUTE else FocusEvent.UNMUTE, frame)
         }
+        val waitForLink = waitingForConnection
+        val advance = waitingForNext
         mediaMute.changed(
             value = muted,
-            active = playerRepository.isPlaying.value || _isStarting.value,
+            active = hasPlaybackIntent() || waitForLink,
             interrupted = audioFocusBridge.isCallActive() || audioFocusBridge.headUnitAsleep,
             revision = { startRequestId },
             pause = { pause(StopCause.USER_DEVICE, "Mute", silent = true) },
-            resume = { if (currentPlaybackAllowed() && _currentTrack.value != null) play() }
+            resume = resume@{
+                if (!currentPlaybackAllowed() || _currentTrack.value == null) return@resume
+                if (waitForLink) {
+                    waitingForConnection = true
+                    waitingForNext = advance
+                    resumeIfConnected()
+                } else play()
+            }
         )
     }
     internal val waitingForNetwork: Boolean get() = waitingForConnection
@@ -756,7 +782,9 @@ class PlaybackController @Inject constructor(
         playerRepository.prepareNextTrackEvent.onEach { prepareNextTrackInQueue() }.launchIn(scope)
         playerRepository.skipNextEvent.onEach { playNext() }.launchIn(scope)
         playerRepository.skipPrevEvent.onEach { playPrev() }.launchIn(scope)
-        playerRepository.playbackErrorEvent.onEach { onPlaybackFailure(it) }.launchIn(scope)
+        playerRepository.playbackErrorEvent.onEach {
+            if (!playerPausedByController && !mediaMute.muted) onPlaybackFailure(it)
+        }.launchIn(scope)
         combine(settingsRepository.crossfadeSeconds, currentTrack, PlaybackQueue::crossfadeMs)
             .distinctUntilChanged()
             .onEach { playerRepository.setCrossfadeDuration(it) }
@@ -1369,6 +1397,8 @@ class PlaybackController @Inject constructor(
             val rested = afterRest.staleFor()
             if (rested == null) {
                 if (!audioFocusBridge.ensureFocusBeforePlay()) return
+                // resume() may synchronously report RESUME_IDLE for a stream lost during pause.
+                playerPausedByController = false
                 if (playerRepository.resume()) {
                     afterRest.onPlaying()
                     return
@@ -1418,6 +1448,7 @@ class PlaybackController @Inject constructor(
         pauseInternal(cause, detail, emitListenerPause = false, silent = silent)
 
     private fun pauseInternal(cause: StopCause, detail: String?, emitListenerPause: Boolean, silent: Boolean): PlaybackJournal.PauseTicket {
+        playerPausedByController = true
         spokenStart?.cancel()
         tracker.flush()
         waitingForNext = false
@@ -2450,6 +2481,7 @@ class PlaybackController @Inject constructor(
         if (emitStarted && _currentSource.value == PlaylistSource.VIBE && track.isStreamed) {
             sendRotorFeedback(RotorFeedback.TRACK_STARTED, track)
         }
+        playerPausedByController = false
         playerRepository.playTrack(
             track.idString,
             url,
@@ -2600,6 +2632,7 @@ class PlaybackController @Inject constructor(
             _isStarting.value = false
             return
         }
+        playerPausedByController = false
         playerRepository.playTrack(track.idString, uri, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), crossfade, startPositionMs, track.albums.firstOrNull()?.title)
     }
 
@@ -3083,6 +3116,15 @@ class PlaybackController @Inject constructor(
         ).joinToString(" · "))
     }
 
+    private fun resumeIfConnected() {
+        if (!waitingForConnection || _linkState.value != LinkState.GOOD) return
+        waitingForConnection = false
+        if (waitingForNext) {
+            waitingForNext = false
+            playNext(isAuto = true, sendFeedback = false)
+        } else play()
+    }
+
     private fun watchTheLink() {
         networkMonitor.route.onEach { delivery.changeRoute(it) }.launchIn(scope)
         deliveryLevel.onEach { level ->
@@ -3120,13 +3162,7 @@ class PlaybackController @Inject constructor(
         }.launchIn(scope)
         scope.launch {
             _linkState.collectLatest { state ->
-                if (state == LinkState.GOOD && waitingForConnection) {
-                    waitingForConnection = false
-                    if (waitingForNext) {
-                        waitingForNext = false
-                        playNext(isAuto = true, sendFeedback = false)
-                    } else play()
-                }
+                if (state == LinkState.GOOD) resumeIfConnected()
                 val pendingReturn = returnPoint
                 if (state == LinkState.GOOD && pendingReturn?.source == PlaylistSource.VIBE) {
                     pendingReturn.waveSeed?.let { ensureTrackWaveStation(pendingReturn, it) }
