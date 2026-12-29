@@ -1425,7 +1425,7 @@ class PlaybackController @Inject constructor(
         // A start is already in flight (e.g. a second Play from a headset): don't restart it
         if (_isStarting.value) return
         val sameItem = playerRepository.currentTrackId.value == current.idString
-        if (current.isRadio && (radioReconnectPending || sameItem && playerRepository.activePlayerState.value.playbackState == Player.STATE_ENDED)) {
+        if (current.isRadio && needsRadioReconnect(sameItem)) {
             // A resumed live EOF needs a new connection. resume() on an ended item would select Next.
             cancelRadioReconnect()
             resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
@@ -3684,6 +3684,11 @@ class PlaybackController @Inject constructor(
                 playNext(sendFeedback = false)
             }
         }
+    }
+
+    private fun needsRadioReconnect(sameItem: Boolean): Boolean {
+        if (radioReconnectPending) return true
+        return sameItem && playerRepository.activePlayerState.value.playbackState == Player.STATE_ENDED
     }
 
     private fun scheduleRadioReconnect(current: TrackDetailsDto) {
