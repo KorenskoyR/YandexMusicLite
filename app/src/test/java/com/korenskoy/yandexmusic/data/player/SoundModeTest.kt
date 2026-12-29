@@ -10,7 +10,7 @@ import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.data.network.YandexMusicApi
 import com.korenskoy.yandexmusic.data.repository.SettingsRepositoryImpl
-import com.korenskoy.yandexmusic.data.repository.dataStore
+import com.korenskoy.yandexmusic.data.settings.SettingsStoreRule
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -33,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,6 +48,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class SoundModeTest {
+    @get:Rule val preferences = SettingsStoreRule()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
     private val requested = mutableListOf<String>()
@@ -104,12 +107,12 @@ class SoundModeTest {
     }
 
     private suspend fun codecSettings(excludeAac: Boolean): SettingsRepositoryImpl {
-        context.dataStore.edit {
+        preferences.store.edit {
             it.clear()
             it[booleanPreferencesKey("u_default__compatible_sound")] = true
             it[booleanPreferencesKey("u_default__exclude_aac")] = excludeAac
         }
-        return SettingsRepositoryImpl(context)
+        return SettingsRepositoryImpl(preferences.store)
     }
 
     @Test
@@ -122,7 +125,7 @@ class SoundModeTest {
             {"codec":"mp3","bitrateInKbps":320,"preview":true,"downloadInfoUrl":"https://storage.example/preview"}
         ]}"""
         val settings = codecSettings(excludeAac = true)
-        val mode = SoundMode(settings).loaded(true)
+        val mode = SoundMode(settings, preferences.scope).loaded(true)
         val mgr = manager(mode)
         for (quality in SoundQuality.entries) {
             settings.setSoundQuality(quality)
@@ -144,7 +147,7 @@ class SoundModeTest {
     fun codecFiltersNeverReviveARejectedWarmUrlOrMirror() = runBlocking {
         val settings = codecSettings(excludeAac = false)
         settings.setSoundQuality(SoundQuality.ECONOMY)
-        val mode = SoundMode(settings).loaded(true)
+        val mode = SoundMode(settings, preferences.scope).loaded(true)
         withTimeout(2_000) { mode.quality.first { it == SoundQuality.ECONOMY } }
         val mgr = manager(mode)
         val old = requireNotNull(mgr.getOrFetchUrl("cached"))
@@ -164,7 +167,7 @@ class SoundModeTest {
     fun lateAacUrlCannotOverwriteNewMp3ResolutionOrMirrors() = runBlocking {
         val settings = codecSettings(excludeAac = false)
         settings.setSoundQuality(SoundQuality.ECONOMY)
-        val mode = SoundMode(settings).loaded(true)
+        val mode = SoundMode(settings, preferences.scope).loaded(true)
         withTimeout(2_000) { mode.quality.first { it == SoundQuality.ECONOMY } }
         val preload = manager(mode)
         val started = CompletableDeferred<Unit>()
@@ -195,7 +198,7 @@ class SoundModeTest {
     fun selectedPolicyAppliesToAacDocumentsBeforeTheQuickFlowLoads() = runBlocking {
         val settings = codecSettings(excludeAac = true)
         settings.setCompatibleSound(false)
-        val mode = SoundMode(settings)
+        val mode = SoundMode(settings, preferences.scope)
         val downloads = saved("910", "AAC-MP4:256")
         val preload = TrackPreloadManager(api, downloads, client, NoAuth, mode, { false })
         assertNull(preload.selectedPlayableUri("910"))
@@ -266,7 +269,7 @@ class SoundModeTest {
             {"codec":"aac","bitrateInKbps":96,"downloadInfoUrl":"https://storage.example/aac"}
         ]}"""
         onOffers = { online.set(false) }
-        val preload = TrackPreloadManager(api, TrackDownloadManager(context, client), client, NoAuth, SoundMode(settings).loaded(true), online::get)
+        val preload = TrackPreloadManager(api, TrackDownloadManager(context, client), client, NoAuth, SoundMode(settings, preferences.scope).loaded(true), online::get)
         assertNull(preload.getOrFetchUrl("network-lost"))
         assertFalse(preload.noCompatibleStream("network-lost"))
         online.set(true)

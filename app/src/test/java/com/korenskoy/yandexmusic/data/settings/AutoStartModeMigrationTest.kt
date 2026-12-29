@@ -1,13 +1,10 @@
 package com.korenskoy.yandexmusic.data.settings
 
 import android.app.Application
-import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.test.core.app.ApplicationProvider
 import com.korenskoy.yandexmusic.data.repository.SettingsRepositoryImpl
-import com.korenskoy.yandexmusic.data.repository.dataStore
 import com.korenskoy.yandexmusic.domain.model.AutoStartMode
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
@@ -21,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -29,8 +27,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class AutoStartModeMigrationTest {
+    @get:Rule val preferences = SettingsStoreRule()
 
-    private val context: Context = ApplicationProvider.getApplicationContext()
 
     private class FakeAuth(initial: UserAccount?) : AuthRepository {
         private val active = MutableStateFlow(initial)
@@ -58,7 +56,7 @@ class AutoStartModeMigrationTest {
 
     @Before
     fun clearStore() = runBlocking {
-        context.dataStore.edit { it.clear() }
+        preferences.store.edit { it.clear() }
         Unit
     }
 
@@ -66,13 +64,13 @@ class AutoStartModeMigrationTest {
     fun legacyPrefixedTrueMigratesToForegroundAndFalseToOff() = runBlocking {
         val accTrue = UserAccount(uid = "101", token = "t1", hasPlus = true, plusCheckedAt = 1L)
         val accFalse = UserAccount(uid = "202", token = "t2", hasPlus = true, plusCheckedAt = 1L)
-        context.dataStore.edit {
+        preferences.store.edit {
             it[booleanPreferencesKey("profile_migration_done_v1173")] = true
             it[booleanPreferencesKey("u_101__auto_start_with_device")] = true
             it[booleanPreferencesKey("u_202__auto_start_with_device")] = false
         }
         val auth = FakeAuth(accTrue)
-        val repo = SettingsRepositoryImpl(context, auth)
+        val repo = SettingsRepositoryImpl(preferences.store, auth)
 
         assertEquals(AutoStartMode.FOREGROUND, repo.autoStartMode.first())
         assertTrue(repo.autoStartWithDevice.first())
@@ -84,22 +82,22 @@ class AutoStartModeMigrationTest {
 
     @Test
     fun unprefixedLegacyBooleanMigratesOnceIntoFirstProfile() = runBlocking {
-        context.dataStore.edit {
+        preferences.store.edit {
             it[booleanPreferencesKey("auto_start_with_device")] = true
         }
         val acc = UserAccount(uid = "303", token = "t3", hasPlus = true, plusCheckedAt = 1L)
-        val repo = SettingsRepositoryImpl(context, FakeAuth(acc))
+        val repo = SettingsRepositoryImpl(preferences.store, FakeAuth(acc))
 
         assertEquals(AutoStartMode.FOREGROUND, repo.autoStartMode.first())
         assertTrue(repo.autoStartWithDevice.first())
-        val stored = context.dataStore.data.first()
+        val stored = preferences.store.data.first()
         assertEquals(AutoStartMode.FOREGROUND.name, stored[stringPreferencesKey("u_303__auto_start_mode")])
     }
 
     @Test
     fun setAutoStartModeAndLegacyBooleanStaySynchronized() = runBlocking {
         val acc = UserAccount(uid = "404", token = "t4", hasPlus = true, plusCheckedAt = 1L)
-        val repo = SettingsRepositoryImpl(context, FakeAuth(acc))
+        val repo = SettingsRepositoryImpl(preferences.store, FakeAuth(acc))
 
         assertEquals(AutoStartMode.OFF, repo.autoStartMode.first())
         assertFalse(repo.autoStartWithDevice.first())
@@ -130,7 +128,7 @@ class AutoStartModeMigrationTest {
         val temp = UserAccount(uid = "temp_1", token = "t5", hasPlus = true, plusCheckedAt = 1L)
         val real = UserAccount(uid = "505", token = "t5", hasPlus = true, plusCheckedAt = 1L)
         val auth = FakeAuth(temp)
-        val repo = SettingsRepositoryImpl(context, auth)
+        val repo = SettingsRepositoryImpl(preferences.store, auth)
 
         repo.setAutoStartMode(AutoStartMode.BACKGROUND_IDLE)
         repo.migrateProfile("temp_1", "505")
@@ -143,12 +141,12 @@ class AutoStartModeMigrationTest {
     @Test
     fun unknownStoredValueFallsBackToLegacyFlag() = runBlocking {
         val acc = UserAccount(uid = "606", token = "t6", hasPlus = true, plusCheckedAt = 1L)
-        context.dataStore.edit {
+        preferences.store.edit {
             it[booleanPreferencesKey("profile_migration_done_v1173")] = true
             it[stringPreferencesKey("u_606__auto_start_mode")] = "NON_EXISTENT"
             it[booleanPreferencesKey("u_606__auto_start_with_device")] = true
         }
-        val repo = SettingsRepositoryImpl(context, FakeAuth(acc))
+        val repo = SettingsRepositoryImpl(preferences.store, FakeAuth(acc))
         assertEquals(AutoStartMode.FOREGROUND, repo.autoStartMode.first())
     }
 }

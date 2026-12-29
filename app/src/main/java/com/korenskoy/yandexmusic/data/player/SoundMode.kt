@@ -38,7 +38,8 @@ class SoundMode(
     private val save: suspend (Boolean) -> Unit,
     hasFlacDecoder: () -> Boolean,
     private val qualityChoice: Flow<SoundQuality>,
-    choices: Flow<CodecPreferences> = chosen.map { CodecPreferences(it) }
+    choices: Flow<CodecPreferences> = chosen.map { CodecPreferences(it) },
+    scope: CoroutineScope = soundScope()
 ) {
     constructor(chosen: Flow<Boolean?>, save: suspend (Boolean) -> Unit, hasFlacDecoder: () -> Boolean) :
         this(chosen, save, kotlinx.coroutines.flow.flowOf(false), hasFlacDecoder)
@@ -47,12 +48,13 @@ class SoundMode(
         this(chosen, save, hasFlacDecoder, economyChoice.map { if (it) SoundQuality.ECONOMY else SoundQuality.EXCELLENT })
 
     @Inject
-    constructor(settings: SettingsRepository) : this(
+    constructor(settings: SettingsRepository) : this(settings, soundScope())
+
+    internal constructor(settings: SettingsRepository, scope: CoroutineScope) : this(
         settings.compatibleSound, settings::setCompatibleSound, ::deviceHasFlacDecoder,
-        settings.soundQuality, settings.codecPreferences
+        settings.soundQuality, settings.codecPreferences, scope
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val quality: StateFlow<SoundQuality> = qualityChoice.stateIn(scope, SharingStarted.Eagerly, SoundQuality.AUTO)
     val economy = quality.map { it == SoundQuality.ECONOMY }.stateIn(scope, SharingStarted.Eagerly, false)
     suspend fun selectedQuality(): SoundQuality = qualityChoice.first()
@@ -77,6 +79,8 @@ class SoundMode(
         compatible.first { it == enabled }
     }
 }
+
+private fun soundScope() = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
 /** A device that cannot answer keeps playing as it did. */
 internal fun deviceHasFlacDecoder(): Boolean = runCatching {

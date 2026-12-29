@@ -39,10 +39,12 @@ import kotlinx.coroutines.sync.withLock
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class SettingsRepositoryImpl(
-    private val context: Context,
+class SettingsRepositoryImpl internal constructor(
+    private val store: DataStore<Preferences>,
     private val authRepository: AuthRepository? = null
 ) : SettingsRepository {
+    constructor(context: Context, authRepository: AuthRepository? = null) : this(context.dataStore, authRepository)
+
 
     private val migrationMutex = Mutex()
     @Volatile
@@ -65,7 +67,7 @@ class SettingsRepositoryImpl(
         if (soundMigrationChecked) return
         migrationMutex.withLock {
             if (soundMigrationChecked) return
-            context.dataStore.edit { prefs ->
+            store.edit { prefs ->
                 if (prefs[SOUND_MIGRATED_KEY] == true) return@edit
                 val prefixes = mutableSetOf<String>()
                 if (prefs[MIGRATED_KEY] == true) {
@@ -95,18 +97,18 @@ class SettingsRepositoryImpl(
     private suspend fun ensureMigrated(uid: String) {
         migrateSoundChoices()
         if (!UserAccount.isRealUid(uid) || legacyMigrationChecked) return
-        val prefs = context.dataStore.data.first()
+        val prefs = store.data.first()
         if (prefs[MIGRATED_KEY] == true) {
             legacyMigrationChecked = true
             return
         }
         migrationMutex.withLock {
-            val latest = context.dataStore.data.first()
+            val latest = store.data.first()
             if (latest[MIGRATED_KEY] == true) {
                 legacyMigrationChecked = true
                 return@withLock
             }
-            context.dataStore.edit { editable ->
+            store.edit { editable ->
                 if (editable[MIGRATED_KEY] == true) return@edit
                 val prefix = profilePrefix(uid)
                 val legacyDark = editable[booleanPreferencesKey("dark_theme")]
@@ -165,21 +167,21 @@ class SettingsRepositoryImpl(
         activeUidFlow.flatMapLatest { uid ->
             ensureMigrated(uid)
             val prefix = profilePrefix(uid)
-            context.dataStore.data.map { prefs -> reader(prefs, prefix) }
+            store.data.map { prefs -> reader(prefs, prefix) }
         }
 
     private fun profileBool(name: String, default: Boolean): Pair<Flow<Boolean>, suspend (Boolean) -> Unit> =
         profileFlow { prefs, prefix -> prefs[booleanPreferencesKey(prefix + name)] ?: default } to { value ->
             val uid = currentUid()
             ensureMigrated(uid)
-            context.dataStore.edit { it[booleanPreferencesKey(profilePrefix(uid) + name)] = value }
+            store.edit { it[booleanPreferencesKey(profilePrefix(uid) + name)] = value }
         }
 
     private fun profileInt(name: String, default: Int, min: Int, max: Int): Pair<Flow<Int>, suspend (Int) -> Unit> =
         profileFlow { prefs, prefix -> (prefs[intPreferencesKey(prefix + name)] ?: default).coerceIn(min, max) } to { value ->
             val uid = currentUid()
             ensureMigrated(uid)
-            context.dataStore.edit { it[intPreferencesKey(profilePrefix(uid) + name)] = value.coerceIn(min, max) }
+            store.edit { it[intPreferencesKey(profilePrefix(uid) + name)] = value.coerceIn(min, max) }
         }
 
     private inline fun <reified E : Enum<E>> profileChoice(name: String, default: E): Pair<Flow<E>, suspend (E) -> Unit> =
@@ -189,12 +191,12 @@ class SettingsRepositoryImpl(
         } to { value ->
             val uid = currentUid()
             ensureMigrated(uid)
-            context.dataStore.edit { it[stringPreferencesKey(profilePrefix(uid) + name)] = value.name }
+            store.edit { it[stringPreferencesKey(profilePrefix(uid) + name)] = value.name }
         }
 
     private fun globalBool(name: String, default: Boolean): Pair<Flow<Boolean>, suspend (Boolean) -> Unit> {
         val key = booleanPreferencesKey(name)
-        return context.dataStore.data.map { it[key] ?: default } to { value -> context.dataStore.edit { it[key] = value } }
+        return store.data.map { it[key] ?: default } to { value -> store.edit { it[key] = value } }
     }
 
     // --- Profile-scoped settings ---
@@ -215,7 +217,7 @@ class SettingsRepositoryImpl(
         val uid = currentUid()
         ensureMigrated(uid)
         val clamped = megabytes.coerceAtLeast(0)
-        context.dataStore.edit { prefs -> prefs[intPreferencesKey(profilePrefix(uid) + "road_reserve_mb")] = clamped }
+        store.edit { prefs -> prefs[intPreferencesKey(profilePrefix(uid) + "road_reserve_mb")] = clamped }
     }
 
     private val crossfadePref = profileInt("crossfade_seconds", SettingsRepository.DEFAULT_CROSSFADE_SECONDS, 0, SettingsRepository.MAX_CROSSFADE_SECONDS)
@@ -238,7 +240,7 @@ class SettingsRepositoryImpl(
     override suspend fun setUiScaleManual(scale: Float) {
         val uid = currentUid()
         ensureMigrated(uid)
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[floatPreferencesKey(profilePrefix(uid) + "ui_scale_manual")] =
                 scale.coerceIn(SettingsRepository.MIN_UI_SCALE, SettingsRepository.MAX_UI_SCALE)
         }
@@ -252,7 +254,7 @@ class SettingsRepositoryImpl(
         val uid = currentUid()
         ensureMigrated(uid)
         val key = stringPreferencesKey(profilePrefix(uid) + SOUND_QUALITY)
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             if (enabled) prefs[key] = SoundQuality.ECONOMY.name
             else if (prefs[key] == SoundQuality.ECONOMY.name) prefs[key] = SoundQuality.EXCELLENT.name
         }
@@ -269,7 +271,7 @@ class SettingsRepositoryImpl(
     override val navigation = activeUidFlow.flatMapLatest { uid ->
         ensureMigrated(uid)
         val prefix = profilePrefix(uid)
-        context.dataStore.data.map { prefs ->
+        store.data.map { prefs ->
             com.korenskoy.yandexmusic.domain.repository.ProfileNavigation(
                 uid = uid,
                 carOnly = prefs[booleanPreferencesKey(prefix + "car_only_mode")] ?: false,
@@ -300,7 +302,7 @@ class SettingsRepositoryImpl(
     override suspend fun setCompatibleSound(enabled: Boolean) {
         val uid = currentUid()
         ensureMigrated(uid)
-        context.dataStore.edit { prefs -> prefs[booleanPreferencesKey(profilePrefix(uid) + "compatible_sound")] = enabled }
+        store.edit { prefs -> prefs[booleanPreferencesKey(profilePrefix(uid) + "compatible_sound")] = enabled }
     }
 
     private val startMusicPref = profileChoice("start_music", StartMusic.OFF)
@@ -318,7 +320,7 @@ class SettingsRepositoryImpl(
     override suspend fun setLastTab(route: String) {
         val uid = currentUid()
         ensureMigrated(uid)
-        context.dataStore.edit { it[stringPreferencesKey(profilePrefix(uid) + "last_tab")] = route }
+        store.edit { it[stringPreferencesKey(profilePrefix(uid) + "last_tab")] = route }
     }
 
     private val expandPlayerPref = profileBool("expand_player_on_play", false)
@@ -369,7 +371,7 @@ class SettingsRepositoryImpl(
         val uid = currentUid()
         ensureMigrated(uid)
         val prefix = profilePrefix(uid)
-        context.dataStore.edit { editable ->
+        store.edit { editable ->
             editable[stringPreferencesKey(prefix + "auto_start_mode")] = mode.name
             editable[booleanPreferencesKey(prefix + "auto_start_with_device")] = mode != AutoStartMode.OFF
         }
@@ -381,7 +383,7 @@ class SettingsRepositoryImpl(
         val uid = currentUid()
         ensureMigrated(uid)
         val prefix = profilePrefix(uid)
-        context.dataStore.edit { editable ->
+        store.edit { editable ->
             editable[booleanPreferencesKey(prefix + "auto_start_with_device")] = enabled
             val modeKey = stringPreferencesKey(prefix + "auto_start_mode")
             if (!enabled) {
@@ -469,7 +471,7 @@ class SettingsRepositoryImpl(
         ensureMigrated(uid)
         val prefix = profilePrefix(uid)
         val insets = value.clamped()
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             if (currentUid() != uid) return@edit
             prefs[intPreferencesKey(prefix + "safe_inset_left_dp")] = insets.left
             prefs[intPreferencesKey(prefix + "safe_inset_right_dp")] = insets.right
@@ -485,14 +487,14 @@ class SettingsRepositoryImpl(
     override suspend fun setPreferredGenres(genres: Set<String>) {
         val uid = currentUid()
         ensureMigrated(uid)
-        context.dataStore.edit { it[stringSetPreferencesKey(profilePrefix(uid) + "preferred_genres")] = genres }
+        store.edit { it[stringSetPreferencesKey(profilePrefix(uid) + "preferred_genres")] = genres }
     }
 
     override suspend fun clearProfileSettings(uid: String) {
         if (uid.isBlank()) return
         migrateSoundChoices()
         val prefix = profilePrefix(uid)
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             val keys = prefs.asMap().keys.filter { it.name.startsWith(prefix) }
             keys.forEach { prefs.remove(it) }
         }
@@ -504,7 +506,7 @@ class SettingsRepositoryImpl(
         ensureMigrated(newUid)
         val oldPrefix = profilePrefix(oldUid)
         val newPrefix = profilePrefix(newUid)
-        context.dataStore.edit { editable ->
+        store.edit { editable ->
             copyAndRemoveProfileKeys(editable, oldPrefix, newPrefix)
         }
     }
@@ -534,9 +536,9 @@ class SettingsRepositoryImpl(
     // --- Device-wide (shared) settings: physical SD / USB paths & app updates ---
 
     private val SKIPPED_UPDATE_KEY = stringPreferencesKey("skipped_update_version")
-    override val skippedUpdateVersion: Flow<String?> = context.dataStore.data.map { prefs -> prefs[SKIPPED_UPDATE_KEY] }
+    override val skippedUpdateVersion: Flow<String?> = store.data.map { prefs -> prefs[SKIPPED_UPDATE_KEY] }
     override suspend fun setSkippedUpdateVersion(version: String?) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             if (version == null) prefs.remove(SKIPPED_UPDATE_KEY) else prefs[SKIPPED_UPDATE_KEY] = version
         }
     }
@@ -558,15 +560,15 @@ class SettingsRepositoryImpl(
     override suspend fun setDownloadsOnUsb(enabled: Boolean) = usbPref.second(enabled)
 
     private val USB_FOLDER_KEY = stringPreferencesKey("usb_folder")
-    override val usbFolder: Flow<String?> = context.dataStore.data.map { it[USB_FOLDER_KEY] }
+    override val usbFolder: Flow<String?> = store.data.map { it[USB_FOLDER_KEY] }
     override suspend fun setUsbFolder(uri: String?) {
-        context.dataStore.edit { if (uri == null) it.remove(USB_FOLDER_KEY) else it[USB_FOLDER_KEY] = uri }
+        store.edit { if (uri == null) it.remove(USB_FOLDER_KEY) else it[USB_FOLDER_KEY] = uri }
     }
 
     private val CARD_ROOT_KEY = stringPreferencesKey("card_root")
-    override val cardRoot: Flow<String?> = context.dataStore.data.map { it[CARD_ROOT_KEY] }
+    override val cardRoot: Flow<String?> = store.data.map { it[CARD_ROOT_KEY] }
     override suspend fun setCardRoot(path: String?) {
-        context.dataStore.edit { if (path == null) it.remove(CARD_ROOT_KEY) else it[CARD_ROOT_KEY] = path }
+        store.edit { if (path == null) it.remove(CARD_ROOT_KEY) else it[CARD_ROOT_KEY] = path }
     }
 
     private companion object {
