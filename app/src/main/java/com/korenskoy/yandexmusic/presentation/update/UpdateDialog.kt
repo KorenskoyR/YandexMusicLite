@@ -88,11 +88,17 @@ fun UpdateDialog(
     onRetry: () -> Unit = {},
     onSaveFile: () -> Unit = {},
     permissionSettingsFailed: Boolean = false,
-    onCopyLink: () -> Unit = {}
+    onCopyLink: () -> Unit = {},
+    checked: Boolean = false,
+    manualPending: Boolean = false,
+    onOpenApk: () -> Unit = {}
 ) {
     val installFailed = installState is InstallState.Failed || installState == InstallState.NoAnswer
     val installing = installState == InstallState.Started || installState == InstallState.Confirming
-    val offerFile = downloadProgress >= 2f && (!hasInstallPermission || installFailed || failedBefore || permissionSettingsFailed)
+    val manualAvailable = checked && downloadProgress >= 2f && hasInstallPermission && !isSignatureMismatch
+    val waiting = manualAvailable && (installing || manualPending)
+    val offerFile = !installing && !manualPending && downloadProgress >= 2f &&
+        (!hasInstallPermission || installFailed || failedBefore || permissionSettingsFailed)
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
     AppDialog(
         onDismissRequest = onDismiss,
@@ -112,7 +118,7 @@ fun UpdateDialog(
         // The window never hides its buttons: the header stays on top, the buttons at the bottom, and what lies
         // between (the description, the size, the warnings) gives up its height and scrolls. Only on a screen too
         // short even for the header and the buttons does the whole window scroll.
-        val roomy = maxHeight >= if (offerFile) UpdateWindowMinHeightWithFallback else UpdateWindowMinHeight
+        val roomy = maxHeight >= if (offerFile || (manualAvailable && !waiting)) UpdateWindowMinHeightWithFallback else UpdateWindowMinHeight
         val showSkipHint = maxHeight >= UpdateWindowRoomForHint
         // A narrow window (a third of a phone, a free window) keeps its room for the words, not for the margins
         val margin = if (maxWidth < UpdateNarrowWindow) 10.dp else 24.dp
@@ -159,7 +165,7 @@ fun UpdateDialog(
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.update_dostupno_obnovlenie),
+                            text = stringResource(if (waiting) R.string.update_manual_title else R.string.update_dostupno_obnovlenie),
                             color = palette.textPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
@@ -207,46 +213,9 @@ fun UpdateDialog(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                Column(if (roomy) Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()) else Modifier) {
-                // Changelog Card
-                Text(
-                    text = stringResource(R.string.update_chto_novogo_v_etoy),
-                    color = palette.textPrimary.copy(alpha = 0.85f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.cardFill)
-                        .border(
-                            BorderStroke(1.dp, palette.cardBorder),
-                            RoundedCornerShape(16.dp)
-                        )
-                        .padding(14.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        text = updateInfo.changelog,
-                        color = palette.textPrimary.copy(alpha = 0.78f),
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp
-                    )
-                }
-
-                if (updateInfo.apkSizeBytes > 0) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val sizeMb = String.format(Locale.US, "%.2f", updateInfo.apkSizeBytes / (1024f * 1024f))
-                    Text(
-                        text = stringResource(R.string.update_file_size, sizeMb),
-                        color = palette.textTertiary,
-                        fontSize = 11.sp
-                    )
-                }
+                val scroll = remember(waiting) { androidx.compose.foundation.ScrollState(0) }
+                Column(if (roomy) Modifier.weight(1f, fill = false).verticalScroll(scroll) else Modifier) {
+                if (waiting) CheckedUpdateWaiting() else UpdateChangelog(updateInfo)
 
                 // Download Progress or Status Message
                 if (downloadProgress in 0f..1f) {
@@ -282,7 +251,8 @@ fun UpdateDialog(
                     )
                 }
 
-                if (installFailed || (failedBefore && downloadProgress >= 2f)) {
+                val previousAttemptFailed = failedBefore && downloadProgress >= 2f
+                if (!waiting && (installFailed || previousAttemptFailed)) {
                     Spacer(modifier = Modifier.height(12.dp))
                     InstallFailedNote(installState, failedBefore = !installFailed)
                 }
@@ -460,8 +430,28 @@ fun UpdateDialog(
                         }
                     }
 
-                    // Primary Action Button (Download / Install)
-                    val isDownloading = downloadProgress in 0f..1f || installing
+                    if (manualAvailable && !waiting) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.pillFill)
+                                .border(BorderStroke(1.dp, palette.glassBorder), RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = onOpenApk)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_manual_open),
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    // The primary action changes only after the package has passed verification.
+                    val isDownloading = downloadProgress in 0f..1f || (installing && !waiting)
                     val isReadyToInstall = downloadProgress >= 2f
 
                     Box(
@@ -472,8 +462,10 @@ fun UpdateDialog(
                             .padding(1.5.dp)
                             .clip(CircleShape)
                             .background(Brush.radialGradient(palette.knobFace, center = Offset.Zero, radius = 900f))
-                            .clickable(enabled = !isDownloading) {
-                                if (isReadyToInstall) {
+                            .clickable(enabled = !isDownloading && !manualPending, role = Role.Button) {
+                                if (waiting) {
+                                    onOpenApk()
+                                } else if (isReadyToInstall) {
                                     if (!hasInstallPermission) {
                                         onRequestPermission()
                                     } else if (installFailed) {
@@ -489,7 +481,18 @@ fun UpdateDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isDownloading) {
+                            if (waiting) {
+                                if (manualPending) {
+                                    HiFiActivityIndicator(size = 16.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Text(
+                                    text = stringResource(R.string.update_manual_open),
+                                    color = palette.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else if (isDownloading) {
                                 HiFiActivityIndicator(size = 16.dp)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -581,6 +584,75 @@ fun UpdateDialog(
         }
         }
         }
+    }
+}
+
+@Composable
+private fun CheckedUpdateWaiting() {
+    val palette = HiFi.palette
+    Text(stringResource(R.string.update_manual_checked), color = palette.textSecondary, fontSize = 14.sp)
+    Spacer(Modifier.height(16.dp))
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.cardFill)
+            .border(BorderStroke(1.dp, palette.cardBorder), RoundedCornerShape(16.dp))
+            .padding(15.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+    ) {
+        Text(
+            stringResource(R.string.update_manual_waiting), color = palette.textPrimary,
+            fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            stringResource(R.string.update_manual_explain), color = palette.textSecondary,
+            fontSize = 13.sp, lineHeight = 18.sp
+        )
+    }
+}
+
+@Composable
+private fun UpdateChangelog(updateInfo: UpdateCheckResult.UpdateAvailable) {
+    val palette = HiFi.palette
+    // Changelog Card
+    Text(
+        text = stringResource(R.string.update_chto_novogo_v_etoy),
+        color = palette.textPrimary.copy(alpha = 0.85f),
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 180.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.cardFill)
+            .border(
+                BorderStroke(1.dp, palette.cardBorder),
+                RoundedCornerShape(16.dp)
+            )
+            .padding(14.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text(
+            text = updateInfo.changelog,
+            color = palette.textPrimary.copy(alpha = 0.78f),
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp
+        )
+    }
+
+    if (updateInfo.apkSizeBytes > 0) {
+        Spacer(modifier = Modifier.height(8.dp))
+        val sizeMb = String.format(Locale.US, "%.2f", updateInfo.apkSizeBytes / (1024f * 1024f))
+        Text(
+            text = stringResource(R.string.update_file_size, sizeMb),
+            color = palette.textTertiary,
+            fontSize = 11.sp
+        )
     }
 }
 

@@ -14,6 +14,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
 import com.korenskoy.yandexmusic.R
 import androidx.core.net.toUri
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -46,7 +47,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 sealed class ApkInstallPreCheck {
-    object Compatible : ApkInstallPreCheck()
+    /** Pin the exact bytes even when an older release has no published digest. */
+    internal data class Compatible(
+        val file: File,
+        val publishedSha256: String?,
+        val verifiedSha256: String
+    ) : ApkInstallPreCheck()
     data class SignatureMismatch(
         val currentSignatureDigest: String,
         val newSignatureDigest: String
@@ -568,15 +574,19 @@ class GitHubUpdateManager @Inject constructor(
                 return ApkInstallPreCheck.CorruptedApk(context.getString(R.string.update_err_apk_older))
             }
 
+            val actualSha = sha256OfFile(apkFile)
+            val publishedSha = normalizeSha256(expectedSha256)
+            if (expectedSha256 != null && publishedSha != actualSha) {
+                return ApkInstallPreCheck.CorruptedApk(context.getString(R.string.update_err_checksum))
+            }
+            val verified = ApkInstallPreCheck.Compatible(apkFile, publishedSha, actualSha)
             val currentDigests = installedSignatures(currentPackageInfo)
             val newDigests = archiveSignatures(apkFile, packageArchiveInfo)
             when {
                 newDigests.isEmpty() || currentDigests.isEmpty() -> {
-                    val normalized = expectedSha256?.let(::normalizeSha256)
-                    val verifiedSha = normalized != null && sha256OfFile(apkFile).equals(normalized, ignoreCase = true)
-                    if (verifiedSha) {
+                    if (publishedSha != null) {
                         Log.w(TAG, "APK signatures unreadable; SHA-256 verified, deferring to system installer")
-                        ApkInstallPreCheck.Compatible
+                        verified
                     } else {
                         Log.e(TAG, "APK signatures unreadable and no verified SHA-256; refusing install")
                         ApkInstallPreCheck.CorruptedApk(context.getString(R.string.update_err_apk_check))
@@ -586,7 +596,7 @@ class GitHubUpdateManager @Inject constructor(
                     currentSignatureDigest = currentDigests.firstOrNull().orEmpty(),
                     newSignatureDigest = newDigests.first()
                 )
-                else -> ApkInstallPreCheck.Compatible
+                else -> verified
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error checking APK compatibility", e)
@@ -661,6 +671,19 @@ class GitHubUpdateManager @Inject constructor(
             Log.e(TAG, "Error sharing APK file", e)
         }
     }
+    /** A single read-only grant follows Android's chosen handler. No package is preselected or granted access here. */
+    internal fun installChooser(checked: ApkInstallPreCheck.Compatible): Intent? {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.update_provider", checked.file)
+        val view = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("APK", uri)
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (view.resolveActivity(context.packageManager) == null) return null
+        return Intent.createChooser(view, context.getString(R.string.update_manual_open))
+    }
+
 
     /**
      * Installs the downloaded APK using Android PackageInstaller.

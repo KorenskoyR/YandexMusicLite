@@ -1,5 +1,7 @@
 package com.korenskoy.yandexmusic.presentation.main
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.remember
 import com.korenskoy.yandexmusic.data.download.TrackOfflineState
@@ -93,10 +95,15 @@ internal fun UpdateHost(updateVm: UpdateViewModel) {
     val install by updateVm.installState.collectAsStateWithLifecycle()
     val hasInstallPermission by updateVm.hasInstallPermission.collectAsStateWithLifecycle()
     val permissionSettingsFailed by updateVm.permissionSettingsFailed.collectAsStateWithLifecycle()
+    val checked by updateVm.checkedApk.collectAsStateWithLifecycle()
+    val pending by updateVm.manualPending.collectAsStateWithLifecycle()
+    val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updateVm.onChooserReturned()
+    }
     // Back from the system's "install?" window: the clock for a hung install starts
     LifecycleResumeEffect(Unit) {
         updateVm.onAppResumed()
-        onPauseOrDispose { }
+        onPauseOrDispose { updateVm.onAppPaused() }
     }
     val update = result as? UpdateCheckResult.UpdateAvailable ?: return
     UpdateDialog(
@@ -107,7 +114,7 @@ internal fun UpdateHost(updateVm: UpdateViewModel) {
         isSignatureMismatch = mismatch,
         onRequestPermission = { updateVm.openInstallPermissionSettings() },
         onStartDownload = { updateVm.startDownload(update.apkDownloadUrl) },
-        onInstall = { updateVm.installDownloaded(forceSystemInstall = true) },
+        onInstall = { updateVm.installDownloaded(forceSystemInstall = mismatch) },
         onShareOrSave = { updateVm.shareOrSaveDownloadedApk() },
         onDismiss = { updateVm.dismiss() },
         onSkip = { updateVm.skip() },
@@ -116,7 +123,10 @@ internal fun UpdateHost(updateVm: UpdateViewModel) {
         onRetry = { updateVm.retryInstall() },
         onSaveFile = { updateVm.saveDownloadedApk() },
         permissionSettingsFailed = permissionSettingsFailed,
-        onCopyLink = { updateVm.copyDownloadLink() }
+        onCopyLink = { updateVm.copyDownloadLink() },
+        checked = checked != null,
+        manualPending = pending,
+        onOpenApk = { updateVm.openApk { chooser.launch(it) } }
     )
 }
 

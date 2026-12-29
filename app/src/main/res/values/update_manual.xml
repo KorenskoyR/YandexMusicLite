@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_manual_title">Обновление</string>
+    <string name="update_manual_open">Открыть APK</string>
+    <string name="update_manual_checked">Файл загружен и проверен.</string>
+    <string name="update_manual_waiting">Ожидание установщика Android</string>
+    <string name="update_manual_explain">Если окно установки не появилось, откройте APK вручную.</string>
+    <string name="update_manual_missing">Не удалось открыть APK. На устройстве может не быть подходящего установщика.</string>
+    <string name="update_manual_active">Установщик Android ещё работает. Дождитесь завершения установки.</string>
+    <string name="update_manual_changed">Файл обновления изменился или недоступен. Загрузите его заново.</string>
+    <string name="update_manual_permission">Разрешите установку из этого источника в настройках Android.</string>
+</resources>

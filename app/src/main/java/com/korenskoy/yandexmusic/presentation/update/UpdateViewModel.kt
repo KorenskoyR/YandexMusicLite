@@ -16,6 +16,7 @@ import com.korenskoy.yandexmusic.data.updater.SessionInstaller
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -81,6 +82,21 @@ class UpdateViewModel @Inject constructor(
     private var pendingExpectedSha256: String? = null
     private var checkJob: Job? = null
     private var installJob: Job? = null
+    private var handoffJob: Job? = null
+    private val manual = ManualApkHandoff(updateManager, installer)
+    internal val manualPending = manual.pending
+    private val _checkedApk = MutableStateFlow<ApkInstallPreCheck.Compatible?>(null)
+    internal val checkedApk = _checkedApk.asStateFlow()
+    private var resumed = false
+    private var awaitingPermission = false
+    private val hasUpdateInFlight: Boolean
+        get() = _downloadProgress.value in 0f..2f || installer.busy || manualPending.value
+    private val restoring = viewModelScope.launch(Dispatchers.IO) {
+        if (!installer.busy) {
+            installer.abandonLeftovers()
+            restorePendingPermissionApkOrClean()
+        }
+    }
 
     init {
         // Silent check on launch, after a delay for network readiness
@@ -114,11 +130,6 @@ class UpdateViewModel @Inject constructor(
                 if (enabled) UpdateCheckWorker.plan(context) else UpdateCheckWorker.cancel(context)
             }
             .launchIn(viewModelScope)
-        // Leftover update files and install sessions from an earlier run; keep the APK if returning from permission settings.
-        viewModelScope.launch(Dispatchers.IO) {
-            restorePendingPermissionApkOrClean()
-            if (!installer.busy) installer.abandonLeftovers()
-        }
         // A refused install is remembered too: next time the file is offered at once
         installer.state.onEach { state ->
             val version = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.versionName
@@ -129,15 +140,16 @@ class UpdateViewModel @Inject constructor(
                     if (version != null) prefs.edit { putString(FAILED_VERSION, version) }
                 }
                 is InstallState.NoAnswer, null -> watchdog?.cancel()
-                is InstallState.Started -> Unit
+                is InstallState.Started -> startWatchdog(CONFIRM_GRACE_MS + NO_ANSWER_MS)
             }
         }.launchIn(viewModelScope)
     }
 
     private suspend fun handleBackgroundUpdate(available: UpdateCheckResult.UpdateAvailable) {
-        val busy = _downloadProgress.value in 0f..2f || installer.busy
-        if (busy) return
+        restoring.join()
+        if (hasUpdateInFlight) return
         val skipped = settingsRepository.skippedUpdateVersion.first()
+        if (hasUpdateInFlight) return
         updateManager.consumeFoundUpdate()
         if (skipped != available.versionName) {
             _checkResult.value = available
@@ -159,7 +171,7 @@ class UpdateViewModel @Inject constructor(
                 pendingExpectedSha256 = pendingSha
                 awaitingPermission = true
                 _downloadProgress.value = 2f
-                if (_checkResult.value == null) {
+                if ((_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.versionName != pendingVersion) {
                     _checkResult.value = UpdateCheckResult.UpdateAvailable(
                         versionName = pendingVersion,
                         title = "Yandex Music Lite v$pendingVersion",
@@ -169,6 +181,7 @@ class UpdateViewModel @Inject constructor(
                         apkSha256 = pendingSha
                     )
                 }
+                if (resumed) resumeAfterPermission()
             }
             return
         }
@@ -178,6 +191,7 @@ class UpdateViewModel @Inject constructor(
 
     /** Called when the user taps the background update notification: bypasses the 6h schedule. */
     fun openFromNotification() {
+        if (hasUpdateInFlight) return
         val pending = updateManager.consumeFoundUpdate()
         if (pending != null) {
             _checkResult.value = pending
@@ -188,9 +202,11 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun checkForUpdates(silent: Boolean = false) {
-        if (silent && checkJob?.isActive == true) return
+        if (hasUpdateInFlight || (silent && checkJob?.isActive == true)) return
         checkJob?.cancel()
         checkJob = viewModelScope.launch {
+            restoring.join()
+            if (hasUpdateInFlight) return@launch
             if (!UpdatePolicy.allowAutoCheck(settingsRepository.autoCheckUpdates.first(), silent)) return@launch
             if (!silent) {
                 _statusMessage.value = context.getString(R.string.update_status_checking)
@@ -198,6 +214,7 @@ class UpdateViewModel @Inject constructor(
             val result = updateManager.checkForUpdates()
             UpdateSchedule.remember(context, ok = result !is UpdateCheckResult.Error)
             val skipped = settingsRepository.skippedUpdateVersion.first()
+            if (hasUpdateInFlight) return@launch
             val available = result as? UpdateCheckResult.UpdateAvailable
             val status = UpdatePolicy.statusAfterCheck(
                 available = available?.versionName,
@@ -224,14 +241,18 @@ class UpdateViewModel @Inject constructor(
     private var downloadJob: Job? = null
 
     fun startDownload(apkUrl: String) {
-        downloadJob?.cancel()
+        if (hasUpdateInFlight || downloadJob?.isActive == true) return
+        checkJob?.cancel()
         downloadJob = viewModelScope.launch {
+            restoring.join()
+            if (hasUpdateInFlight) return@launch
+            val release = _checkResult.value as? UpdateCheckResult.UpdateAvailable ?: return@launch
+            if (release.apkDownloadUrl != apkUrl) return@launch
             _downloadProgress.value = 0f
+            _checkedApk.value = null
             _statusMessage.value = null
             _isSignatureMismatch.value = false
-            val expectedSha256 = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)
-                ?.takeIf { it.apkDownloadUrl == apkUrl }
-                ?.apkSha256
+            val expectedSha256 = release.apkSha256
             val result = updateManager.downloadApk(apkUrl, expectedSha256) { progress ->
                 _downloadProgress.value = progress
             }
@@ -250,8 +271,9 @@ class UpdateViewModel @Inject constructor(
     fun installDownloaded(forceSystemInstall: Boolean = false) {
         val file = downloadedApkFile ?: return
         // One update, one install: a second press or event while one is under way starts nothing
-        if (installer.busy || installJob?.isActive == true) return
-        val expectedSha256 = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.apkSha256 ?: pendingExpectedSha256
+        if (installer.busy || manualPending.value || installJob?.isActive == true) return
+        val expectedSha256 = pendingExpectedSha256
+        _checkedApk.value = null
 
         installJob = viewModelScope.launch {
             // A broken, foreign or older package is never installed; forceSystemInstall only lets the
@@ -263,7 +285,7 @@ class UpdateViewModel @Inject constructor(
                 _statusMessage.value = context.getString(R.string.update_status_package_failed, preCheck.reason)
                 return@launch
             }
-            if (!forceSystemInstall && preCheck is ApkInstallPreCheck.SignatureMismatch) {
+            if (preCheck is ApkInstallPreCheck.SignatureMismatch && (!forceSystemInstall || !_isSignatureMismatch.value)) {
                 _isSignatureMismatch.value = true
                 _statusMessage.value = context.getString(R.string.update_status_reinstall)
                 return@launch
@@ -272,6 +294,8 @@ class UpdateViewModel @Inject constructor(
                 updateManager.installApk(file).onFailure { err -> _statusMessage.value = err.localizedMessage }
                 return@launch
             }
+            if (preCheck !is ApkInstallPreCheck.Compatible) return@launch
+            _isSignatureMismatch.value = false
             if (!updateManager.canRequestPackageInstalls()) {
                 openInstallPermissionSettings()
                 if (!_permissionSettingsFailed.value) {
@@ -283,17 +307,40 @@ class UpdateViewModel @Inject constructor(
             playbackController.pause()
             playbackController.persistNow()
             _statusMessage.value = null
-            installer.install(file)
-                .onSuccess {
-                    // No confirmation asked within a moment: it installs by itself, so the clock starts now
-                    delay(CONFIRM_GRACE_MS)
-                    if (installer.state.value == InstallState.Started) startWatchdog(NO_ANSWER_MS)
-                }
-                .onFailure {
-                    // A unit that refuses sessions: the system installer the old way
-                    updateManager.installApk(file).onFailure { err -> _statusMessage.value = err.localizedMessage }
-                }
+            installer.install(file).onFailure {
+                // A unit that refuses sessions: the system installer the old way.
+                updateManager.installApk(file).onFailure { err -> _statusMessage.value = err.localizedMessage }
+            }
+            _checkedApk.value = preCheck
         }
+    }
+
+    internal fun openApk(launchChooser: (Intent) -> Unit) {
+        val checked = checkedApk.value ?: return
+        if (!resumed || awaitingPermission) return
+        if (manualPending.value || installJob?.isActive == true) return
+        handoffJob = viewModelScope.launch {
+            _statusMessage.value = null
+            val error = manual.open(checked, launchChooser)
+            if (error == R.string.update_manual_permission) _hasInstallPermission.value = updateManager.canRequestPackageInstalls()
+            if (error == R.string.update_manual_changed) {
+                _checkedApk.value = null
+                if (!installer.busy) {
+                    downloadedApkFile = null
+                    pendingExpectedSha256 = null
+                    _downloadProgress.value = -1f
+                }
+            }
+            if (error != null) _statusMessage.value = context.getString(error)
+        }
+    }
+
+    internal fun onChooserReturned() = manual.returned()
+
+    internal fun onAppPaused() {
+        resumed = false
+        // Do not open a chooser behind an incoming confirmation or after leaving our window.
+        handoffJob?.cancel()
     }
 
     /**
@@ -302,42 +349,45 @@ class UpdateViewModel @Inject constructor(
      * it did not finish).
      */
     fun onAppResumed() {
+        resumed = true
         _hasInstallPermission.value = updateManager.canRequestPackageInstalls()
         if (_hasInstallPermission.value) _permissionSettingsFailed.value = false
         installer.flushPendingConfirmation()
-        if (installer.state.value == InstallState.Confirming) {
-            watchdog?.cancel()
-            startWatchdog(NO_ANSWER_MS)
-        }
+        if (installer.state.value == InstallState.Confirming) startWatchdog(NO_ANSWER_MS)
         // Open for long (a head unit's app runs for days): looked for again, quietly, every few hours
-        val busy = _downloadProgress.value in 0f..2f || installer.busy
-        if (!busy && UpdateSchedule.dueNow(context)) {
+        if (!hasUpdateInFlight && UpdateSchedule.dueNow(context)) {
             viewModelScope.launch {
                 if (settingsRepository.autoCheckUpdates.first()) checkForUpdates(silent = true)
             }
         }
-        // Back from the permission screen the app sent the user to: the install goes on, once
-        if (InstallGate.installOnReturn(awaitingPermission, _downloadProgress.value >= 2f, updateManager.canRequestPackageInstalls(), installer.busy)) {
+        resumeAfterPermission()
+    }
+
+    private fun resumeAfterPermission() {
+        // Only our permission request can authorize an automatic continuation. A chooser result never does.
+        if (InstallGate.installOnReturn(awaitingPermission, _downloadProgress.value >= 2f, _hasInstallPermission.value, installer.busy || manualPending.value)) {
             clearAwaitingPermission()
             installDownloaded()
         }
     }
 
-    /** The app sent the user to "allow installs from this source": only that return continues the install. */
-    private var awaitingPermission = false
-
     private fun startWatchdog(timeoutMs: Long = NO_ANSWER_MS) {
-        if (watchdog?.isActive == true) return
+        watchdog?.cancel()
+        val attempt = installer.attempt()
         val version = (_checkResult.value as? UpdateCheckResult.UpdateAvailable)?.versionName
         watchdog = viewModelScope.launch {
             delay(timeoutMs)
-            installer.noAnswer()
+            while (installer.attempt() == attempt && installer.busy) {
+                if (!manualPending.value) installer.noAnswer()
+                if (installer.attempt() == attempt) delay(NO_ANSWER_MS)
+            }
             if (installer.state.value == InstallState.NoAnswer && version != null) prefs.edit { putString(FAILED_VERSION, version) }
         }
     }
 
     /** «Ещё раз» after a failed install. */
     fun retryInstall() {
+        if (installer.busy || manualPending.value || installJob?.isActive == true) return
         watchdog?.cancel()
         installer.reset()
         installDownloaded()
@@ -365,6 +415,12 @@ class UpdateViewModel @Inject constructor(
         get() = updateManager.canRequestPackageInstalls()
 
     fun openInstallPermissionSettings() {
+        if (manualPending.value) return
+        if (installer.busy) {
+            // Permission may have been revoked during confirmation. Returning must not restart that session.
+            if (!updateManager.openInstallPermissionSettings()) _statusMessage.value = context.getString(R.string.update_err_settings_unavailable)
+            return
+        }
         awaitingPermission = true
         val available = _checkResult.value as? UpdateCheckResult.UpdateAvailable
         prefs.edit {
@@ -416,10 +472,15 @@ class UpdateViewModel @Inject constructor(
     fun dismiss() {
         // Closing the window stops a download in flight: it used to run on to the end unseen
         clearAwaitingPermission()
-        watchdog?.cancel()
+        if (!installer.busy) watchdog?.cancel()
+        checkJob?.cancel()
+        handoffJob?.cancel()
         installJob?.cancel()
         installJob = null
-        installer.reset()
+        installer.dismissOffer()
+        _checkedApk.value = null
+        downloadedApkFile = null
+        pendingExpectedSha256 = null
         downloadJob?.cancel()
         downloadJob = null
         _checkResult.value = null
