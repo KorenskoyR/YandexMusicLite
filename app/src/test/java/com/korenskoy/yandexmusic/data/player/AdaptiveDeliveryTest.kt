@@ -12,6 +12,44 @@ class AdaptiveDeliveryTest {
     private val delivery = AdaptiveDelivery { time }
     private val wifi = DeliveryRoute(1, metered = false, validated = true)
 
+    @Test fun weakConnectionDistinguishesARecentFastSampleFromLiveThroughput() {
+        delivery.changeRoute(wifi)
+        delivery.sample(1L, 1_248_750, 100_000_000L, 192, 50)
+        time = 120_000L
+        delivery.trouble()
+        assertEquals(DeliveryLevel.WEAK, delivery.level.value)
+        assertEquals(99_900L, delivery.recentSpeed())
+        val measured = delivery.measurement()
+        assertEquals(120_000L, measured.ageMs)
+        assertEquals(99_900L, measured.speedKbps)
+        assertEquals(DeliveryWarning.NETWORK_ERROR, measured.warning)
+        time = 300_000L
+        assertNull(delivery.measurement().ageMs)
+        assertNull(delivery.measurement().speedKbps)
+        assertEquals(DeliveryLevel.WEAK, delivery.level.value)
+    }
+
+    @Test fun diagnosticReasonClearsOnRouteChangeAndDoesNotInventThroughput() {
+        delivery.changeRoute(wifi)
+        assertNull(delivery.measurement().speedKbps)
+        delivery.sample(1L, 20_000, 1_000_000_000L, 320, 100)
+        assertEquals(DeliveryWarning.SLOW, delivery.measurement().warning)
+        delivery.changeRoute(wifi.copy(network = 2L))
+        val after = delivery.measurement()
+        assertNull(after.speedKbps)
+        assertNull(after.ageMs)
+        assertNull(after.warning)
+        assertEquals(DeliveryLevel.CHECKING, after.level)
+        delivery.sample(1L, 10_000, 1_000_000_000L, 320, 100)
+        assertNull(delivery.measurement().speedKbps)
+        delivery.sample(2L, 60_000, 1_000_000_000L, 900, 200)
+        assertNull(delivery.measurement().warning)
+        assertEquals(DeliveryLevel.MEDIUM, delivery.measurement().level)
+        delivery.buffer(100, true)
+        assertEquals(DeliveryWarning.BUFFER, delivery.measurement().warning)
+        assertEquals(DeliveryLevel.WEAK, delivery.measurement().level)
+    }
+
     @Test fun startupAndHandoffDiscardStaleSpeed() {
         assertEquals(DeliveryLevel.CHECKING, delivery.level.value)
         delivery.changeRoute(wifi)

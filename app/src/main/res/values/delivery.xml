@@ -15,7 +15,16 @@
     <string name="delivery_none">Нет подключения</string>
     <string name="delivery_cache">Кэш</string>
     <string name="delivery_stream">Поток</string>
-    <string name="delivery_no_measurement">Нет замера</string>
+    <string name="delivery_no_measurement">Нет свежих данных</string>
+    <string name="delivery_reason">Причина</string>
+    <string name="delivery_network_error">Недавний сбой загрузки</string>
+    <string name="delivery_slow">Низкая скорость загрузки</string>
+    <string name="delivery_buffer">Поток не успевает загрузиться</string>
+    <string name="delivery_recovering">Ждём стабильного соединения</string>
+    <string name="delivery_last_sample">Последний замер</string>
+    <string name="delivery_just_now">%1$s · только что</string>
+    <string name="delivery_seconds_ago">%1$s · %2$d с назад</string>
+    <string name="delivery_minutes_ago">%1$s · %2$d мин назад</string>
     <string name="delivery_unknown">—</string>
     <string name="delivery_kbps">%1$d кбит/с</string>
     <string name="delivery_mbps">%1$s Мбит/с</string>

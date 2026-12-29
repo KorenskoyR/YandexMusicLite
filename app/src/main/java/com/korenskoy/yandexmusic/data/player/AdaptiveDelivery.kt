@@ -11,6 +11,16 @@ enum class DeliveryLevel(val bars: Int, val ahead: Int) {
 enum class DeliveryTransport { WIFI, CELLULAR, ETHERNET, OTHER, NONE }
 enum class DeliverySource { CACHE, DOWNLOAD, STREAM, LOCAL, RADIO, UNKNOWN }
 
+enum class DeliveryWarning { NETWORK_ERROR, SLOW, BUFFER, RECOVERING }
+
+internal data class DeliveryMeasurement(
+    val level: DeliveryLevel,
+    val transport: DeliveryTransport,
+    val speedKbps: Long?,
+    val ageMs: Long?,
+    val warning: DeliveryWarning?
+)
+
 data class DeliverySnapshot(
     val level: DeliveryLevel,
     val transport: DeliveryTransport,
@@ -18,7 +28,9 @@ data class DeliverySnapshot(
     val quality: SoundQuality,
     val format: String?,
     val source: DeliverySource,
-    val readyTracks: Int
+    val readyTracks: Int,
+    val speedAgeMs: Long? = null,
+    val warning: DeliveryWarning? = null
 )
 
 internal enum class StreamTarget { MINIMUM, BALANCED, HIGH, BEST }
@@ -181,6 +193,28 @@ internal class AdaptiveDelivery(private val now: () -> Long = { android.os.Syste
 
     @Synchronized fun recentSpeed(): Long? =
         speedKbps.takeIf { it > 0 && lastSample?.let { t -> now() - t < HOLD_MS } == true }
+
+    /** One read of the monotonic clock. Rendering the dialog must not advance the quality controller. */
+    @Synchronized fun measurement(): DeliveryMeasurement {
+        val t = now()
+        val age = lastSample?.let { t - it }?.takeIf { it in 0 until HOLD_MS && speedKbps > 0 }
+        // The quality controller can hold the old route's low ceiling for another 20 s.
+        // Do not attribute that route's failure to a new one with no bad samples of its own.
+        val inherited = current.value == DeliveryLevel.WEAK && link == LinkState.GOOD && !recovering
+        val warning = when {
+            current.value != DeliveryLevel.WEAK -> null
+            link == LinkState.WEAK || t < weakUntil -> DeliveryWarning.NETWORK_ERROR
+            age != null && speedKbps < 288 -> DeliveryWarning.SLOW
+            age != null && speedKbps < rate && (starving || (stablePlayback && bufferMs in 1L..7_999L)) ->
+                DeliveryWarning.BUFFER
+            inherited -> null
+            else -> DeliveryWarning.RECOVERING
+        }
+        val reported = if (inherited && warning == null) {
+            if (age == null) DeliveryLevel.CHECKING else DeliveryLevel.MEDIUM
+        } else current.value
+        return DeliveryMeasurement(reported, route.transport, age?.let { speedKbps }, age, warning)
+    }
 
     /** Only defer a new request. An in-progress download must never be cancelled by this check. */
     @Synchronized fun waitForEstimate(): Boolean {

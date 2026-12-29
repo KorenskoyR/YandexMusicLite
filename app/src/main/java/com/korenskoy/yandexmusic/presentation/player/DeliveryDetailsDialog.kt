@@ -36,6 +36,7 @@ import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.player.DeliverySnapshot
 import com.korenskoy.yandexmusic.data.player.DeliverySource
 import com.korenskoy.yandexmusic.data.player.DeliveryTransport
+import com.korenskoy.yandexmusic.data.player.DeliveryWarning
 import com.korenskoy.yandexmusic.presentation.hifi.HiFi
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiAlertDialog
 import com.korenskoy.yandexmusic.presentation.hifi.HiFiDialogAction
@@ -84,8 +85,14 @@ internal fun DeliveryDetailsDialog(readSnapshot: () -> DeliverySnapshot, onDismi
         content = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DeliveryRow(R.string.delivery_level, stringResource(details.level.labelRes))
+                details.warning?.let { DeliveryRow(R.string.delivery_reason, stringResource(it.labelRes)) }
                 DeliveryRow(R.string.delivery_transport, stringResource(details.transport.labelRes))
-                DeliveryRow(R.string.delivery_speed, measuredSpeed(details.speedKbps))
+                val current = details.source == DeliverySource.STREAM && details.warning == null &&
+                    details.speedAgeMs?.let { it < 5_000L } == true
+                DeliveryRow(
+                    if (current) R.string.delivery_speed else R.string.delivery_last_sample,
+                    measuredSpeed(details.speedKbps, if (current) null else details.speedAgeMs)
+                )
                 DeliveryRow(R.string.delivery_quality, stringResource(details.quality.titleRes))
                 DeliveryRow(R.string.delivery_format, details.format?.takeIf(String::isNotBlank) ?: stringResource(R.string.delivery_unknown))
                 DeliveryRow(R.string.delivery_source, stringResource(details.source.labelRes))
@@ -125,7 +132,26 @@ private fun DeliveryRow(label: Int, value: String) {
 }
 
 @Composable
-private fun measuredSpeed(kbps: Long?): String = when {
+private fun measuredSpeed(kbps: Long?, ageMs: Long?): String {
+    val speed = speedLabel(kbps)
+    if (kbps == null || ageMs == null) return speed
+    return when {
+        ageMs < 5_000 -> stringResource(R.string.delivery_just_now, speed)
+        ageMs < 60_000 -> stringResource(R.string.delivery_seconds_ago, speed, ageMs / 1_000)
+        else -> stringResource(R.string.delivery_minutes_ago, speed, ageMs / 60_000)
+    }
+}
+
+private val DeliveryWarning.labelRes: Int
+    get() = when (this) {
+        DeliveryWarning.NETWORK_ERROR -> R.string.delivery_network_error
+        DeliveryWarning.SLOW -> R.string.delivery_slow
+        DeliveryWarning.BUFFER -> R.string.delivery_buffer
+        DeliveryWarning.RECOVERING -> R.string.delivery_recovering
+    }
+
+@Composable
+private fun speedLabel(kbps: Long?): String = when {
     kbps == null || kbps <= 0 -> stringResource(R.string.delivery_no_measurement)
     kbps < 1_000 -> stringResource(R.string.delivery_kbps, kbps)
     else -> stringResource(R.string.delivery_mbps, String.format(Locale.forLanguageTag("ru"), "%.1f", kbps / 1_000.0))

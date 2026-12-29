@@ -3621,9 +3621,10 @@ class PlaybackController @Inject constructor(
                 next.isLocal || preloadManager.hasPlayableCopy(next.idString) ||
                     (reserve.has(next.idString) && (!compatible || reserve.qualityOf(next.idString)?.isLossless == false))
             }.size
+        val measurement = delivery.measurement()
         return DeliverySnapshot(
-            deliveryLevel.value, delivery.route.transport, delivery.recentSpeed(), soundMode.quality.value,
-            format, source, ready
+            measurement.level, measurement.transport, measurement.speedKbps, soundMode.quality.value,
+            format, source, ready, measurement.ageMs, measurement.warning
         )
     }
 
