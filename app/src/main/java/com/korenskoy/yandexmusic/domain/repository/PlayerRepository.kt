@@ -46,6 +46,8 @@ interface PlayerRepository {
     val soundingTrackId: StateFlow<String?>
     val progress: StateFlow<Long>
     val trackEndedEvent: Flow<TrackEndSignal>
+    /** Main thread. Capture an outstanding natural end for a pause that can later be resumed. */
+    fun endBeforePause(): TrackEndSignal? = null
     val prepareNextTrackEvent: Flow<Unit>
     val skipNextEvent: Flow<Unit>
     val skipPrevEvent: Flow<Unit>

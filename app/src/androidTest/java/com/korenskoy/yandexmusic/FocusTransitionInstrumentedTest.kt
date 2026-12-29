@@ -19,7 +19,10 @@ import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
@@ -67,7 +70,13 @@ class FocusTransitionInstrumentedTest {
         }
     }
 
-    @Test fun transitions() {
+    @Test fun transitions() = runTransitions(
+        listOf("hard" to 0, "fade" to 3, "manual" to 3, "timer" to 3, "interrupt" to 3)
+    )
+
+    @Test fun muteAtEnd() = runTransitions(listOf("mute" to 0))
+
+    private fun runTransitions(cases: List<Pair<String, Int>>) {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("ymlLab") == "disposable")
         check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         // When the competing app finishes, the notification prompt would keep the activity at STARTED.
@@ -94,7 +103,7 @@ class FocusTransitionInstrumentedTest {
                 val original = runBlocking { settings.crossfadeSeconds.first() }
                 try {
                     await("restored") { controller.isSessionRestored.value }
-                    for ((name, fade) in listOf("hard" to 0, "fade" to 3, "manual" to 3, "timer" to 3, "interrupt" to 3)) {
+                    for ((name, fade) in cases) {
                         try {
                             measure(audio, name, fade)
                             Log.i("YmlTransition", "PASS $name")
@@ -116,7 +125,7 @@ class FocusTransitionInstrumentedTest {
             audio.forEach { it.delete() }
         }
         check(failures.isEmpty()) { "Failed transitions: $failures" }
-        Log.i("YmlTransition", "COMPLETE 5")
+        Log.i("YmlTransition", "COMPLETE ${cases.size}")
     }
 
     private data class Point(val id: String?, val position: Long, val playing: Boolean, val volume: Float)
@@ -166,6 +175,42 @@ class FocusTransitionInstrumentedTest {
         check(shell("logcat -d -s YmlProbe:I").contains("$token RELEASED transient"))
     }
 
+    private fun muteBeforeEndDelivery(ids: List<String>) {
+        // PlayerRepository updates isPlaying just before offering STATE_ENDED. Intercept that
+        // main-thread turn deterministically instead of racing it with a hardware volume event.
+        var captured = false
+        val observer = main {
+            CoroutineScope(Dispatchers.Main.immediate).launch {
+                repo.isPlaying.first { !it }
+                val player = repo.activePlayerState.value
+                if (player.playbackState == Player.STATE_ENDED && player.playWhenReady) {
+                    controller.onMediaMute(true)
+                    captured = true
+                }
+            }
+        }
+        try {
+            await("natural end intercepted", 15_000) { captured }
+            Thread.sleep(450)
+            main {
+                check(players.none { it.isPlaying || it.playWhenReady })
+                check(controller.currentTrack.value?.idString == ids.first())
+                controller.onMediaMute(false)
+                controller.onMediaMute(false)
+            }
+            await("second track sounding after unmute", 5_000) {
+                players.singleOrNull { it.isPlaying }?.let {
+                    it.currentMediaItem?.mediaId == ids[1] && it.currentPosition > 350L
+                } == true
+            }
+        } finally {
+            main {
+                observer.cancel()
+                controller.onMediaMute(false)
+            }
+        }
+    }
+
     private fun measure(audio: List<File>, name: String, fade: Int) {
         val ids = (1..3).map { "local_probe_${name}_$it" }
         val queue = ids.mapIndexed { index, id -> TrackDetailsDto(
@@ -183,6 +228,7 @@ class FocusTransitionInstrumentedTest {
         }
         await("first render") { players.any { it.isPlaying && it.currentMediaItem?.mediaId == ids.first() && it.currentPosition > 250 } }
         if (name == "interrupt") return interruptOverlap(ids[1])
+        if (name == "mute") return muteBeforeEndDelivery(ids)
         var previous = sample()
         val seen = linkedSetOf<Int>()
         val stamp = SystemClock.elapsedRealtime()

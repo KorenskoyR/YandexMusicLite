@@ -307,6 +307,18 @@ class PlayerRepositoryImpl(
         if (shouldEmitEnd) offerEnd(player, (player.duration - player.currentPosition).coerceAtLeast(1L))
     }
 
+    override fun endBeforePause(): TrackEndSignal? {
+        val player = activePlayer
+        val id = player.currentMediaItem?.mediaId ?: return null
+        if (trackEnd.handled || !player.playWhenReady || player.playbackState != Player.STATE_ENDED) return null
+        // Compete with the original offer in the same generation. A seek or replay invalidates both.
+        return trackEnd.offer(id, 0L) {
+            val valid = player === activePlayer && !player.playWhenReady && player.playbackState == Player.STATE_ENDED
+            if (valid) wakeLockHelper.acquireTransitionLock(30_000L)
+            valid
+        }
+    }
+
     private fun offerEnd(player: ExoPlayer, remainingMs: Long) {
         val id = player.currentMediaItem?.mediaId ?: return
         if (trackEnd.handled) return

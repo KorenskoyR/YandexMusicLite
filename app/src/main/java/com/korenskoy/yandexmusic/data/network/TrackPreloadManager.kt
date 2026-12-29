@@ -11,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
@@ -537,6 +539,8 @@ class TrackPreloadManager(
         }
 
         for (strategy in orderedHq) {
+            // A transport can finish with IOException after playback was cancelled.
+            currentCoroutineContext().ensureActive()
             if (strategy.key.isBlank()) continue
             try {
                 val sign = LosslessSigner.signFileInfo(

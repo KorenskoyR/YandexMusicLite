@@ -708,7 +708,7 @@ class PlaybackController @Inject constructor(
 
     /** Main thread. A retry is still a playback request even when ExoPlayer is idle. */
     internal fun hasPlaybackIntent(): Boolean =
-        playerRepository.isPlaying.value || _isStarting.value || radioReconnectPending
+        playerRepository.isPlaying.value || _isStarting.value || pendingPlaybackJob() != null
 
     internal fun pauseForHeadUnitSleep(detail: String) {
         mediaMute.cancelResume()
@@ -726,15 +726,21 @@ class PlaybackController @Inject constructor(
         }
         val waitForLink = waitingForConnection
         val advance = waitingForNext
+        val active = hasPlaybackIntent() || waitForLink
+        // At natural end the player is already silent. Preserve the automatic transition
+        // before pause clears playWhenReady and invalidates the queued end notification.
+        val end = if (muted && !mediaMute.muted && !active) playerRepository.endBeforePause() else null
         mediaMute.changed(
             value = muted,
-            active = hasPlaybackIntent() || waitForLink,
+            active = active || end != null,
             interrupted = audioFocusBridge.isCallActive() || audioFocusBridge.headUnitAsleep,
             revision = { startRequestId },
             pause = { pause(StopCause.USER_DEVICE, "Mute", silent = true) },
             resume = resume@{
                 if (!currentPlaybackAllowed() || _currentTrack.value == null) return@resume
-                if (waitForLink) {
+                if (end != null) {
+                    onTrackEnded(end)
+                } else if (waitForLink) {
                     waitingForConnection = true
                     waitingForNext = advance
                     resumeIfConnected()
@@ -989,10 +995,14 @@ class PlaybackController @Inject constructor(
 
     internal val radioReconnectPending: Boolean get() = radioRetryJob?.isActive == true
 
-    /** Do not give up an existing focus listener in the short gap before an automatic retry. */
-    internal suspend fun awaitRadioReconnect() {
+    // Only jobs that can actually start playback. Standby and preload work must not hold focus.
+    private fun pendingPlaybackJob(): Job? =
+        radioRetryJob?.takeIf { it.isActive } ?: currentPlayJob?.takeIf { it.isActive }
+
+    /** Keep listening for LOSS across radio backoff and stream lookups, including chained retries. */
+    internal suspend fun awaitPendingPlayback() {
         while (true) {
-            val pending = radioRetryJob?.takeIf { it.isActive } ?: return
+            val pending = pendingPlaybackJob() ?: return
             pending.join()
         }
     }

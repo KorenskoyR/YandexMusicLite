@@ -84,6 +84,7 @@ import java.io.File
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 
@@ -169,16 +170,18 @@ class StaleAfterRestRecoveryTest {
     private fun createHarness(
         reserveLocation: Flow<Boolean> = flowOf(false),
         reserveMb: Int = 0,
-        progress: (() -> String)? = null
+        progress: (() -> String)? = null,
+        pendingStream: AtomicReference<Continuation<*>?>? = null
     ): Harness {
         val resolveCalls = AtomicInteger(0)
         val api = Proxy.newProxyInstance(
             YandexMusicApi::class.java.classLoader,
             arrayOf(YandexMusicApi::class.java)
-        ) { _, method, _ ->
+        ) { _, method, args ->
             if ((method.name.contains("DownloadInfo") || method.name.contains("FileInfo")) &&
                 method.parameterTypes.lastOrNull() == Continuation::class.java
             ) {
+                pendingStream?.set(args.last() as Continuation<*>)
                 resolveCalls.incrementAndGet()
                 return@newProxyInstance COROUTINE_SUSPENDED
             }
@@ -954,6 +957,157 @@ class StaleAfterRestRecoveryTest {
         assertTrue(h.journal.state.value.events.none { it.kind == PlaybackJournal.Kind.ERROR })
     }
 
+    private fun playbackFocus(h: Harness) = FocusPolicy(object : FocusPolicy.Actions {
+        override fun request() = android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        override fun abandon() = Unit
+        override fun wantsToPlay() = h.controller.hasPlaybackIntent()
+        override fun hasPendingStart() = h.controller.hasPendingStartForFocusLoss()
+        override fun pause(cause: StopCause) {
+            h.controller.pauseForFocus(cause, silent = true)
+        }
+        override fun resume() = h.controller.play()
+        override fun duck(on: Boolean) = Unit
+    })
+
+    private suspend fun mutedAtNaturalEnd(last: Boolean = false): Harness {
+        val h = finiteQueueAt(30_000L)
+        val first = requireNotNull(h.controller.currentTrack.value)
+        if (!last) {
+            val next = first.copy(id = JsonPrimitive("local_next"), localUri = "file:///next.mp3")
+            val third = first.copy(id = JsonPrimitive("local_third"), localUri = "file:///third.mp3")
+            setCurrentQueue(h.controller, listOf(first, next, third), first)
+        }
+        h.player.isPlaying.value = false
+        h.player.playWhenReady = true
+        val end = h.player.endGate.offer(first.idString, 0L) { h.player.playWhenReady }
+        h.controller.onMediaMute(true)
+        h.player.trackEndedEvent.emit(end)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(h.player.playCalls.isEmpty())
+        return h
+    }
+
+    @Test
+    fun muteBeforeQueuedEndContinuesExactlyOnceOnUnmute() = runBlocking {
+        val h = mutedAtNaturalEnd()
+        h.controller.onMediaMute(true)
+        h.controller.onMediaMute(false)
+        h.controller.onMediaMute(false)
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(listOf("local_next"), h.player.playCalls.map { it.trackId })
+        assertEquals(0, h.player.resumes)
+    }
+
+    @Test
+    fun muteBeforeLastEndDoesNotWrapAnExhaustedQueue() = runBlocking {
+        val h = mutedAtNaturalEnd(last = true)
+        h.controller.onMediaMute(false)
+        assertTrue(h.controller.field<Boolean>("restartOnPlay"))
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(0, h.player.resumes)
+    }
+
+    @Test
+    fun manualPauseWhileMutedAtEndCancelsTheNextTrack() = runBlocking {
+        val h = mutedAtNaturalEnd()
+        h.controller.pause()
+        h.controller.onMediaMute(false)
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(0, h.player.resumes)
+    }
+
+    @Test
+    fun seekOnTheSameItemInvalidatesMutedEnd() = runBlocking {
+        val h = mutedAtNaturalEnd()
+        h.player.endGate.reset()
+        h.controller.seekTo(500L)
+        h.controller.onMediaMute(false)
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(0, h.player.resumes)
+    }
+
+    @Test
+    fun slowFallbackRetainsTheExistingFocusListenerUntilCancelled() = runBlocking {
+        val (h, request) = waitingForStream()
+        val release = h.controller.field<CoroutineScope>("scope").launch {
+            h.controller.awaitPendingPlayback()
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(900, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertFalse("Focus was released during fallback", release.isCompleted)
+        h.controller.pause()
+        finishLateRequest(h, request)
+        assertTrue(awaitUntil { release.isCompleted })
+    }
+
+    private suspend fun waitingForStream(hq: Boolean = false): Pair<Harness, Continuation<*>> {
+        val pending = AtomicReference<Continuation<*>?>()
+        val h = createHarness(pendingStream = pending)
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value && h.controller.linkState.value == LinkState.GOOD })
+        val track = TrackDetailsDto(id = JsonPrimitive("2345"), title = "Stream")
+        setCurrentQueue(h.controller, listOf(track), track)
+        h.player.currentTrackId.value = track.idString
+        h.player.progress.value = 41_000L
+        if (hq) {
+            h.preload.field<MutableMap<String, TrackPreloadManager.StreamQuality>>("qualities")[track.idString] =
+                TrackPreloadManager.StreamQuality("flac", 900)
+        }
+        h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 41_000L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        assertTrue("No fallback request", awaitUntil { pending.get() != null })
+        val attempts = if (hq) "degradedToHqIds" else "degradedToLightIds"
+        assertTrue(track.idString in h.controller.field<Set<String>>(attempts))
+        return h to requireNotNull(pending.get())
+    }
+
+    private suspend fun finishLateRequest(h: Harness, request: Continuation<*>) {
+        val pending = h.controller.field<Job>("currentPlayJob")
+        request.resumeWith(Result.failure(java.io.IOException("late stream response")))
+        assertTrue(awaitUntil { pending.isCompleted })
+        assertEquals("Stale response retried playback", 1, h.resolveCalls.get())
+        assertTrue(h.player.playCalls.isEmpty())
+        assertFalse(h.controller.hasPlaybackIntent())
+    }
+
+    @Test
+    fun permanentLossDuringLightStreamLookupPreventsAnyFurtherRetry() = runBlocking {
+        val (h, request) = waitingForStream()
+        val policy = playbackFocus(h)
+        assertTrue(policy.requestBeforePlay())
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS)
+        finishLateRequest(h, request)
+        assertFalse(policy.resumeOnGain)
+    }
+
+    @Test
+    fun muteDuringHqLookupCancelsItAndUnmutesOnce() = runBlocking {
+        val (h, request) = waitingForStream(hq = true)
+        h.controller.onMediaMute(true)
+        finishLateRequest(h, request)
+        h.controller.onMediaMute(false)
+        h.controller.onMediaMute(false)
+        assertEquals(1, h.player.resumes)
+    }
+
+    @Test
+    fun temporaryLossDuringStreamLookupWaitsForGain() = runBlocking {
+        val (h, request) = waitingForStream()
+        val policy = playbackFocus(h)
+        assertTrue(policy.requestBeforePlay())
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        finishLateRequest(h, request)
+        assertTrue(policy.resumeOnGain)
+        assertEquals(0, h.player.resumes)
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(1, h.player.resumes)
+    }
+
+    @Test
+    fun headUnitSleepCancelsStreamLookupEvenWhenAwakeBeforeReply() = runBlocking {
+        val (h, request) = waitingForStream()
+        sleepAndWake(h)
+        finishLateRequest(h, request)
+    }
+
     private suspend fun radioWaitingToReconnect(): Harness {
         val h = createHarness()
         assertTrue(awaitUntil { h.controller.isSessionRestored.value && h.controller.linkState.value == LinkState.GOOD })
@@ -1105,17 +1259,7 @@ class StaleAfterRestRecoveryTest {
     @Test
     fun radioReconnectCannotTakeBackSoundAfterPermanentLoss() = runBlocking {
         val h = radioWaitingToReconnect()
-        val policy = FocusPolicy(object : FocusPolicy.Actions {
-            override fun request() = android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            override fun abandon() = Unit
-            override fun wantsToPlay() = h.player.isPlaying.value || h.controller.isStarting.value
-            override fun hasPendingStart() = h.controller.hasPendingStartForFocusLoss()
-            override fun pause(cause: StopCause) {
-                h.controller.pauseForFocus(cause, silent = true)
-            }
-            override fun resume() = h.controller.play()
-            override fun duck(on: Boolean) = Unit
-        })
+        val policy = playbackFocus(h)
         assertTrue(policy.requestBeforePlay())
         policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS)
         shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
@@ -1135,7 +1279,7 @@ class StaleAfterRestRecoveryTest {
     fun radioReconnectIsNotAnIdleGapAndAUserPauseReleasesIt() = runBlocking {
         val h = radioWaitingToReconnect()
         val release = h.controller.field<CoroutineScope>("scope").launch {
-            h.controller.awaitRadioReconnect()
+            h.controller.awaitPendingPlayback()
         }
         shadowOf(Looper.getMainLooper()).idleFor(900, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertFalse(release.isCompleted)
@@ -1220,6 +1364,12 @@ class StaleAfterRestRecoveryTest {
         override val skipPrevEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override val playbackErrorEvent = MutableSharedFlow<PlaybackFailure>(extraBufferCapacity = 4)
         override var onSessionPlayerChanged: ((ExoPlayer) -> Unit)? = null
+        val endGate = com.korenskoy.yandexmusic.data.repository.TrackEndGate()
+        override fun endBeforePause(): TrackEndSignal? {
+            val id = currentTrackId.value ?: return null
+            if (!playWhenReady || endGate.handled) return null
+            return endGate.offer(id, 0L) { !playWhenReady }
+        }
         var playWhenReady = false
         override val activePlayerState: StateFlow<ExoPlayer> = MutableStateFlow(unimplemented(ready = { playWhenReady }))
         override fun playTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, crossfade: Boolean, startPositionMs: Long, albumTitle: String?) {

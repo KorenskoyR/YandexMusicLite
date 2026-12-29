@@ -414,8 +414,8 @@ class MusicService : MediaLibraryService() {
                     } else {
                         focusAbandonJob = serviceScope.launch {
                             delay(600L)
-                            // Stay subscribed to LOSS through the bounded radio backoff. Never request focus here.
-                            playbackController.awaitRadioReconnect()
+                            // Do not abandon while a retry can still start playback. Never request focus here.
+                            playbackController.awaitPendingPlayback()
                             if (!MusicServiceFocusRules.shouldHoldFocus(playerRepository.isPlaying.value, playbackController.isStarting.value)) {
                                 focus.onWantsToPlay(false)
                             }
