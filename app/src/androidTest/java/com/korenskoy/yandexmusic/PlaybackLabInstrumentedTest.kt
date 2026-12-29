@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.player.AudioFocusBridge
 import com.korenskoy.yandexmusic.data.player.JournalStore
+import com.korenskoy.yandexmusic.data.player.LinkState
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
@@ -321,16 +322,26 @@ class PlaybackLabInstrumentedTest {
         if (!mute) instrumentation.runOnMainSync { controller.play() }
     }
 
-    /** Fail only the current item. The next open uses the unmodified station and a real audio focus owner. */
+    /** Replace one live item with either a clean EOF or a read error. The retry opens the real station. */
     private fun interruptRadioRetry(case: String) {
         val token = UUID.randomUUID().toString().replace("-", "")
-        val missing = File(context.cacheDir, "absent-$token.wav")
-        check(!missing.exists())
-        val stationId = repo.currentTrackId.value
+        val input = File(context.cacheDir, "radio-$token.wav")
+        check(!input.exists())
+        val eof = case == "radioEof" || case == "radioEofTransient"
+        try {
+            if (eof) writeLabTone(input, 2)
+            verifyRadioRecovery(case, input, token)
+        } finally {
+            if (eof) input.delete()
+        }
+    }
+
+    private fun verifyRadioRecovery(case: String, input: File, token: String) {
+        val stationId = checkNotNull(repo.currentTrackId.value)
         instrumentation.runOnMainSync {
             val player = repo.getPlayer()
             val item = checkNotNull(player.currentMediaItem)
-            player.setMediaItem(item.buildUpon().setUri(Uri.fromFile(missing)).build())
+            player.setMediaItem(item.buildUpon().setUri(Uri.fromFile(input)).build())
             player.prepare()
         }
         fun pending(): Boolean {
@@ -338,13 +349,16 @@ class PlaybackLabInstrumentedTest {
             instrumentation.runOnMainSync { active = field<kotlinx.coroutines.Job?>(controller, "radioRetryJob")?.isActive == true }
             return active
         }
-        waitFor("radio retry scheduled", 10_000) { pending() && !repo.isPlaying.value }
+        waitFor("radio retry scheduled", 10_000) {
+            check(controller.currentTrack.value?.idString == stationId) { "Radio station changed after interruption" }
+            pending() && !repo.isPlaying.value
+        }
         val errorAt = SystemClock.elapsedRealtime()
         Thread.sleep(720)
         check(pending()) { "Retry already over before focus probe" }
         if (case == "radioMute" || case == "radioSleep") {
             interruptRetryOnDevice(case)
-        } else if (case != "radioRetry") {
+        } else if (case != "radioRetry" && case != "radioEof") {
             val mode = if (case == "radioLoss") "media" else "transient"
             val launch = shell("am start -W -n $probe --es mode $mode --es token $token --ei holdMs 3700")
             check("Error" !in launch)
@@ -372,6 +386,56 @@ class PlaybackLabInstrumentedTest {
         waitFor("station playing again", 40_000) { repo.soundingTrackId.value == stationId && repo.isPlaying.value }
         progress()
         Log.i("YmlLab", "COMPLETE $case")
+    }
+
+    /** Hold the station at a deterministic EOF with both transports down. A separate PCM source
+     * checks the actual Android music stream after the service has released its focus request. */
+    private fun radioNetworkReturn(case: String) {
+        val station = checkNotNull(repo.currentTrackId.value)
+        val audio = checkNotNull(context.getSystemService(AudioManager::class.java))
+        val tone = File.createTempFile("radio", ".wav", context.cacheDir)
+        val other = if (case == "radioBusy") android.media.MediaPlayer() else null
+        try {
+            writeLabTone(tone, 3)
+            withNetworkChanges {
+                val primary = disableBackupNetwork()
+                instrumentation.runOnMainSync {
+                    val player = repo.getPlayer()
+                    val item = checkNotNull(player.currentMediaItem)
+                    player.setMediaItem(item.buildUpon().setUri(Uri.fromFile(tone)).build())
+                    player.prepare()
+                }
+                shell("svc $primary disable")
+                waitFor("radio offline", 15_000) { connectivity.activeNetwork == null }
+                waitFor("station stopped while offline") {
+                    repo.currentTrackId.value == null && !repo.isPlaying.value && !audio.isMusicActive
+                }
+                Thread.sleep(1_000)
+                other?.apply {
+                    setDataSource(tone.path)
+                    isLooping = true
+                    prepare()
+                    start()
+                    waitFor("other music active") { audio.isMusicActive }
+                }
+            }
+            waitFor("network detected", 30_000) { controller.linkState.value == LinkState.GOOD }
+            if (other != null) {
+                Thread.sleep(3_000)
+                check(other.isPlaying && audio.isMusicActive)
+                check(!repo.isPlaying.value && !controller.isStarting.value) { "Radio overtook other audio" }
+                other.stop()
+                instrumentation.runOnMainSync { controller.play() }
+            }
+            waitFor("same station after network return", 40_000) {
+                repo.isPlaying.value && repo.soundingTrackId.value == station
+            }
+            progress()
+            Log.i("YmlLab", "COMPLETE $case")
+        } finally {
+            other?.release()
+            tone.delete()
+        }
     }
 
     /** Same service and output as the local-file run, but with a real, continuous HTTPS stream. */
@@ -403,6 +467,7 @@ class PlaybackLabInstrumentedTest {
                 }
                 try {
                     waitFor("live audio", 40_000L) { repo.soundingTrackId.value == "radio_${station.id}" }
+                    if (case == "radioOffline" || case == "radioBusy") return radioNetworkReturn(case)
                     if (case != "backgroundRadio") return interruptRadioRetry(case)
                     val start = SystemClock.elapsedRealtime()
                     val first = repo.progress.value
@@ -451,7 +516,11 @@ class PlaybackLabInstrumentedTest {
         assumeTrue("requires a dedicated lab emulator", args.getString("ymlLab") == "disposable")
         check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         val id = requireNotNull(args.getString("ymlCase"))
-        if (id in setOf("backgroundRadio", "radioLoss", "radioTransient", "radioRetry", "radioMute", "radioSleep")) return backgroundRadio(id)
+        if (id in setOf(
+                "backgroundRadio", "radioLoss", "radioTransient", "radioRetry",
+                "radioMute", "radioSleep", "radioEof", "radioEofTransient", "radioOffline", "radioBusy"
+            )
+        ) return backgroundRadio(id)
         val runId = requireNotNull(args.getString("ymlRun"))
         val trace = if (args.getString("ymlFocusTrace") == "verify") {
             require(id in setOf("twoCalls", "manual", "media", "assistant", "nav")) { "Unsupported focus trace case" }

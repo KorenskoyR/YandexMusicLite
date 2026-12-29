@@ -913,7 +913,6 @@ class PlaybackController @Inject constructor(
                     audibleEpoch++
                     _isStarting.value = false
                     consecutiveFailedTracks = 0
-                    radioRetryCount = 0
                     offlineSkipDepth = 0
                     retriedTrackId = null
                     heard.onAudible(playerRepository.currentTrackId.value)
@@ -1425,13 +1424,14 @@ class PlaybackController @Inject constructor(
         }
         // A start is already in flight (e.g. a second Play from a headset): don't restart it
         if (_isStarting.value) return
-        if (current.isRadio && radioReconnectPending) {
-            // A direct Play supersedes the timer, even if the old player still holds the failed item.
+        val sameItem = playerRepository.currentTrackId.value == current.idString
+        if (current.isRadio && (radioReconnectPending || sameItem && playerRepository.activePlayerState.value.playbackState == Player.STATE_ENDED)) {
+            // A resumed live EOF needs a new connection. resume() on an ended item would select Next.
             cancelRadioReconnect()
             resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
             return
         }
-        if (playerRepository.currentTrackId.value == current.idString) {
+        if (sameItem) {
             if (current.isRadio) {
                 val pausedMs = afterRest.pausedFor()
                 if (pausedMs != null && pausedMs >= RADIO_RECONNECT_PAUSE_MS) {
@@ -2481,7 +2481,12 @@ class PlaybackController @Inject constructor(
             }
             return
         }
-        playNext(isAuto = true)
+        // A live server can close its stream cleanly. Only an explicit Next should change stations.
+        if (_currentTrack.value?.isRadio == true) {
+            onPlaybackFailure(PlaybackFailure(signal.trackId, 0L, "RADIO_EOF"))
+        } else {
+            playNext(isAuto = true)
+        }
     }
 
     fun persistNow() {
@@ -3275,6 +3280,11 @@ class PlaybackController @Inject constructor(
     private fun resumeIfConnected() {
         if (!waitingForConnection || _linkState.value != LinkState.GOOD) return
         waitingForConnection = false
+        // We may have released focus while offline and missed another app taking over.
+        if (_currentTrack.value?.isRadio == true && !hasPlaybackIntent() && audioFocusBridge.isExternalMusicActive()) {
+            waitingForNext = false
+            return
+        }
         if (waitingForNext) {
             waitingForNext = false
             playNext(isAuto = true, sendFeedback = false)
@@ -3294,6 +3304,7 @@ class PlaybackController @Inject constructor(
                 if (!playing) return@collectLatest
                 var priorId: String? = null
                 var priorPosition = 0L
+                var stableRadioMs = 0L
                 while (true) {
                     val sounding = playerRepository.soundingTrackId.value
                     val position = playerRepository.progress.value
@@ -3301,6 +3312,13 @@ class PlaybackController @Inject constructor(
                     val continuous = elapsed in 1..2_500L && !playerRepository.waitsAfterSeek
                     if (sounding != null && sounding == priorId && continuous) {
                         aheadBudget.heard(sounding, elapsed)
+                        // A server sending a few frames then closing must not buy four more attempts.
+                        if (radioRetryCount > 0 && _currentTrack.value?.isRadio == true) {
+                            stableRadioMs += elapsed
+                            if (stableRadioMs >= RADIO_STABLE_MS) radioRetryCount = 0
+                        }
+                    } else {
+                        stableRadioMs = 0L
                     }
                     priorId = sounding
                     priorPosition = position
@@ -3543,6 +3561,8 @@ class PlaybackController @Inject constructor(
     private fun onPlaybackFailure(failure: PlaybackFailure) {
         val current = _currentTrack.value ?: return
         if (failure.trackId != current.idString) return // stale event from a track we already left
+        // The watchdog and player may both report the same interruption.
+        if (current.isRadio && radioReconnectPending) return
         if (failure.reason == "EMPTY_URL" && preloadManager.noCompatibleStream(current.idString)) {
             skipUnavailable(current, format = true)
             return
@@ -3649,34 +3669,14 @@ class PlaybackController @Inject constructor(
             }
             Recovery.RETRY -> {
                 if (current.isRadio) {
-                    val attempt = ++radioRetryCount
-                    cancelRadioReconnect()
-                    val revision = startRequestId
-                    radioRetryJob = scope.launch {
-                        delay(1_500L * attempt)
-                        if (revision == startRequestId && _currentTrack.value?.idString == current.idString) {
-                            Log.w(TAG, "Reconnecting live radio ${current.idString} (attempt $attempt)")
-                            resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
-                        }
-                    }
+                    scheduleRadioReconnect(current)
                 } else {
                     retriedTrackId = failure.trackId
                     Log.w(TAG, "Retrying ${failure.trackId} from ${failure.positionMs} ms after ${failure.reason}")
                     resolveAndPlay(current, crossfade = false, startPositionMs = failure.positionMs)
                 }
             }
-            Recovery.STOP -> {
-                consecutiveFailedTracks = 0
-                radioRetryCount = 0
-                retriedTrackId = null
-                _isStarting.value = false
-                playerRepository.stop()
-                // A station that went silent with the connection comes back with it
-                waitingForConnection = isOffline()
-                // Keep the track on screen so Play retries it
-                restoredPositionMs.value = if (current.isRadio) 0L else failure.positionMs
-                showMessage(context.getString(if (current.isRadio) R.string.msg_station_unavailable else R.string.msg_playback_failed))
-            }
+            Recovery.STOP -> stopAfterFailure(current, failure.positionMs)
             Recovery.SKIP -> {
                 consecutiveFailedTracks++
                 retriedTrackId = null
@@ -3684,6 +3684,38 @@ class PlaybackController @Inject constructor(
                 playNext(sendFeedback = false)
             }
         }
+    }
+
+    private fun scheduleRadioReconnect(current: TrackDetailsDto) {
+        val attempt = ++radioRetryCount
+        val revision = startRequestId
+        radioRetryJob = scope.launch {
+            delay(1_500L * attempt)
+            if (revision != startRequestId || _currentTrack.value?.idString != current.idString) return@launch
+            radioRetryJob = null
+            // Media3 can recover while the watchdog is waiting.
+            if (playerRepository.soundingTrackId.value == current.idString && !playerRepository.isBuffering.value) return@launch
+            if (isOffline()) {
+                stopAfterFailure(current, 0L)
+                return@launch
+            }
+            Log.w(TAG, "Reconnecting live radio ${current.idString} (attempt $attempt)")
+            resolveAndPlay(current, crossfade = false, startPositionMs = 0L)
+        }
+    }
+
+    private fun stopAfterFailure(current: TrackDetailsDto, positionMs: Long) {
+        consecutiveFailedTracks = 0
+        radioRetryCount = 0
+        retriedTrackId = null
+        _isStarting.value = false
+        if (current.isRadio) playerPausedByController = true
+        playerRepository.stop()
+        // A station that went silent with the connection comes back with it
+        waitingForConnection = isOffline()
+        // Keep the track on screen so Play retries it
+        restoredPositionMs.value = if (current.isRadio) 0L else positionMs
+        showMessage(context.getString(if (current.isRadio) R.string.msg_station_unavailable else R.string.msg_playback_failed))
     }
 
     private fun shouldFallbackFromBrokenDownload(current: TrackDetailsDto, failure: PlaybackFailure): Boolean {
@@ -4292,6 +4324,7 @@ class PlaybackController @Inject constructor(
         /** Longest a stream may keep buffering before we treat the stall as a failure and recover. */
         private const val BUFFERING_TIMEOUT_MS = 15_000L
         private const val RADIO_BUFFERING_TIMEOUT_MS = 30_000L
+        private const val RADIO_STABLE_MS = 15_000L
         private const val RADIO_RECONNECT_PAUSE_MS = 8_000L
         private const val RADIO_PAUSE_STOP_MS = 6_000L
         private const val INITIAL_VIBE_WAIT_MS = 5_000L

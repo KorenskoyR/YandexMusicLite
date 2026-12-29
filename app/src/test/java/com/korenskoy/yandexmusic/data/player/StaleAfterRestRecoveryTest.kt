@@ -1254,15 +1254,202 @@ class StaleAfterRestRecoveryTest {
         finishLateRequest(h, request)
     }
 
-    private suspend fun radioWaitingToReconnect(): Harness {
+    private suspend fun stoppedRadio(): Harness {
         val h = createHarness()
         assertTrue(awaitUntil { h.controller.isSessionRestored.value && h.controller.linkState.value == LinkState.GOOD })
         val track = TrackDetailsDto(id = JsonPrimitive("radio_detskoe_radio"), title = "Detskoe Radio", isRadio = true)
         setCurrentQueue(h.controller, listOf(track), track)
         h.player.currentTrackId.value = track.idString
+        return h
+    }
+
+    private suspend fun radioWaitingToReconnect(): Harness {
+        val h = stoppedRadio()
+        val track = requireNotNull(h.controller.currentTrack.value)
         h.player.playbackErrorEvent.emit(PlaybackFailure(track.idString, 5_000L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
         assertTrue(awaitUntil { h.controller.field<Job?>("radioRetryJob")?.isActive == true })
         return h
+    }
+
+    @Test
+    fun radioEndOfInputReconnectsToTheSameStationButNextStillChangesIt() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        h.player.trackEndedEvent.emit(TrackEndSignal(station.idString, 0L) { true })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(station.idString, h.controller.currentTrack.value?.idString)
+        assertTrue(h.controller.radioReconnectPending)
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(listOf(station.idString), h.player.playCalls.map { it.trackId })
+        h.controller.playNext()
+        assertTrue(awaitUntil { h.controller.currentTrack.value?.idString != station.idString })
+    }
+
+    @Test
+    fun radioCannotBorrowAnExtraSongRetryAfterItsLastAttempt() = runBlocking {
+        val h = stoppedRadio()
+        h.controller.setField("radioRetryCount", PlaybackQueue.MAX_RADIO_RETRIES)
+        val station = requireNotNull(h.controller.currentTrack.value)
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(h.controller.radioReconnectPending)
+        assertNull(h.player.currentTrackId.value)
+        assertEquals(station.idString, h.controller.currentTrack.value?.idString)
+        assertFalse(h.controller.waitingForNetwork)
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+    }
+
+    @Test
+    fun radioOfflineFailureWaitsForConnectivityWithoutHoldingARetry() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        setNetworkOnline(false)
+        shadowOf(Looper.getMainLooper()).idle()
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(h.controller.radioReconnectPending)
+        assertTrue(h.controller.waitingForNetwork)
+        shadowOf(Looper.getMainLooper()).idleFor(15, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(h.player.playCalls.isEmpty())
+        setNetworkOnline(true)
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        assertEquals(station.idString, h.player.playCalls.single().trackId)
+    }
+
+    @Test
+    fun radioRetryDoesNotRestartARecoveredBufferingPlayer() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        h.player.isPlaying.value = true
+        h.player.isBuffering.value = true
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "BUFFERING_TIMEOUT"))
+        assertTrue(awaitUntil { h.controller.radioReconnectPending })
+        h.player.isBuffering.value = false
+        h.player.soundingTrackId.value = station.idString
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(h.controller.radioReconnectPending)
+        assertTrue("An already audible station restarted", h.player.playCalls.isEmpty())
+    }
+
+    @Test
+    fun radioRetryLosesNetworkDuringBackoffThenListenerCancels() = runBlocking {
+        val h = radioWaitingToReconnect()
+        setNetworkOnline(false)
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(h.player.playCalls.isEmpty())
+        assertTrue(h.controller.waitingForNetwork)
+        h.controller.pause()
+        setNetworkOnline(true)
+        shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(h.controller.waitingForNetwork)
+        assertTrue(h.player.playCalls.isEmpty())
+    }
+
+    @Test
+    fun radioBriefBurstsCannotResetTheRetryLimit() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        repeat(PlaybackQueue.MAX_RADIO_RETRIES + 1) {
+            h.player.isPlaying.value = false
+            h.player.soundingTrackId.value = null
+            h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+            shadowOf(Looper.getMainLooper()).idleFor(7, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        assertFalse(h.controller.radioReconnectPending)
+        assertEquals(PlaybackQueue.MAX_RADIO_RETRIES, h.player.playCalls.size)
+    }
+
+    @Test
+    fun radioTransientLossAfterEofReopensTheStationOnlyAfterGain() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        val policy = playbackFocus(h)
+        assertTrue(policy.requestBeforePlay())
+        h.player.trackEndedEvent.emit(TrackEndSignal(station.idString, 0L) { true })
+        shadowOf(Looper.getMainLooper()).idle()
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        shadowOf(Looper.getMainLooper()).idleFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(h.player.playCalls.isEmpty())
+        policy.onFocusChange(android.media.AudioManager.AUDIOFOCUS_GAIN)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(station.idString), h.player.playCalls.map { it.trackId })
+    }
+
+    @Test
+    fun radioDuplicateFailureCannotReplaceAnExistingReconnect() = runBlocking {
+        val h = radioWaitingToReconnect()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        shadowOf(Looper.getMainLooper()).idleFor(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "BUFFERING_TIMEOUT"))
+        shadowOf(Looper.getMainLooper()).idleFor(1_200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertEquals(listOf(station.idString), h.player.playCalls.map { it.trackId })
+        assertFalse(h.controller.radioReconnectPending)
+    }
+
+    @Test
+    fun radioStopRejectsLateFailureUntilPlay() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        h.controller.setField("radioRetryCount", PlaybackQueue.MAX_RADIO_RETRIES)
+        repeat(2) {
+            h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertFalse(h.controller.radioReconnectPending)
+        assertTrue(h.player.playCalls.isEmpty())
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+    }
+
+    @Test
+    fun radioStableProgressRestoresTheRetryBudget() = runBlocking {
+        val h = radioWaitingToReconnect()
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(1, h.controller.field<Int>("radioRetryCount"))
+        repeat(16) {
+            h.player.progress.value += 1_000L
+            shadowOf(Looper.getMainLooper()).idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        assertEquals(0, h.controller.field<Int>("radioRetryCount"))
+        assertEquals(1, h.player.playCalls.size)
+    }
+
+    @Test
+    fun radioRetryAndLateEndCannotOverrideANewSource() = runBlocking {
+        val h = radioWaitingToReconnect()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        val local = TrackDetailsDto(id = JsonPrimitive("local_next"), title = "Next", localUri = "file:///next.mp3")
+        h.controller.playTrack(local.idString, listOf(local), PlaylistSource.LIBRARY)
+        h.player.trackEndedEvent.emit(TrackEndSignal(station.idString, 0L) { error("Stale station EOF") })
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "BUFFERING_TIMEOUT"))
+        shadowOf(Looper.getMainLooper()).idleFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(h.controller.radioReconnectPending)
+        assertEquals(local.idString, h.controller.currentTrack.value?.idString)
+        assertEquals(listOf(local.idString), h.player.playCalls.map { it.trackId })
+    }
+
+    @Test
+    fun radioNetworkReturnDoesNotTakeSoundBackFromAnotherPlayer() = runBlocking {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        setNetworkOnline(false)
+        shadowOf(Looper.getMainLooper()).idle()
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        assertTrue(awaitUntil { h.controller.waitingForNetwork })
+        shadowOf(audio).setIsMusicActive(true)
+        try {
+            setNetworkOnline(true)
+            assertTrue(awaitUntil { h.controller.linkState.value == LinkState.GOOD })
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(h.controller.waitingForNetwork)
+            assertTrue("Automatic reconnect took over the other player", h.player.playCalls.isEmpty())
+            h.controller.play()
+            assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        } finally {
+            shadowOf(audio).setIsMusicActive(false)
+        }
     }
 
     private fun sleepAndWake(h: Harness) {

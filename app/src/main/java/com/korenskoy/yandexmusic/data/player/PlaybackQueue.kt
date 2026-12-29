@@ -258,8 +258,9 @@ object PlaybackQueue {
         radioRetryCount: Int? = null
     ): Recovery = when {
         offline && !isRadio && !isDownloaded -> if (hasCopy) Recovery.RESUME_FROM_COPY else Recovery.CONTINUE_OFFLINE
-        // Live radio reconnects up to [MAX_RADIO_RETRIES] times on transient buffering/network drops when online.
-        isRadio && !offline && radioRetryCount != null && radioRetryCount < MAX_RADIO_RETRIES -> Recovery.RETRY
+        // A station has its own retry budget. It never sets the per-song alreadyRetried flag.
+        isRadio && radioRetryCount != null ->
+            if (!offline && radioRetryCount < MAX_RADIO_RETRIES) Recovery.RETRY else Recovery.STOP
         // A stream that did not come: its own copy, else the device's music, at once. Retrying, skipping and at last
         // stopping, track after silent track, left the car in silence for hours under a hard block (1.15 report)
         networkFailure && !isRadio && !isDownloaded && hasCopy -> Recovery.RESUME_FROM_COPY
