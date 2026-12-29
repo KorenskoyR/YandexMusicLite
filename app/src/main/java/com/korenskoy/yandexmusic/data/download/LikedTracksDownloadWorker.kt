@@ -54,6 +54,7 @@ class LikedTracksDownloadWorker(
         val login = DownloadJobs(applicationContext, deps.authRepository()).claim(inputData) ?: return Result.success()
         val current = { !isStopped && login.current() }
         val downloads = deps.downloadManager()
+        val preload = deps.preloadManager()
         val library = deps.libraryRepository()
         library.loadCached()
         if (!current()) return Result.success()
@@ -98,19 +99,23 @@ class LikedTracksDownloadWorker(
                 }
                 if (upgrade && deps.soundMode().isEconomy()) return Result.success()
                 if (!current()) return Result.success()
-                val stream = deps.preloadManager().resolveForDownload(track.idString, track)
+                val stream = preload.resolveForDownload(track.idString, track)
                 if (!current()) return Result.success()
-                val candidates = stream?.let { listOf(it.url) + it.fallbackUrls }.orEmpty()
-                val ok = when {
-                    stream == null -> false
-                    !upgrade -> candidates.any { url -> current() && downloads.downloadTrack(track.idString, url, stream.quality, stillRequested = current) }
-                    else -> {
-                        val saved = downloads.downloadedQuality(track.idString) ?: stream.bestMp3
-                        // A FLAC file is silent on a device in compatible sound, so the ordinary one is an upgrade
-                        val silentFile = saved?.isLossless == true && deps.soundMode().isCompatible()
-                        saved != null && !silentFile && !StreamVariants.isBetter(stream.quality, saved) ||
-                            candidates.any { url -> current() && downloads.downloadTrack(track.idString, url, stream.quality, replace = true, stillRequested = current) }
-                    }
+                if (stream == null) {
+                    failed++
+                    continue
+                }
+                val saved = if (upgrade) downloads.downloadedQuality(track.idString) ?: stream.bestMp3 else null
+                // Only an explicit upgrade may replace a saved copy with a playable format.
+                if (saved != null && deps.soundMode().selectedCodecs().allowsLocal(saved.codec) &&
+                    !StreamVariants.isBetter(stream.quality, saved)
+                ) continue
+                val candidates = listOf(stream.url) + stream.fallbackUrls
+                val ok = candidates.any { url ->
+                    current() && preload.allowsDownload(stream.quality) && downloads.downloadTrack(
+                        track.idString, url, stream.quality, replace = upgrade,
+                        stillRequested = { current() && preload.allowsDownloadNow(stream.quality) }
+                    )
                 }
                 if (!ok) failed++
             }

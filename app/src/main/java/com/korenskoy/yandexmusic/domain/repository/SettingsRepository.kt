@@ -26,6 +26,9 @@ data class ProfileNavigation(
     val last: String?
 )
 
+/** A single profile snapshot. A missing FLAC choice still uses device decoder detection. */
+data class CodecPreferences(val excludeFlac: Boolean?, val excludeAac: Boolean = false)
+
 interface SettingsRepository {
     val isDarkTheme: Flow<Boolean>
     val autoDownloadLikedTracks: Flow<Boolean>
@@ -75,6 +78,8 @@ interface SettingsRepository {
     /** Independent of bitrate. Null means use the device's decoder capabilities. */
     val compatibleSound: Flow<Boolean?>
     suspend fun setCompatibleSound(enabled: Boolean)
+    val codecPreferences: Flow<CodecPreferences> get() = compatibleSound.map { CodecPreferences(it) }
+    suspend fun setExcludeAac(enabled: Boolean) = Unit
 
     /** What plays by itself when the app starts. */
     val startMusic: Flow<StartMusic>

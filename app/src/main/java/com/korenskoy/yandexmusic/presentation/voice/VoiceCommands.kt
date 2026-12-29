@@ -62,6 +62,8 @@ internal object VoiceCommands {
             add(VoiceIntent.Style(WaveStyle.ANY), "Верни любой стиль", "Сними фильтр стиля")
         }
         with(Group("Переключатели")) {
+            codec(VoiceFeature.COMPATIBLE, listOf("FLAC", "флак", "флэк"))
+            codec(VoiceFeature.EXCLUDE_AAC, listOf("AAC", "аас", "а а си", "эй эй си", "а а с"))
             for (feature in VoiceFeature.entries) {
                 fun phrases(prefix: String) = feature.names.map { "$prefix $it" }
                 val on = phrases("Включи")
@@ -84,6 +86,13 @@ internal object VoiceCommands {
     }
 
     fun match(normalized: String): VoiceIntent? = fixed[normalized]
+
+    // The switches express a ban, so "enable AAC" turns the AAC switch off.
+    private fun Group.codec(feature: VoiceFeature, names: List<String>) {
+        fun phrases(vararg prefixes: String) = prefixes.flatMap { prefix -> names.map { "$prefix $it" } }
+        add(VoiceIntent.Switch(feature, true), phrases("Не используй", "Не использовать", "Отключи", "Выключи", "Запрети"))
+        add(VoiceIntent.Switch(feature, false), phrases("Разреши", "Используй", "Включи"))
+    }
 
     private fun Group.navigation() {
         add(VoiceIntent.Open(VoiceDestination.HOME), "Домой", "На главную", "Открой главную", "Вернись на главную")

@@ -89,6 +89,7 @@ data class SettingsUiState(
     val soundQuality: SoundQuality = SoundQuality.AUTO,
     val hideCarTab: Boolean = false,
     val compatibleSound: Boolean = false,
+    val excludeAac: Boolean = false,
     val crossfadeSeconds: Int = 3,
     val normalizeVolume: Boolean = false,
     val equalizerAvailable: Boolean = false,
@@ -140,7 +141,10 @@ data class SettingsUiState(
     val carOnlyMode: Boolean = false,
     val carSourceBar: Boolean = true,
     val profileKey: String = ""
-)
+) {
+    val allowedSoundFormats: String
+        get() = listOfNotNull("FLAC".takeUnless { compatibleSound }, "AAC".takeUnless { excludeAac }, "MP3").joinToString(", ")
+}
 
 /** What the settings can do. Every action has a harmless default, so previews and tests pass only what they need. */
 data class SettingsActions(
@@ -155,6 +159,7 @@ data class SettingsActions(
     val onSoundQualityChange: (SoundQuality) -> Unit = {},
     val onHideCarTabChange: (Boolean) -> Unit = {},
     val onCompatibleSoundChange: (Boolean) -> Unit = {},
+    val onExcludeAacChange: (Boolean) -> Unit = {},
     val onCrossfadeChange: (Int) -> Unit = {},
     val onNormalizeVolumeChange: (Boolean) -> Unit = {},
     val onOpenEqualizer: () -> Unit = {},

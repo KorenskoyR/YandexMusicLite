@@ -66,6 +66,7 @@ class CollectionDownloadWorker(
                 deps.downloadManager().copyFromReserve(track, quality, deps.roadReserve()) {
                     val account = deps.authRepository().getActiveAccount()
                     !isStopped && owner.current() && account?.hasVerifiedActivePlus() == true &&
+                        deps.preloadManager().allowsDownloadNow(quality) &&
                         deps.offlineCollections().get(key)?.tracks?.any { it.idString == track.idString } == true
                 }
             },
@@ -233,12 +234,13 @@ class CollectionDownloadWorker(
         ): Boolean {
             val stream = preload.resolveForDownload(track.idString, track, onTemporaryFailure = onTemporaryFailure)
             if (isStopped()) return false
-            if (stream != null && canReuseReserve(stream) && reuse(track, stream.quality)) return true
+            if (stream == null) return false
+            if (canReuseReserve(stream) && preload.allowsDownload(stream.quality) && reuse(track, stream.quality)) return true
             if (isStopped()) return false
-            if (stream != null && downloadFromStream(downloads, track.idString, stream, isStopped, onTemporaryFailure)) return true
-            if (!isStopped() && stream != null && CensorBypassRepository.isBypassUrl(stream.url)) {
+            if (downloadFromStream(preload, downloads, track.idString, stream, isStopped, onTemporaryFailure)) return true
+            if (!isStopped() && CensorBypassRepository.isBypassUrl(stream.url)) {
                 val fallback = preload.resolveForDownload(track.idString, track, allowBypass = false, onTemporaryFailure = onTemporaryFailure)
-                if (fallback != null && downloadFromStream(downloads, track.idString, fallback, isStopped, onTemporaryFailure)) return true
+                if (fallback != null && downloadFromStream(preload, downloads, track.idString, fallback, isStopped, onTemporaryFailure)) return true
             }
             return false
         }
@@ -250,6 +252,7 @@ class CollectionDownloadWorker(
         }
 
         private suspend fun downloadFromStream(
+            preload: TrackPreloadManager,
             downloads: TrackDownloadManager,
             trackId: String,
             stream: TrackPreloadManager.ResolvedStream,
@@ -258,8 +261,10 @@ class CollectionDownloadWorker(
         ): Boolean {
             val candidates = listOf(stream.url) + stream.fallbackUrls
             return candidates.any { url ->
-                !isStopped() && downloads.downloadTrack(
-                    trackId, url, stream.quality, stillRequested = { !isStopped() }, onTemporaryFailure = onTemporaryFailure
+                !isStopped() && preload.allowsDownload(stream.quality) && downloads.downloadTrack(
+                    trackId, url, stream.quality,
+                    stillRequested = { !isStopped() && preload.allowsDownloadNow(stream.quality) },
+                    onTemporaryFailure = onTemporaryFailure
                 )
             }
         }

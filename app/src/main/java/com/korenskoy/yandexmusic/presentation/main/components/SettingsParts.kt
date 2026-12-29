@@ -352,27 +352,37 @@ internal fun ColumnScope.SoundQualityPage(state: SettingsUiState, actions: Setti
             }
         }
     }
-    SettingsGroup(null) {
-        Row(
-            Modifier.fillMaxWidth()
-                .toggleable(state.compatibleSound, role = Role.Switch, onValueChange = actions.onCompatibleSoundChange)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SoundOptionLabel(
-                stringResource(R.string.settings_sound_compatible),
-                stringResource(R.string.settings_sound_compatible_note),
-                Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(12.dp))
-            HiFiSwitch(
-                state.compatibleSound,
-                actions.onCompatibleSoundChange,
-                Modifier.focusProperties { canFocus = false }.clearAndSetSemantics {}
-            )
-        }
+    SettingsGroup(stringResource(R.string.settings_sound_compatibility)) {
+        CodecSwitch(
+            stringResource(R.string.settings_exclude_flac), stringResource(R.string.settings_exclude_flac_note),
+            state.compatibleSound, actions.onCompatibleSoundChange
+        )
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+        CodecSwitch(
+            stringResource(R.string.settings_exclude_aac), stringResource(R.string.settings_exclude_aac_note),
+            state.excludeAac, actions.onExcludeAacChange
+        )
     }
+    Text(
+        stringResource(R.string.settings_sound_allowed_formats, state.allowedSoundFormats),
+        color = palette.textSecondary, fontSize = 13.sp, lineHeight = 17.sp,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+    )
     LaunchedEffect(Unit) { if (input.inputMode == InputMode.Keyboard) focus.requestFocus() }
+}
+
+@Composable
+private fun CodecSwitch(title: String, hint: String, excluded: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(excluded, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SoundOptionLabel(title, hint, Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        HiFiSwitch(excluded, onChange, Modifier.focusProperties { canFocus = false }.clearAndSetSemantics {})
+    }
 }
 
 @Composable

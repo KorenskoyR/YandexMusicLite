@@ -22,6 +22,7 @@ internal fun VoiceEnvironment.switch(command: VoiceIntent.Switch): VoiceResult {
         VoiceFeature.ARTISTS_ONLY -> vm.setFavoriteArtistsOnly(on)
         VoiceFeature.SMOOTH -> actions.onSmoothPlaybackChange(on)
         VoiceFeature.COMPATIBLE -> actions.onCompatibleSoundChange(on)
+        VoiceFeature.EXCLUDE_AAC -> actions.onExcludeAacChange(on)
         VoiceFeature.NORMALIZE -> actions.onNormalizeVolumeChange(on)
         VoiceFeature.EQUALIZER -> actions.equalizer.onEnabled(on)
         VoiceFeature.EXPLICIT -> actions.onSkipExplicitChange(on)

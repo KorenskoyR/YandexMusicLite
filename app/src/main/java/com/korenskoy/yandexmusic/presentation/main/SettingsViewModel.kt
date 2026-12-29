@@ -52,6 +52,7 @@ import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.SoundMode
 import com.korenskoy.yandexmusic.data.player.SoundQuality
+import com.korenskoy.yandexmusic.data.player.CodecPolicy
 import com.korenskoy.yandexmusic.presentation.main.components.titleRes
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.domain.model.AnimationMode
@@ -126,7 +127,7 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private data class Sound(
-        val compatible: Boolean,
+        val codecs: CodecPolicy,
         val crossfade: Int,
         val normalize: Boolean,
         val startMusic: StartMusic,
@@ -192,13 +193,13 @@ class SettingsViewModel @Inject constructor(
 
     private val sound: Flow<Sound> = combine(
         combine(
-            combine(soundMode.compatible, settings.crossfadeSeconds, settings.normalizeVolume, ::Triple),
+            combine(soundMode.codecs, settings.crossfadeSeconds, settings.normalizeVolume, ::Triple),
             combine(settings.startMusic, settings.bluetoothAutoplay, settings.skipExplicit, ::Triple),
             equalizerFound,
             combine(settings.skipAi, settings.autoStartMode, settings.pauseOnHeadUnitSleep, ::Triple),
             appEqualizer.state
-        ) { (compatible, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStartMode, pauseSleep), appEq ->
-            Sound(compatible, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStartMode, pauseSleep)
+        ) { (codecs, crossfade, normalize), (start, bluetooth, explicit), eq, (ai, autoStartMode, pauseSleep), appEq ->
+            Sound(codecs, crossfade, normalize, start, bluetooth, explicit, eq, ai, appEq, autoStartMode, pauseSleep)
         },
         censorUi
     ) { s, (censorEnabled, censorCount, refreshing) ->
@@ -242,7 +243,8 @@ class SettingsViewModel @Inject constructor(
 
     private val baseState = combine(sound, look, scale, library, storage.state) { s, l, sc, lib, card ->
         SettingsUiState(
-            compatibleSound = s.compatible,
+            compatibleSound = s.codecs.excludeFlac,
+            excludeAac = s.codecs.excludeAac,
             crossfadeSeconds = s.crossfade,
             normalizeVolume = s.normalize,
             equalizerAvailable = s.equalizer != null,
@@ -306,6 +308,7 @@ class SettingsViewModel @Inject constructor(
 
     fun setSoundQuality(quality: SoundQuality) = save { setSoundQuality(quality) }
     fun setCompatibleSound(enabled: Boolean) = save { setCompatibleSound(enabled) }
+    fun setExcludeAac(enabled: Boolean) = save { setExcludeAac(enabled) }
 
     fun setCrossfade(seconds: Int) = save { setCrossfadeSeconds(seconds) }
     fun setNormalizeVolume(enabled: Boolean) = save { setNormalizeVolume(enabled) }
@@ -355,7 +358,7 @@ class SettingsViewModel @Inject constructor(
                 "Эквалайзер: " + if (eq.settings.enabled) "включён (" + (eq.preset?.name ?: "своя настройка") + ")" else "выключен",
                 "Кроссфейд: " + if (s.crossfadeSeconds == 0) "выкл" else "${s.crossfadeSeconds} с",
                 "Выравнивание громкости: " + if (s.normalizeVolume) "вкл" else "выкл",
-                "Качество: ${context.getString(s.soundQuality.titleRes)} · Совместимое: " + if (s.compatibleSound) "вкл" else "выкл",
+                "Качество: ${context.getString(s.soundQuality.titleRes)} · Форматы: ${s.allowedSoundFormats}",
                 "Режим аудио: $audioMode · Подписка Плюс: $plusStatus",
                 storage.diagnosticSummary()
             )

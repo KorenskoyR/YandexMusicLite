@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
+import com.korenskoy.yandexmusic.data.player.CodecPolicy
 import com.korenskoy.yandexmusic.data.player.SoundMode
 import com.korenskoy.yandexmusic.data.player.SoundQuality
 import com.korenskoy.yandexmusic.data.repository.RadioRepository
@@ -121,6 +122,36 @@ class ProfileSettingsMigrationTest {
         reopened.setCarOnlyMode(false)
         reopened.setHideCarTab(false)
         assertEquals(classic.copy(hiddenCarTab = false, sourceBar = false), reopened.navigation.first())
+    }
+
+    @Test
+    fun codecExclusionsAreOneProfileSnapshotAndPreserveExplicitLegacyChoices() = runBlocking {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val first = UserAccount(uid = "1101", token = "test")
+        val second = UserAccount(uid = "2202", token = "test")
+        val auth = SwitchableAuth(first)
+        context.dataStore.edit {
+            it.clear()
+            it[booleanPreferencesKey("compatible_sound")] = true
+            it[booleanPreferencesKey("u_2202__compatible_sound")] = false
+        }
+        val settings = SettingsRepositoryImpl(context, auth)
+        val mode = SoundMode(settings)
+        assertEquals(CodecPolicy(excludeFlac = true), mode.selectedCodecs())
+        settings.setExcludeAac(true)
+        assertEquals(CodecPolicy(true, true), mode.selectedCodecs())
+        auth.setActive(second)
+        assertEquals(CodecPolicy(false, false), mode.selectedCodecs())
+        settings.setExcludeAac(true)
+        assertEquals(CodecPolicy(false, true), mode.selectedCodecs())
+        auth.setActive(first)
+        val reopened = SoundMode(SettingsRepositoryImpl(context, auth))
+        assertEquals(CodecPolicy(true, true), reopened.selectedCodecs())
+        settings.setCompatibleSound(false)
+        assertEquals(CodecPolicy(false, true), reopened.selectedCodecs())
+        auth.setActive(UserAccount(uid = "3303", token = "test"))
+        assertEquals(null, settings.codecPreferences.first().excludeFlac)
+        assertFalse(settings.codecPreferences.first().excludeAac)
     }
 
     @Test

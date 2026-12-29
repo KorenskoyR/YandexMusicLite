@@ -44,6 +44,20 @@ class VoiceCommandTest {
     }
 
     @Test
+    fun codecFiltersAcceptNaturalCommandsWithoutReversingTheOldSwitch() {
+        assertEquals(VoiceIntent.Switch(VoiceFeature.COMPATIBLE, true), command("Включи совместимый звук"))
+        assertEquals(VoiceIntent.Switch(VoiceFeature.COMPATIBLE, true), command("Не используй FLAC"))
+        assertEquals(VoiceIntent.Switch(VoiceFeature.COMPATIBLE, false), command("Разреши флак"))
+        val excluded = command("Не используй AAC")
+        val permitted = command("Разреши AAC")
+        assertEquals(VoiceIntent.Switch(VoiceFeature.EXCLUDE_AAC, true), excluded)
+        assertEquals(VoiceIntent.Switch(VoiceFeature.EXCLUDE_AAC, false), permitted)
+        assertEquals(excluded, command("Отключи а а си"))
+        assertEquals(permitted, command("Включи AAC"))
+        assertEquals(VoiceIntent.Media("Включи песню AAC", true), command("Включи песню AAC"))
+    }
+
+    @Test
     fun commandCoverageAndExamplesCannotDriftSilently() {
         val examples = VoiceCommands.examples.map { it.phrase }
         val parsed = examples.map { command(it) }

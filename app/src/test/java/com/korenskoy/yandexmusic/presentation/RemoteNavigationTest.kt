@@ -103,13 +103,15 @@ class RemoteNavigationTest {
     fun phoneQualityAndCompatibilityAreIndependentAndBackShowsSelection() {
         val selected = mutableStateOf(SoundQuality.AUTO)
         val compatible = mutableStateOf(false)
+        val noAac = mutableStateOf(false)
         compose.setContent {
             YandexMusicTheme(darkTheme = false) {
                 SettingsSheet(
-                    state = SettingsUiState(soundQuality = selected.value, compatibleSound = compatible.value),
+                    state = SettingsUiState(soundQuality = selected.value, compatibleSound = compatible.value, excludeAac = noAac.value),
                     actions = SettingsActions(
                         onSoundQualityChange = { selected.value = it },
-                        onCompatibleSoundChange = { compatible.value = it }
+                        onCompatibleSoundChange = { compatible.value = it },
+                        onExcludeAacChange = { noAac.value = it }
                     ),
                     onDismiss = {},
                     initialPage = SettingsPage.PLAYBACK
@@ -121,9 +123,15 @@ class RemoteNavigationTest {
         compose.waitForIdle()
         for (label in listOf("Автоматическое", "Превосходное", "Оптимальное", "Экономичное")) {
             compose.onNodeWithText(label).performScrollTo().performClick()
-            compose.onNodeWithText("Совместимое").performScrollTo().performClick().assertIsOn()
+            compose.onNodeWithText("Не использовать FLAC").performScrollTo().performClick().assertIsOn()
+            compose.onNodeWithText("Для каталога и новых загрузок — AAC, MP3.").assertExists()
+            compose.onNodeWithText("Не использовать AAC").performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.onNodeWithText("Для каталога и новых загрузок — MP3.").assertExists()
             compose.onNodeWithText(label).assertIsSelected()
-            compose.onNodeWithText("Совместимое").performClick().assertIsOff()
+            compose.onNodeWithText("Не использовать FLAC").performScrollTo().performClick().assertIsOff()
+            compose.onNodeWithText("Для каталога и новых загрузок — FLAC, MP3.").assertExists()
+            compose.onNodeWithText("Не использовать AAC").performScrollTo().assertIsOn().performClick().assertIsOff()
+            compose.onNodeWithText("Для каталога и новых загрузок — FLAC, AAC, MP3.").assertExists()
             compose.onNodeWithText(label).assertIsSelected()
         }
         compose.onNodeWithContentDescription("Назад").performClick()

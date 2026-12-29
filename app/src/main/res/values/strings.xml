@@ -438,8 +438,6 @@
     <string name="settings_sound_optimal_note">Баланс качества звука и расхода трафика.</string>
     <string name="settings_sound_economy">Экономичное</string>
     <string name="settings_sound_economy_note">Для медленного интернета и минимального расхода трафика.</string>
-    <string name="settings_sound_compatible">Совместимое</string>
-    <string name="settings_sound_compatible_note">Включите, если трек играет без звука. Приложение не будет запрашивать FLAC.</string>
     <string name="settings_section_playback">Воспроизведение</string>
     <string name="settings_section_interface">Интерфейс</string>
     <string name="settings_g_profile">Профиль</string>

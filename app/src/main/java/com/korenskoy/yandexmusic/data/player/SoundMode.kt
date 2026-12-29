@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.player
 
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import com.korenskoy.yandexmusic.domain.repository.CodecPreferences
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,17 +18,27 @@ import javax.inject.Singleton
 
 enum class SoundQuality { AUTO, EXCELLENT, OPTIMAL, ECONOMY }
 
-/**
- * "Compatible" sound: some old head units play a FLAC track in silence, with no error anywhere, so the app
- * cannot notice by itself and the user chooses. In this mode everything goes through the ordinary stream.
- * Nothing chosen yet: compatible only on a device without a FLAC decoder.
- */
+/** Only formats the catalogue player knows how to handle. Container names alone are not a codec. */
+data class CodecPolicy(val excludeFlac: Boolean = false, val excludeAac: Boolean = false) {
+    fun allows(codec: String?): Boolean = when (codec?.trim()?.lowercase()) {
+        "mp3" -> true
+        "flac", "flac-mp4" -> !excludeFlac
+        "aac", "aac-mp4", "he-aac", "aac-lc", "aac+", "aacp" -> !excludeAac
+        else -> false
+    }
+
+    /** Pre-1.6 downloads were MP3 and had no quality sidecar. Never infer a codec from the file extension. */
+    fun allowsLocal(codec: String?): Boolean = codec.isNullOrBlank() || allows(codec)
+}
+
+/** The original compatible-sound choice controls only FLAC. AAC always needs an explicit opt-out. */
 @Singleton
 class SoundMode(
-    private val chosen: Flow<Boolean?>,
+    chosen: Flow<Boolean?>,
     private val save: suspend (Boolean) -> Unit,
     hasFlacDecoder: () -> Boolean,
-    private val qualityChoice: Flow<SoundQuality>
+    private val qualityChoice: Flow<SoundQuality>,
+    choices: Flow<CodecPreferences> = chosen.map { CodecPreferences(it) }
 ) {
     constructor(chosen: Flow<Boolean?>, save: suspend (Boolean) -> Unit, hasFlacDecoder: () -> Boolean) :
         this(chosen, save, kotlinx.coroutines.flow.flowOf(false), hasFlacDecoder)
@@ -36,7 +47,10 @@ class SoundMode(
         this(chosen, save, hasFlacDecoder, economyChoice.map { if (it) SoundQuality.ECONOMY else SoundQuality.EXCELLENT })
 
     @Inject
-    constructor(settings: SettingsRepository) : this(settings.compatibleSound, settings::setCompatibleSound, ::deviceHasFlacDecoder, settings.soundQuality)
+    constructor(settings: SettingsRepository) : this(
+        settings.compatibleSound, settings::setCompatibleSound, ::deviceHasFlacDecoder,
+        settings.soundQuality, settings.codecPreferences
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val quality: StateFlow<SoundQuality> = qualityChoice.stateIn(scope, SharingStarted.Eagerly, SoundQuality.AUTO)
@@ -46,14 +60,16 @@ class SoundMode(
 
     private val decoderPresent by lazy(hasFlacDecoder)
 
-    private fun isCompatible(choice: Boolean?): Boolean = choice ?: !decoderPresent
+    private val policy = choices.map { CodecPolicy(it.excludeFlac ?: !decoderPresent, it.excludeAac) }
+    val codecs: StateFlow<CodecPolicy> = policy.stateIn(scope, SharingStarted.Eagerly, CodecPolicy())
+    suspend fun selectedCodecs(): CodecPolicy = policy.first()
 
     /** For the main thread. False for the moment it takes the saved choice to load. */
-    val compatible: StateFlow<Boolean> = chosen.map(::isCompatible)
+    val compatible: StateFlow<Boolean> = codecs.map { it.excludeFlac }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Always the saved choice: a request must not slip through while it loads. */
-    suspend fun isCompatible(): Boolean = isCompatible(chosen.first())
+    suspend fun isCompatible(): Boolean = selectedCodecs().excludeFlac
 
     /** Returns once [compatible] says so too, so what happens next already sees the new mode. */
     suspend fun choose(enabled: Boolean) {

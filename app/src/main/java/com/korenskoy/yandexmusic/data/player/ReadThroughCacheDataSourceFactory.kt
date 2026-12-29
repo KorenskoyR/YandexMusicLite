@@ -232,6 +232,7 @@ class ReadThroughCacheDataSourceFactory(
         // One reader keeps the same HTTP response. No link renewal, extra GET or audio-thread disk I/O.
         private fun startMp3Tail(active: CaptureSession) {
             val response = mp3Response ?: return
+            if (!canFinish(active)) return
             val remaining = expectedLength - bytesWritten
             if (remaining !in 0L..ResponseTail.MAX_BYTES.toLong()) return
             trace?.event("tail_$remaining")
@@ -363,8 +364,10 @@ class ReadThroughCacheDataSourceFactory(
             if (downloadManager.isKnownDownloaded(trackId) || downloadManager.isDownloading(trackId)) return skip("download")
 
             val currentQ = quality ?: return skip("unknown_format")
+            if (!preloadManager.allowsDownloadNow(currentQ)) return skip("excluded_format")
             val existingQ = reserve.qualityOf(trackId)
-            val compatibleMatches = existingQ != null && existingQ.original == currentQ.original &&
+            val compatibleMatches = existingQ != null && preloadManager.allowsDownloadNow(existingQ) &&
+                existingQ.original == currentQ.original &&
                 RoadPlan.copyIsEnough(currentQ, existingQ) &&
                 !(existingQ.isLossless && !currentQ.isLossless)
             if (compatibleMatches) return skip("existing")
@@ -493,7 +496,7 @@ class ReadThroughCacheDataSourceFactory(
                         part.delete()
                         return@launch
                     }
-                    if (downloadManager.isKnownDownloaded(trackId)) {
+                    if (!canFinish(active) || downloadManager.isKnownDownloaded(trackId)) {
                         part.delete()
                         return@launch
                     }
@@ -525,7 +528,8 @@ class ReadThroughCacheDataSourceFactory(
     }
 
     private fun canFinish(active: CaptureSession): Boolean =
-        !active.ioFailed.get() && active.generation == reserve.generation && active.owner == reserve.ownerTag()
+        !active.ioFailed.get() && active.generation == reserve.generation && active.owner == reserve.ownerTag() &&
+            preloadManager.allowsDownloadNow(active.quality)
 
     private suspend fun appendRemainder(active: CaptureSession, pending: ResponseTail?, missing: Long): Long {
         val bytes = pending?.remainder() ?: return 0L

@@ -2,6 +2,7 @@ package com.korenskoy.yandexmusic.data.network
 
 import com.korenskoy.yandexmusic.data.dto.DownloadInfoResponseDto
 import com.korenskoy.yandexmusic.data.dto.ResponseWrapper
+import com.korenskoy.yandexmusic.data.player.CodecPolicy
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +17,50 @@ class StreamVariantsTest {
 
     private fun ranked(vararg offered: DownloadInfoResponseDto) =
         StreamVariants.ranked(offered.toList()).map { "${it.codec}${it.bitrateInKbps}" }
+
+    @Test
+    fun codecMatrixUsesOnlyFullPermittedFormatsAtEveryTargetRate() {
+        val formats = listOf(v("flac", 1411), v("aac", 192), v("mp3", 128))
+        for (restriction in 0..3) {
+            val policy = CodecPolicy(excludeFlac = restriction and 1 != 0, excludeAac = restriction and 2 != 0)
+            for (supply in 0..7) {
+                val offered = formats.filterIndexed { index, _ -> supply and (1 shl index) != 0 }
+                val input = offered + v("mp3", 320, preview = true) + v("other", 256)
+                val expected = offered.filterNot {
+                    (it.codec == "aac" && policy.excludeAac) || (it.codec == "flac" && policy.excludeFlac)
+                }
+                assertEquals(offered.isNotEmpty() && expected.isEmpty(), StreamVariants.excludedOnly(input, policy))
+                for (ceiling in listOf(0, 192, 320, Int.MAX_VALUE)) {
+                    val actual = StreamVariants.full(input, policy, ceiling)
+                    assertEquals(expected.toSet(), actual.toSet())
+                    val best = expected.maxByOrNull { if (it.bitrateInKbps > ceiling) -it.bitrateInKbps else it.bitrateInKbps }
+                    assertEquals(best, actual.firstOrNull())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun codecFilterAppliesToRequestsAndUnexpectedHighQualityReplies() {
+        val noAac = CodecPolicy(excludeAac = true)
+        val noFlac = CodecPolicy(excludeFlac = true)
+        val mp3Only = CodecPolicy(excludeFlac = true, excludeAac = true)
+        val codecs = "flac,flac-mp4,aac-mp4,aac,mp3"
+        assertEquals("flac,flac-mp4,mp3", StreamVariants.requestCodecs(codecs, noAac))
+        assertEquals("aac-mp4,aac,mp3", StreamVariants.requestCodecs(codecs, noFlac))
+        assertEquals("mp3", StreamVariants.requestCodecs(codecs, mp3Only))
+        assertEquals("", StreamVariants.requestCodecs("aac-mp4,AAC", mp3Only))
+        for (codec in listOf("AAC", "aac-mp4", "he-aac", null, "", "unknown")) {
+            assertEquals(null, StreamVariants.hqQuality(codec, 320, noAac))
+        }
+        assertTrue(noAac.allows("FLAC-MP4"))
+        assertTrue(mp3Only.allowsLocal(null))
+        assertFalse(mp3Only.allows(null))
+        assertEquals("mp3", StreamVariants.hqQuality("MP3", 320, mp3Only)?.codec)
+        assertEquals("aac-mp4", StreamVariants.hqQuality("AAC-MP4", 256, noFlac)?.codec)
+        assertEquals(null, StreamVariants.hqQuality("flac", 1411, noFlac))
+        assertEquals(null, StreamVariants.hqQuality("mp3", 192, mp3Only))
+    }
 
     @Test
     fun balancedChoosesFullFormatsBelowCeilingThenClosestAbove() {

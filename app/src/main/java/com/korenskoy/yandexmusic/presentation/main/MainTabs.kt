@@ -892,6 +892,7 @@ internal fun settingsHost(
             onCarOnlyModeChange = settingsVm::setCarOnlyMode,
             onCarSourceBarChange = settingsVm::setCarSourceBar,
             onCompatibleSoundChange = settingsVm::setCompatibleSound,
+            onExcludeAacChange = settingsVm::setExcludeAac,
             onCrossfadeChange = settingsVm::setCrossfade,
             onNormalizeVolumeChange = settingsVm::setNormalizeVolume,
             onOpenEqualizer = { settingsVm.openEqualizer(activity) },

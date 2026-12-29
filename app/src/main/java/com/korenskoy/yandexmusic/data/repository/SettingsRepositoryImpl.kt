@@ -23,6 +23,7 @@ import com.korenskoy.yandexmusic.domain.model.ThemePolicy
 import com.korenskoy.yandexmusic.domain.model.ThemeScheduleType
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
+import com.korenskoy.yandexmusic.domain.repository.CodecPreferences
 import com.korenskoy.yandexmusic.domain.repository.SafeInsets
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -285,9 +286,16 @@ class SettingsRepositoryImpl(
     override val hideCarTab = hideCarTabPref.first
     override suspend fun setHideCarTab(enabled: Boolean) = hideCarTabPref.second(enabled)
 
-    override val compatibleSound: Flow<Boolean?> = profileFlow { prefs, prefix ->
-        prefs[booleanPreferencesKey(prefix + "compatible_sound")]
+    // Keep the original key, including explicit false. Absence and false have different meanings.
+    override val codecPreferences = profileFlow { prefs, prefix ->
+        CodecPreferences(
+            excludeFlac = prefs[booleanPreferencesKey(prefix + "compatible_sound")],
+            excludeAac = prefs[booleanPreferencesKey(prefix + "exclude_aac")] ?: false
+        )
     }
+    override val compatibleSound = codecPreferences.map { it.excludeFlac }
+    private val aacPref = profileBool("exclude_aac", false)
+    override suspend fun setExcludeAac(enabled: Boolean) = aacPref.second(enabled)
 
     override suspend fun setCompatibleSound(enabled: Boolean) {
         val uid = currentUid()
@@ -569,7 +577,7 @@ class SettingsRepositoryImpl(
 
         val PROFILE_BOOL_KEYS = listOf(
             "dark_theme", "auto_download_liked", "steering_wheel_on_left", "ui_scale_auto",
-            "compatible_sound", "hide_car_tab", "economy_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
+            "compatible_sound", "exclude_aac", "hide_car_tab", "economy_sound", "expand_player_on_play", "swipe_to_close_mini_player", "car_clock",
             "normalize_volume", "bluetooth_autoplay", "auto_start_with_device", "skip_explicit",
             "skip_ai", "smooth_playback", "fullscreen_mode", "pause_on_hu_sleep",
             "shuffle_pinned", "censor_bypass_enabled", "car_only_mode", "car_source_bar"

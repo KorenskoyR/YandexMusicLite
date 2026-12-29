@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_sound_compatibility">Совместимость</string>
+    <string name="settings_exclude_flac">Не использовать FLAC</string>
+    <string name="settings_exclude_flac_note">Если треки в Lossless играют без звука.</string>
+    <string name="settings_exclude_aac">Не использовать AAC</string>
+    <string name="settings_exclude_aac_note">Если на устройстве пропадает звук в AAC.</string>
+    <string name="settings_sound_allowed_formats">Для каталога и новых загрузок — %1$s.</string>
+</resources>
