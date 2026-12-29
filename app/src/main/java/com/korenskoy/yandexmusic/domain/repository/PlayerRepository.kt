@@ -125,6 +125,8 @@ interface PlayerRepository {
     fun triggerSkipNext()
     fun triggerSkipPrev()
     fun stop()
+    /** Close the radio socket but keep the paused station in the media session. */
+    fun stopForRadioPause() = stop()
     fun release()
     fun getPlayer(): Player
 }

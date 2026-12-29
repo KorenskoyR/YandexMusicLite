@@ -322,7 +322,10 @@ class MusicService : MediaLibraryService() {
                 diagnostics?.signal(if (isAssistantOnly) FocusEvent.ASSISTANT_END else FocusEvent.CALL_END)
                 val tag = if (isAssistantOnly) "ASSISTANT_END" else "CALL_END"
                 journal.record(PlaybackJournal.Kind.FOCUS, detail = "$tag · ${callAndAssistantWatch?.diagnosticSnapshot().orEmpty()}")
-                if (!isAssistantOnly) focus.onCallRouteChanged(false)
+                if (!isAssistantOnly) {
+                    focus.onCallRouteChanged(false)
+                    playbackController.resumeIfConnected()
+                }
             }
         ).also { callAndAssistantWatch = it }
         diagnostics = FocusDiagnostics(journal.focusTrace, serviceScope, playerRepository, playbackController, audioManager, watch)
@@ -769,13 +772,12 @@ class MusicService : MediaLibraryService() {
         diagnostics?.signal(FocusEvent.SERVICE_END)
         diagnostics = null
         traceStart("destroyed")
-        playbackController.cancelRadioReconnect()
         if (muteObserverRegistered) unregisterReceiver(muteObserver)
-        playbackController.mediaMute.cancelResume()
-        playbackController.onMediaMute(false)
         if (playerRepository.isPlaying.value) {
             journal.record(PlaybackJournal.Kind.SERVICE, title = playbackController.currentTrack.value?.title, detail = "onDestroy while playing")
         }
+        playbackController.onPlaybackServiceStopping()
+        playbackController.onMediaMute(false)
         clearListener()
         focusAbandonJob?.cancel()
         focusAbandonJob = null

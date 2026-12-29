@@ -206,6 +206,8 @@ class PlaybackController @Inject constructor(
     private fun finishSleepTimer(fadeMs: Long) {
         cancelReplaySeek()
         startRequestId++
+        waitingForConnection = false
+        waitingForNext = false
         currentPlayJob?.cancel()
         cancelRadioReconnect()
         standbyJob?.cancel()
@@ -744,6 +746,15 @@ class PlaybackController @Inject constructor(
     /** Main thread. A retry is still a playback request even when ExoPlayer is idle. */
     internal fun hasPlaybackIntent(): Boolean =
         playerRepository.isPlaying.value || _isStarting.value || pendingPlaybackJob() != null
+
+    /** A service teardown must also silence an in-flight transition and cancel deferred starts. */
+    internal fun onPlaybackServiceStopping() {
+        mediaMute.cancelResume()
+        playerPausedByController = true
+        if (hasPlaybackIntent() || hasPendingStartForFocusLoss() || playerRepository.activePlayerState.value.playWhenReady) {
+            pauseForFocus(StopCause.FOCUS_DENIED, "Playback service stopped", silent = true)
+        }
+    }
 
     internal fun pauseForHeadUnitSleep(detail: String) {
         mediaMute.cancelResume()
@@ -1513,7 +1524,7 @@ class PlaybackController @Inject constructor(
             radioPauseStopJob = scope.launch {
                 delay(RADIO_PAUSE_STOP_MS)
                 if (!playerRepository.isPlaying.value && !_isStarting.value && _currentTrack.value?.isRadio == true) {
-                    playerRepository.stop()
+                    playerRepository.stopForRadioPause()
                 }
             }
         }
@@ -3277,8 +3288,10 @@ class PlaybackController @Inject constructor(
         ).joinToString(" · "))
     }
 
-    private fun resumeIfConnected() {
+    internal fun resumeIfConnected() {
         if (!waitingForConnection || _linkState.value != LinkState.GOOD) return
+        // We may have already abandoned focus while offline. No GAIN is due in that case.
+        if (audioFocusBridge.deferForCall()) return
         waitingForConnection = false
         // We may have released focus while offline and missed another app taking over.
         if (_currentTrack.value?.isRadio == true && !hasPlaybackIntent() && audioFocusBridge.isExternalMusicActive()) {
@@ -3715,9 +3728,9 @@ class PlaybackController @Inject constructor(
         retriedTrackId = null
         _isStarting.value = false
         if (current.isRadio) playerPausedByController = true
-        playerRepository.stop()
-        // A station that went silent with the connection comes back with it
+        // Keep the live item in the session while waiting for the connection to return.
         waitingForConnection = isOffline()
+        if (current.isRadio && waitingForConnection) playerRepository.stopForRadioPause() else playerRepository.stop()
         // Keep the track on screen so Play retries it
         restoredPositionMs.value = if (current.isRadio) 0L else positionMs
         showMessage(context.getString(if (current.isRadio) R.string.msg_station_unavailable else R.string.msg_playback_failed))
@@ -3948,7 +3961,7 @@ class PlaybackController @Inject constructor(
     private fun skipToNextOnDevice(from: TrackDetailsDto) {
         if (from.isRadio) {
             offlineSkipDepth = 0
-            playerRepository.stop()
+            playerRepository.stopForRadioPause()
             waitingForConnection = true
             showMessage(context.getString(R.string.msg_station_unavailable))
             return

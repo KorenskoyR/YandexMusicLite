@@ -1429,6 +1429,96 @@ class StaleAfterRestRecoveryTest {
         assertEquals(listOf(local.idString), h.player.playCalls.map { it.trackId })
     }
 
+    private suspend fun waitingRadio(): Harness {
+        val h = stoppedRadio()
+        val station = requireNotNull(h.controller.currentTrack.value)
+        setNetworkOnline(false)
+        shadowOf(Looper.getMainLooper()).idle()
+        h.player.playbackErrorEvent.emit(PlaybackFailure(station.idString, 0L, "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED"))
+        assertTrue(awaitUntil { h.controller.waitingForNetwork })
+        return h
+    }
+
+    @Test
+    fun radioNetworkReturnDuringCallKeepsOnePendingStartUntilTheRouteIsFree() = runBlocking {
+        val h = waitingRadio()
+        val bridge = h.controller.field<AudioFocusBridge>("audioFocusBridge")
+        var call = true
+        var requests = 0
+        bridge.attach({ requests++; true }, {}, {}, { call })
+        setNetworkOnline(true)
+        assertTrue(awaitUntil { h.controller.linkState.value == LinkState.GOOD })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("The network callback consumed the request during a call", h.controller.waitingForNetwork)
+        assertEquals(0, requests)
+        assertTrue(h.player.playCalls.isEmpty())
+        call = false
+        repeat(2) { h.controller.resumeIfConnected() }
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        assertEquals(1, requests)
+        assertFalse(h.controller.waitingForNetwork)
+    }
+
+    @Test
+    fun radioNetworkReturnAfterServiceDetachCannotPlayWithoutFocus() = runBlocking {
+        val h = waitingRadio()
+        val bridge = h.controller.field<AudioFocusBridge>("audioFocusBridge")
+        bridge.attach({ true }, {}, {})
+        bridge.detach()
+        setNetworkOnline(true)
+        assertTrue(awaitUntil { h.controller.linkState.value == LinkState.GOOD })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("No service was left to acquire audio focus", h.player.playCalls.isEmpty())
+        assertFalse(h.controller.waitingForNetwork)
+        bridge.attach({ true }, {}, {})
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+    }
+
+    @Test
+    fun radioNetworkCallEndAfterManualPauseDoesNotStart() = runBlocking {
+        val h = waitingRadio()
+        val bridge = h.controller.field<AudioFocusBridge>("audioFocusBridge")
+        var call = true
+        bridge.attach({ true }, {}, {}, { call })
+        setNetworkOnline(true)
+        assertTrue(awaitUntil { h.controller.linkState.value == LinkState.GOOD })
+        h.controller.pause()
+        call = false
+        h.controller.resumeIfConnected()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(h.player.playCalls.isEmpty())
+        assertFalse(h.controller.waitingForNetwork)
+    }
+
+    @Test
+    fun radioNetworkWaitCannotOutliveServiceEvenAfterReattachment() = runBlocking {
+        val h = waitingRadio()
+        assertEquals(1, h.player.radioStops)
+        h.controller.onPlaybackServiceStopping()
+        assertFalse(h.controller.waitingForNetwork)
+        val bridge = h.controller.field<AudioFocusBridge>("audioFocusBridge")
+        bridge.detach()
+        bridge.attach({ true }, {}, {})
+        setNetworkOnline(true)
+        assertTrue(awaitUntil { h.controller.linkState.value == LinkState.GOOD })
+        assertTrue(h.player.playCalls.isEmpty())
+        h.controller.play()
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+    }
+
+    @Test
+    fun radioServiceStoppingSilencesPlaybackAndCancelsAnyRetry() = runBlocking {
+        val h = radioWaitingToReconnect()
+        h.player.isPlaying.value = true
+        h.controller.onPlaybackServiceStopping()
+        assertFalse(h.player.isPlaying.value)
+        assertFalse(h.controller.radioReconnectPending)
+        shadowOf(Looper.getMainLooper()).idleFor(8, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(h.player.playCalls.isEmpty())
+        assertEquals(1, h.player.radioStops)
+    }
+
     @Test
     fun radioNetworkReturnDoesNotTakeSoundBackFromAnotherPlayer() = runBlocking {
         val h = stoppedRadio()
@@ -1730,6 +1820,11 @@ class StaleAfterRestRecoveryTest {
         override fun setCrossfadeDuration(durationMs: Long) = Unit
         override fun triggerSkipNext() { skipNextEvent.tryEmit(Unit) }
         override fun triggerSkipPrev() { skipPrevEvent.tryEmit(Unit) }
+        var radioStops = 0
+        override fun stopForRadioPause() {
+            radioStops++
+            stop()
+        }
         override fun stop() { isPlaying.value = false; currentTrackId.value = null; soundingTrackId.value = null }
         override fun release() = Unit
         var item: MediaItem? = null

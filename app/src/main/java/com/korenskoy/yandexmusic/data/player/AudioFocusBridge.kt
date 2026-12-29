@@ -55,7 +55,9 @@ class AudioFocusBridge @Inject constructor(
     }
 
     fun detach() {
-        requestBeforePlayHook = null
+        // The singleton player outlives the service. Until reattachment there is nobody
+        // to acquire focus for a delayed start, even if the device has left call mode.
+        requestBeforePlayHook = { false }
         releaseNowHook = null
         audioTrackReadyHook = null
         scoActiveHook = null
@@ -76,17 +78,21 @@ class AudioFocusBridge @Inject constructor(
         return am.isMusicActive
     }
 
+    /** Observe the call before consuming a pending start. The service will signal route release. */
+    internal fun deferForCall(): Boolean {
+        if (!isCallActive()) return false
+        // The controller may see the new mode before Android delivers the service callback.
+        callBlockedHook?.invoke()
+        return true
+    }
+
     /** Requests focus synchronously from the running service before audio starts, or blocks if a call is active. */
     fun ensureFocusBeforePlay(): Boolean {
         if (headUnitAsleep) {
             onSleepBlocked?.invoke()
             return false
         }
-        if (isCallActive()) {
-            // The controller can see the new mode before Android delivers the service callback.
-            callBlockedHook?.invoke()
-            return false
-        }
+        if (deferForCall()) return false
         val hook = requestBeforePlayHook ?: return true
         return hook.invoke()
     }

@@ -914,7 +914,11 @@ class PlayerRepositoryImpl(
         return true
     }
 
-    override fun stop() {
+    override fun stop() = stopPlayers(keepRadioItem = false)
+
+    override fun stopForRadioPause() = stopPlayers(keepRadioItem = true)
+
+    private fun stopPlayers(keepRadioItem: Boolean) {
         playJob?.cancel()
         prepareJob?.cancel()
         prepareJob = null
@@ -925,8 +929,12 @@ class PlayerRepositoryImpl(
         outputMonitor.flushAndReset(activePlayer)
         finishCrossfadeNow(restoreActiveVolume = true)
         for (p in listOf(playerA, playerB)) {
+            // An empty timeline removes the Media3 notification and can end the foreground
+            // service mid-call. Stop both decoders and let Media3 manage its normal idle timeout.
+            val keepItem = keepRadioItem && p === activePlayer
+            if (keepItem) p.playWhenReady = false
             p.stop()
-            p.clearMediaItems()
+            if (!keepItem) p.clearMediaItems()
             setVolume(p, 1f)
         }
         playbackStartedAtMs[0] = 0L
