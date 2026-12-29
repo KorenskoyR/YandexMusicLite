@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import coil3.intercept.Interceptor
 import coil3.request.CachePolicy
 import coil3.request.ErrorResult
@@ -133,7 +134,7 @@ internal object OfflineCoverInterceptor : Interceptor {
         // Check the account before Coil can return a cached image and again after an asynchronous decode.
         if (owner == null || !local.startsWith("content://${LocalArtProvider.AUTHORITY}/download/$owner/")) return missing()
         if (!OfflineArtworkMode.localOnly) {
-            val available = withContext(Dispatchers.IO) { OfflineCoverStore.resolve(request.context, Uri.parse(local)) != null }
+            val available = withContext(Dispatchers.IO) { OfflineCoverStore.resolve(request.context, local.toUri()) != null }
             if (!available && !direct && !OfflineArtworkMode.localOnly) return chain.proceed()
         }
         val offline = request.newBuilder()

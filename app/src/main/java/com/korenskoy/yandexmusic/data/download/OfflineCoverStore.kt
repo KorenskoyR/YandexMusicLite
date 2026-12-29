@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.StatFs
+import androidx.core.graphics.scale
 import coil3.disk.DiskCache
 import com.korenskoy.yandexmusic.data.local.LocalArtProvider
 import com.korenskoy.yandexmusic.utils.CoverSize
@@ -150,8 +151,10 @@ internal class OfflineCoverStore(
         private fun compress(decoded: Bitmap): ByteArray? {
             for (limit in listOf(CoverSize.Large.px, 600, CoverSize.Medium.px)) {
                 val scale = minOf(1f, limit.toFloat() / maxOf(decoded.width, decoded.height))
-                val bitmap = if (scale == 1f) decoded else Bitmap.createScaledBitmap(
-                    decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true
+                val bitmap = if (scale == 1f) decoded else decoded.scale(
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    filter = true
                 )
                 try {
                     val bytes = ByteArrayOutputStream()

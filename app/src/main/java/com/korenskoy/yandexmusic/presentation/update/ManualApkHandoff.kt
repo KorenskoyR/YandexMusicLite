@@ -2,7 +2,6 @@ package com.korenskoy.yandexmusic.presentation.update
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import androidx.annotation.StringRes
 import com.korenskoy.yandexmusic.R
 import com.korenskoy.yandexmusic.data.updater.ApkInstallPreCheck
 import com.korenskoy.yandexmusic.data.updater.GitHubUpdateManager
@@ -21,8 +20,7 @@ internal class ManualApkHandoff(
     val pending = _pending.asStateFlow()
     private var launched = installer.manualOpen
 
-    /** A null return means no error to display. The chooser never grants write or persistable access. */
-    @StringRes
+    /** Returns the error string resource, or null. The chooser only grants temporary read access. */
     suspend fun open(checked: ApkInstallPreCheck.Compatible, launch: (Intent) -> Unit): Int? {
         if (!_pending.compareAndSet(false, true)) return null
         var reserved = false
