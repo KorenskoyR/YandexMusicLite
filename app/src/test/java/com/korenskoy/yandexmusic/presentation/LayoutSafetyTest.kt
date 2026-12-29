@@ -228,12 +228,23 @@ class LayoutSafetyTest {
         assertTrue("Ordinary seeks must use the shared seek path", playerRepo.contains("$seekEntry = seek(position, null)"))
         val copyBody = playerRepo.substringAfter("override fun seekOnCopy(", "").substringBefore("\n    }")
         assertTrue("Seeking on the copy must also use the shared path", copyBody.contains("seek(position, item.buildUpon()"))
-        for (fn in listOf("override fun pause()", "private fun seek(position: Long, replacement: MediaItem?)", "override fun stop()")) {
+        val stopEntry = "private fun stopPlayers(keepRadioItem: Boolean)"
+        assertTrue("A full stop must clear both items", playerRepo.contains("override fun stop() = stopPlayers(keepRadioItem = false)"))
+        assertTrue("A radio pause must share the same stop path",
+            playerRepo.contains("override fun stopForRadioPause() = stopPlayers(keepRadioItem = true)"))
+        for (fn in listOf("override fun pause()", "private fun seek(position: Long, replacement: MediaItem?)", stopEntry)) {
             val body = playerRepo.substringAfter(fn, "").substringBefore("\n    }")
             assertTrue("$fn must finish a running crossfade", body.contains("finishCrossfadeNow(restoreActiveVolume = true"))
         }
         // stop() must forget the preloaded standby, otherwise the next play starts an empty player
-        val stopBody = playerRepo.substringAfter("override fun stop()").substringBefore("override fun")
+        val stopBody = playerRepo.substringAfter(stopEntry, "").substringBefore("\n    }")
+        assertTrue("Only the active radio item can survive a stop",
+            stopBody.contains("val keepItem = keepRadioItem && p === activePlayer") &&
+                stopBody.contains("if (keepItem) p.playWhenReady = false") &&
+                stopBody.contains("if (!keepItem) p.clearMediaItems()"))
+        assertTrue("Both decoders must stop even when keeping a station",
+            stopBody.contains("for (p in listOf(playerA, playerB))") && stopBody.contains("\n            p.stop()"))
+        assertTrue("Neither stop path should hold the wake lock", stopBody.contains("wakeLockHelper.release()"))
         assertTrue("stop() must reset preloadedTrackId", stopBody.contains("preloadedTrackId = null"))
         assertTrue("A preloaded standby is reused only when it is really loaded and healthy",
             playerRepo.contains("incoming.currentMediaItem?.mediaId == trackId") &&
