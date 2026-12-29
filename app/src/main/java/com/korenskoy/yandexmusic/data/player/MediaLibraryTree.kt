@@ -359,7 +359,7 @@ class MediaLibraryTree @Inject constructor(
                     libraryRepository.loadCached()
                     val tracks = downloaded()
                     Search(tracks.map { trackItem(DOWNLOADED_PREFIX, it) }, ::current) {
-                        playbackController.playTrack(it.removePrefix(DOWNLOADED_PREFIX), tracks, PlaylistSource.LIBRARY)
+                        playbackController.playTrack(it.removePrefix(DOWNLOADED_PREFIX), tracks, PlaylistSource.DOWNLOADS)
                     }
                 } else {
                     val only = when (pick.target) {
@@ -523,7 +523,7 @@ class MediaLibraryTree @Inject constructor(
         private const val LOCAL_SCAN_TIMEOUT_MS = 4_000L
         private const val SEARCH_PREFIX = "search/"
         private const val LIKED_PREFIX = "liked/"
-        private const val DOWNLOADED_PREFIX = "downloaded/"
+        internal const val DOWNLOADED_PREFIX = "downloaded/"
         private const val RADIO_PREFIX = "radio/"
 
         // Content style keys understood by Android Auto and Automotive OS

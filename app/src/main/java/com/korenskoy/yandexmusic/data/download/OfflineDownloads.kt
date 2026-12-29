@@ -174,6 +174,9 @@ class OfflineDownloads @Inject constructor(
         clearProgress()
         collections.clear(login::current)
         deleteUnkept(ids, login, keepLikes = false)
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            if (login.current()) OfflineCoverStore(context, OfflineArtworkMode.profile(login.uid)).clear()
+        }
     }
 
     /** What the button of [key] shows: nothing, "3 из 34", or done with the size on the device. */

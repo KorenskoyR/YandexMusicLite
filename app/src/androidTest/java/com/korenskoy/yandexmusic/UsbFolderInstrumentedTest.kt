@@ -8,8 +8,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -62,10 +60,13 @@ class UsbFolderInstrumentedTest {
         assumeTrue("No removable drive on this device", drive != null)
 
         // A downloaded track in the phone's memory
-        val music = Random(5).nextBytes(90_001)
-        val id = "usbcheck1"
+        val verifyQueue = downloadsLab()
+        val id = if (verifyQueue) "901170801" else "usbcheck1"
         File(context.filesDir, "tracks").mkdirs()
-        File(context.filesDir, "tracks/$id.mp3").writeBytes(music)
+        val fixture = File(context.filesDir, "tracks/$id.mp3")
+        check(!fixture.exists())
+        if (verifyQueue) writeTestMp3(fixture) else fixture.writeBytes(Random(5).nextBytes(90_001))
+        val music = fixture.readBytes()
         val storage = deps.storage()
         storage.moveTo(Place.INTERNAL)
         storage.refresh()
@@ -82,7 +83,15 @@ class UsbFolderInstrumentedTest {
                 )
             }
         }
-        compose.onNodeWithText("Флешка").performScrollTo().performClick()
+        // The playback settings live in a second scroll pane on wide displays.
+        // Scroll that pane explicitly; performScrollTo can loop on the outer dialog.
+        val flash = By.text(context.getString(R.string.settings_storage_usb))
+        val x = device.displayWidth * 2 / 3
+        for (step in 0 until 12) {
+            if (device.wait(Until.hasObject(flash), 500)) break
+            device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 3, 32)
+        }
+        checkNotNull(device.wait(Until.findObject(flash), 3_000)) { "No USB choice in playback settings" }.click()
 
         // The system window, opened on the drive: the folder, "use this folder", "allow". A folder kept from an
         // earlier run is used as it is, without the window: the app asks only once
@@ -110,6 +119,8 @@ class UsbFolderInstrumentedTest {
         val plain = CardStorage.decryptingStream(deps.card().key()!!, deps.card().openSeekable(uri)).use { it.readBytes() }
         assertArrayEquals(music, plain)
         compose.onNodeWithText("Другая папка", substring = true).assertExists()
+
+        if (verifyQueue) verifyDownloadedPlayback(id, usb = true)
 
         // And back into the phone's memory, whole
         storage.moveTo(Place.INTERNAL)

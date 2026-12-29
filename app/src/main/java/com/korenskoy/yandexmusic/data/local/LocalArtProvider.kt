@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.korenskoy.yandexmusic.BuildConfig
+import com.korenskoy.yandexmusic.data.download.OfflineCoverStore
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -29,6 +30,11 @@ class LocalArtProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val context = context ?: throw FileNotFoundException("No context")
+        if (uri.pathSegments.firstOrNull() == "download") {
+            if (mode != "r") throw FileNotFoundException("Read only")
+            val saved = OfflineCoverStore.resolve(context, uri) ?: throw FileNotFoundException("No offline artwork")
+            return ParcelFileDescriptor.open(saved, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         val key = uri.lastPathSegment?.takeIf { it.matches(KEY) } ?: throw FileNotFoundException("Bad key")
         val dir = File(context.cacheDir, DIR).apply { mkdirs() }
         val kept = File(dir, "$key.jpg")

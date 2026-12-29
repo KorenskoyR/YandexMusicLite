@@ -479,15 +479,18 @@ class PlayerRepositoryImpl(
     private suspend fun resolvePlayUri(trackId: String, url: String): String? {
         // The user's own music: the file itself, never a link of the service
         if (trackId.startsWith("local_")) return url.takeIf { it.isNotBlank() }
+        // The Downloads queue already selected this document off the main thread. A detached
+        // USB drive must surface as a read error, never a request to find a replacement stream.
+        if (url.startsWith("content:") || url.startsWith("file:")) {
+            return url.takeIf { preloadManager.acceptsLocalLocation(trackId, it) }
+        }
         if (com.korenskoy.yandexmusic.data.censor.CensorBypassRepository.isBypassUrl(url)) return url
-        val local = withContext(Dispatchers.IO) { preloadManager.playableUri(trackId) }
+        val local = withContext(Dispatchers.IO) { preloadManager.selectedPlayableUri(trackId) }
         if (local != null) return local
-        // A copy from the road reserve was chosen on purpose: a resolved stream must not replace it
-        if (url.startsWith("file:")) return url
-        preloadManager.playbackUrl(trackId, url)?.let { return it }
+        preloadManager.selectedPlaybackUrl(trackId, url)?.let { return it }
         // No link was asked for because the track counted as downloaded, and its copy is gone (the card or the
         // flash drive was taken out): it plays from the network instead of failing
-        return if (trackId.startsWith("radio_")) null else preloadManager.getOrFetchUrl(trackId)
+        return if (trackId.startsWith("radio_")) null else preloadManager.playbackLocation(trackId, allowBypass = true)
     }
 
     override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {

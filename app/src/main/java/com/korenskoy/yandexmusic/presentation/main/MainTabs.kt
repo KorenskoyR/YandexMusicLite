@@ -344,8 +344,8 @@ internal fun LibraryTab(
         onRemovePlaylistDownload = { playlistsVm.removeOpenedFromDevice() },
         downloadedTracks = downloadedTracks,
         offlineCollections = offlineCollections,
-        onDownloadedTrackClick = { id -> viewModel.playTrack(id, downloadedTracks, PlaylistSource.LIBRARY) },
-        onPlayDownloadedGroup = { id, parts -> viewModel.playTrack(id, parts, PlaylistSource.LIBRARY) },
+        onDownloadedTrackClick = { id -> viewModel.playTrack(id, downloadedTracks, PlaylistSource.DOWNLOADS) },
+        onPlayDownloadedGroup = { id, parts -> viewModel.playTrack(id, parts, PlaylistSource.DOWNLOADS) },
         onOpenCollection = { kept ->
             if (kept.isAlbum) onOpenAlbum(kept.itemId, kept.title)
             else (userPlaylists + savedPlaylists).firstOrNull { OfflineCollection.keyOf(it) == kept.key }?.let { playlistsVm.open(it) }
@@ -811,11 +811,11 @@ private fun CarLibraryOverlay(
             downloadedTracks = downloadedTracks,
             offlineCollections = offlineCollections,
             onDownloadedTrackClick = { id ->
-                viewModel.playTrack(id, downloadedTracks, PlaylistSource.LIBRARY, byUser = false)
+                viewModel.playTrack(id, downloadedTracks, PlaylistSource.DOWNLOADS, byUser = false)
                 onClose()
             },
             onPlayDownloadedGroup = { id, parts ->
-                viewModel.playTrack(id, parts, PlaylistSource.LIBRARY, byUser = false)
+                viewModel.playTrack(id, parts, PlaylistSource.DOWNLOADS, byUser = false)
                 onClose()
             },
             onOpenCollection = { kept ->

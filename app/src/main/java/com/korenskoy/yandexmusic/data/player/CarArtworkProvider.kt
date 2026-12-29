@@ -16,6 +16,7 @@ import coil3.toBitmap
 import com.korenskoy.yandexmusic.BuildConfig
 import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.utils.cover
+import com.korenskoy.yandexmusic.utils.toOfflineCoverUri
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.FileNotFoundException
@@ -35,10 +36,12 @@ internal class CarArtworkLease private constructor(
     @Volatile private var closed = false
 
     @Synchronized
-    fun alias(url: String): Uri? {
+    fun alias(url: String, localOnly: Boolean = false): Uri? {
         if (closed || !CarArtworkRule.publicCover(url)) return null
-        val handle = names[url] ?: UUID.randomUUID().toString().also { names[url] = it }
-        urls[handle] = url
+        // Validate the public catalogue URL before replacing it with a private, profile-bound reference.
+        val source = if (localOnly) url.toOfflineCoverUri() ?: return null else url
+        val handle = names[source] ?: UUID.randomUUID().toString().also { names[source] = it }
+        urls[handle] = source
         if (urls.size > MAX_KEYS) urls.remove(urls.keys.first())?.let(names::remove)
         return base.buildUpon().appendPath(handle).build()
     }
@@ -93,6 +96,9 @@ internal class CarArtworkLease private constructor(
 internal object CarArtworkRule {
     private val allowed = Regex("https://avatars\\.yandex\\.net/get-music-content/[0-9]+/[a-zA-Z0-9_.-]+/400x400")
     fun publicCover(url: String): Boolean = url.length <= 512 && ".." !in url && allowed.matches(url)
+
+    fun canExposeDirectly(url: String, offline: Boolean, station: Boolean): Boolean =
+        !offline && (publicCover(url) || (station && url.startsWith("https://")))
 }
 
 /** The manifest keeps this provider private. A connected, trusted browser receives only its own read grant. */

@@ -30,6 +30,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.korenskoy.yandexmusic.data.download.CardAwareDataSourceFactory
 import com.korenskoy.yandexmusic.data.download.CardStorage
+import com.korenskoy.yandexmusic.data.download.OfflineArtworkMode
 import com.korenskoy.yandexmusic.data.network.TrackDownloadManager
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager
 import com.korenskoy.yandexmusic.data.player.EncrawDataSourceFactory
@@ -210,8 +211,7 @@ object PlayerModule {
         reserve: RoadReserve,
         protectedWindow: ProtectedCacheWindow,
         journal: PlaybackJournal,
-        @StreamClient streamClient: OkHttpClient,
-        @UpdateClient artworkClient: OkHttpClient
+        @StreamClient streamClient: OkHttpClient
     ): PlayerRepository {
         val renewal = Renewal(
             renew = { trackId -> renewedLink(preloadManager, trackId) },
@@ -260,26 +260,29 @@ object PlayerModule {
             },
             flows = flows,
             outputRoute = { AudioOutputs.current(context) },
-            fetchArtwork = { coverUrl ->
-                runCatching {
-                    val req = Request.Builder().url(coverUrl).build()
-                    artworkClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        val maxBytes = 512L * 1024L
-                        val len = resp.body.contentLength()
-                        if (len > maxBytes) return@use null
-                        val src = resp.body.source()
-                        if (src.request(maxBytes + 1L) && src.buffer.size > maxBytes) return@use null
-                        val avail = src.buffer.size
-                        if (avail <= 0L || avail > maxBytes) return@use null
-                        src.buffer.readByteArray(avail)
-                    }
-                }.getOrNull()
-            },
+            fetchArtwork = { coverUrl -> notificationArtwork(coverUrl, OfflineArtworkMode.imageClient()) },
             boostRefs = boostRefs
         ).also { repoRef = it }
     }
 
+    /** A notification may start loading after the user has entered Downloads. The image dispatcher also cancels in-flight calls. */
+    internal fun notificationArtwork(coverUrl: String, artworkClient: OkHttpClient): ByteArray? {
+        if (OfflineArtworkMode.localOnly) return null
+        return runCatching {
+            val req = Request.Builder().url(coverUrl).build()
+            artworkClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val maxBytes = 512L * 1024L
+                val len = resp.body.contentLength()
+                if (len > maxBytes) return@use null
+                val src = resp.body.source()
+                if (src.request(maxBytes + 1L) && src.buffer.size > maxBytes) return@use null
+                val avail = src.buffer.size
+                if (avail <= 0L || avail > maxBytes) return@use null
+                src.buffer.readByteArray(avail)
+            }
+        }.getOrNull()
+    }
 }
 
 

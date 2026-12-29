@@ -188,7 +188,7 @@ fun carSourceOf(source: PlaylistSource, isRadio: Boolean): CarSource? = when {
     source == PlaylistSource.VIBE -> CarSource.WAVE
     source == PlaylistSource.LIBRARY -> CarSource.LIKED
     source == PlaylistSource.TRENDS -> CarSource.HITS
-    source == PlaylistSource.DEVICE -> CarSource.DOWNLOADED
+    source == PlaylistSource.DEVICE || source == PlaylistSource.DOWNLOADS -> CarSource.DOWNLOADED
     else -> null
 }
 

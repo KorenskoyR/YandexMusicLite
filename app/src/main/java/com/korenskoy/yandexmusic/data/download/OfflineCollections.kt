@@ -129,13 +129,30 @@ object OfflineRules {
         val entries = (liked.asSequence() + collections.asSequence().flatMap { it.tracks })
             .filter { it.idString in downloaded }
         val spoken = entries.filter { it.isSpoken }.map { it.idString }.toHashSet()
-        return entries.filterNot { it.isLocal || it.isRadio || it.idString in spoken }.distinctBy { it.idString }.toList()
+        val covers by lazy(LazyThreadSafetyMode.NONE) { albumCovers(collections) }
+        return entries.filterNot { it.isLocal || it.isRadio || it.idString in spoken }.distinctBy { it.idString }
+            .map { if (it.coverUri.isNullOrBlank()) it.withAlbumCover(covers[it.idString]) else it }.toList()
+    }
+
+    private fun albumCovers(collections: List<OfflineCollection>): Map<String, String> = buildMap {
+        for (album in collections) {
+            val cover = album.coverUri?.takeIf { album.isAlbum } ?: continue
+            album.tracks.forEach { putIfAbsent(it.idString, cover) }
+        }
+    }
+
+    /** A card's custom playlist picture is never a song's image. Preserve the metadata and the list order. */
+    private fun TrackDetailsDto.withAlbumCover(parent: String?): TrackDetailsDto {
+        if (!coverUri.isNullOrBlank()) return this
+        val source = albums.firstNotNullOfOrNull { it.coverUri?.takeIf(String::isNotBlank) } ?: parent
+        return if (OfflineCover.from(source) != null) copy(coverUri = source) else this
     }
 
     fun musicCards(collections: List<OfflineCollection>, musicIds: Set<String>): List<OfflineCollection> =
         collections.filterNot { it.isSingles }.mapNotNull { collection ->
             val music = collection.tracks.filter { it.idString in musicIds && !it.isSpoken }.distinctBy { it.idString }
-            if (music.isEmpty()) null else collection.copy(tracks = music)
+            val cover = collection.coverUri.takeIf { collection.isAlbum }
+            if (music.isEmpty()) null else collection.copy(tracks = music.map { it.withAlbumCover(cover) })
         }
 
     /** Derive shelves from the active account's saved metadata and actual downloads only. */
@@ -165,7 +182,7 @@ object OfflineRules {
                     key = key,
                     title = parent?.title ?: first.albums.firstOrNull()?.title ?: first.title.orEmpty(),
                     kind = first.spokenKind,
-                    tracks = ordered,
+                    tracks = ordered.map { it.withAlbumCover(parent?.coverUri) },
                     total = total.takeIf { it >= parts.size }
                 )
             }
@@ -306,6 +323,18 @@ class OfflineCollections private constructor(
         }
 
     fun get(key: String): OfflineCollection? = _all.value.firstOrNull { it.key == key }
+
+    /** Read another saved profile during an upgrade without changing the active library or claiming legacy data. */
+    internal suspend fun artworkCollections(folder: String): List<OfflineCollection> = mutex.withLock {
+        val target = fileForFolder(baseDir ?: return@withLock _all.value, folder)
+        // A failed legacy decode may have exposed an empty UI list. Verify it before pruning permanent files.
+        if (target == loadedFile && _all.value.isNotEmpty()) return@withLock _all.value
+        withContext(Dispatchers.IO) {
+            val source = target.takeIf { it.length() > 0L }
+                ?: File(target.path + ".tmp").takeIf { it.length() > 0L }
+            if (source == null) emptyList() else json.decodeFromString(serializer, source.readText())
+        }
+    }
 
     /** Every track some kept playlist or album holds. */
     fun keptTrackIds(): Set<String> = _all.value.flatMapTo(mutableSetOf()) { it.trackIds }

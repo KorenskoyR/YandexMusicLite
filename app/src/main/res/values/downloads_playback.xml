@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_unavailable_skip">Файл недоступен. Проверьте накопитель. Переходим к следующему треку.</string>
+    <string name="download_unavailable_end">Нет доступных файлов. Проверьте накопитель и доступ к нему.</string>
+    <string name="player_codec_skip">Подходящего формата нет. Переходим к следующему треку.</string>
+    <string name="player_codec_end">Нет треков в разрешённых форматах. Проверьте настройки звука.</string>
+</resources>

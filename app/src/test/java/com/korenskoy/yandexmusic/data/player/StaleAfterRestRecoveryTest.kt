@@ -34,6 +34,7 @@ import com.korenskoy.yandexmusic.data.wave.WaveTuningStore
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
+import com.korenskoy.yandexmusic.domain.repository.CodecPreferences
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import com.korenskoy.yandexmusic.domain.repository.TrackEndSignal
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
@@ -171,7 +172,8 @@ class StaleAfterRestRecoveryTest {
         reserveLocation: Flow<Boolean> = flowOf(false),
         reserveMb: Int = 0,
         progress: (() -> String)? = null,
-        pendingStream: AtomicReference<Continuation<*>?>? = null
+        pendingStream: AtomicReference<Continuation<*>?>? = null,
+        codecs: Flow<CodecPreferences> = flowOf(CodecPreferences(false))
     ): Harness {
         val resolveCalls = AtomicInteger(0)
         val api = Proxy.newProxyInstance(
@@ -200,7 +202,7 @@ class StaleAfterRestRecoveryTest {
         val player = RecordingPlayerRepository()
         val cache = PlaylistCacheManager(context, json)
         val downloads = TrackDownloadManager(context, client, lazyInit = false)
-        val soundMode = SoundMode(flowOf(false), {}, { true })
+        val soundMode = SoundMode(flowOf(false), {}, { true }, flowOf(SoundQuality.EXCELLENT), codecs)
         val monitor = NetworkMonitor(context).also { monitors += it }
         val bypass = CensorBypassRepository(null, null, json, MutableStateFlow(false), null, null)
         val preload = TrackPreloadManager(api, downloads, client, auth, soundMode, { monitor.isCurrentlyConnected() }, bypass)
@@ -273,6 +275,130 @@ class StaleAfterRestRecoveryTest {
         reserve.field<MutableStateFlow<Map<String, ReserveEntry>>>("_entries").value = mapOf(track.idString to entry)
         assertNotNull(reserve.fileOf(track.idString))
         return file
+    }
+
+    private fun savedTrack(id: String, onDisk: Boolean): TrackDetailsDto {
+        if (onDisk) {
+            val folder = File(context.filesDir, "tracks").apply { mkdirs() }
+            File(folder, "$id.mp3").writeBytes(ByteArray(64) { 7 })
+        }
+        return TrackDetailsDto(id = JsonPrimitive(id), title = "Song $id")
+    }
+
+    @Test
+    fun ordinaryPlaybackNoticesLocalFileThatAppearsAfterIndexSnapshot() = runBlocking {
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = savedTrack("41", true)
+        assertFalse(h.preload.hasPlayableCopy("41"))
+        h.controller.playTrack("41", listOf(track), PlaylistSource.LIBRARY)
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(0, h.resolveCalls.get())
+        assertEquals("41", h.player.playCalls.single().trackId)
+        assertTrue(h.player.playCalls.single().url.startsWith("file:"))
+    }
+
+    @Test
+    fun downloadedFormatChangesLeaveEveryFileInPlaceAndNeverSwitchToTheNetwork() = runBlocking {
+        val queue = listOf(savedTrack("41", true), savedTrack("42", true), savedTrack("43", true))
+        File(context.filesDir, "tracks/41.quality").writeText("aac:192")
+        File(context.filesDir, "tracks/42.quality").writeText("flac:1411")
+        File(context.filesDir, "tracks/43.quality").writeText("mp3:192")
+        val choices = MutableStateFlow(CodecPreferences(false, true))
+        val h = createHarness(codecs = choices)
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value && h.preload.incompatibleCopy("41") })
+        h.controller.playTrack("41", queue, PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.player.isPlaying.value && h.player.currentTrackId.value == "42" })
+        choices.value = CodecPreferences(true, true)
+        assertTrue(awaitUntil { h.player.isPlaying.value && h.player.currentTrackId.value == "43" })
+        choices.value = CodecPreferences(true, false)
+        assertTrue(awaitUntil { !h.preload.incompatibleCopy("41") })
+        h.controller.playTrack("41", queue, PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.player.isPlaying.value && h.player.currentTrackId.value == "41" })
+        assertEquals(listOf("42", "43", "41"), h.player.playCalls.map { it.trackId })
+        assertTrue(queue.all { File(context.filesDir, "tracks/${it.idString}.mp3").isFile })
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    @Test
+    fun downloadsQueueNeverResolvesAMissingTrackOverWifi() = runBlocking {
+        val missing = savedTrack("41", false)
+        val ready = savedTrack("42", true)
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        h.controller.playTrack("41", listOf(missing, ready), PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.resolveCalls.get() > 0 || h.player.playCalls.isNotEmpty() })
+        assertEquals(0, h.resolveCalls.get())
+        assertEquals(listOf("42"), h.player.playCalls.map { it.trackId })
+        assertTrue(h.player.playCalls.single().url.startsWith("file:"))
+    }
+
+    @Test
+    fun downloadsQueueNeverSubstitutesTheRoadReserve() = runBlocking {
+        val missing = savedTrack("41", false)
+        val ready = savedTrack("42", true)
+        val h = createHarness(reserveMb = 100)
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        h.reserve.awaitInitialScan()
+        seedReserveCopy(h.reserve, missing)
+        h.controller.playTrack("41", listOf(missing, ready), PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.resolveCalls.get() > 0 || h.player.playCalls.isNotEmpty() })
+        assertEquals(listOf("42"), h.player.playCalls.map { it.trackId })
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    @Test
+    fun downloadsQueueSkipsBrokenCopyAndStopsAtTheLastMissingItem() = runBlocking {
+        val queue = listOf(savedTrack("41", true), savedTrack("42", true), savedTrack("43", false))
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        h.controller.playTrack("41", queue, PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.player.playCalls.size == 1 })
+        h.player.playbackErrorEvent.emit(PlaybackFailure("41", 100L, "ERROR_CODE_IO_UNSPECIFIED"))
+        assertTrue(awaitUntil { h.resolveCalls.get() > 0 || h.player.playCalls.size >= 2 })
+        assertEquals(0, h.resolveCalls.get())
+        assertEquals(listOf("41", "42"), h.player.playCalls.map { it.trackId })
+        h.controller.playNext(isAuto = true)
+        assertTrue(awaitUntil { !h.player.isPlaying.value && !h.controller.isStarting.value })
+        assertEquals(0, h.resolveCalls.get())
+        assertFalse(h.controller.field<Boolean>("waitingForConnection"))
+        assertTrue(File(context.filesDir, "tracks/41.mp3").isFile)
+    }
+
+    @Test
+    fun downloadsQueueRestoresItsSourceAndDoesNotResolveAbsentFilesOnResume() = runBlocking {
+        val tracks = listOf(savedTrack("41", true), savedTrack("42", true))
+        val first = createHarness()
+        assertTrue(awaitUntil { first.controller.isSessionRestored.value })
+        first.controller.playTrack("41", tracks, PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { first.player.isPlaying.value })
+        first.controller.persistNow()
+        assertTrue(awaitUntil { File(context.filesDir, "playback_state.json").isFile })
+        releaseControllers()
+        assertTrue(File(context.filesDir, "tracks/41.mp3").delete())
+        val next = createHarness()
+        assertTrue(awaitUntil { next.controller.isSessionRestored.value })
+        assertEquals("DOWNLOADS", next.controller.currentSource.value.name)
+        next.controller.play()
+        assertTrue(awaitUntil { next.player.playCalls.isNotEmpty() })
+        assertEquals("42", next.player.playCalls.single().trackId)
+        assertEquals(0, next.resolveCalls.get())
+    }
+
+    @Test
+    fun downloadsQueueExhaustionSurvivesRepeatAndCanReturnToStreaming() = runBlocking {
+        val missing = (1..1000).map { savedTrack(it.toString(), false) }
+        val h = createHarness()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        h.controller.field<MutableStateFlow<com.korenskoy.yandexmusic.domain.model.RepeatMode>>("_repeatMode").value =
+            com.korenskoy.yandexmusic.domain.model.RepeatMode.ALL
+        h.controller.playTrack("1", missing, PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.resolveCalls.get() > 0 || !h.controller.isStarting.value })
+        assertEquals(0, h.resolveCalls.get())
+        assertTrue(h.player.playCalls.isEmpty())
+        assertFalse(h.controller.field<Boolean>("waitingForConnection"))
+        h.controller.playTrack("1", missing, PlaylistSource.LIBRARY)
+        assertTrue(awaitUntil { h.resolveCalls.get() > 0 })
     }
 
     @Test

@@ -3,11 +3,13 @@ package com.korenskoy.yandexmusic.data.player
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession.ControllerInfo
+import com.korenskoy.yandexmusic.data.download.OfflineArtworkMode
 import java.util.concurrent.ConcurrentHashMap
 
 /** Search results, permissions and late replies belong to one browser, never to the session as a whole. */
@@ -68,9 +70,14 @@ internal class CarLibraryClients(private val tree: MediaLibraryTree) {
 
     fun cover(item: MediaItem, lease: CarArtworkLease?): MediaItem {
         val uri = item.mediaMetadata.artworkUri ?: return item
+        val offline = OfflineArtworkMode.localOnly || item.mediaId.startsWith(MediaLibraryTree.DOWNLOADED_PREFIX)
         val exposed = when (uri.scheme) {
             "android.resource" -> return item
-            "https" -> if (lease == null) return item else lease.alias(uri.toString())
+            "https" -> {
+                val station = item.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_RADIO_STATION
+                if (lease == null && CarArtworkRule.canExposeDirectly(uri.toString(), offline, station)) return item
+                lease?.alias(uri.toString(), offline)
+            }
             else -> null
         }
         return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(exposed).build()).build()

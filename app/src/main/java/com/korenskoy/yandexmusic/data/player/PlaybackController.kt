@@ -18,6 +18,8 @@ import com.korenskoy.yandexmusic.data.wave.WaveTuningStore
 import com.korenskoy.yandexmusic.domain.model.WaveStyle
 import com.korenskoy.yandexmusic.domain.model.WaveTuning
 import kotlinx.coroutines.flow.distinctUntilChanged
+import com.korenskoy.yandexmusic.data.download.OfflineArtworkMode
+import com.korenskoy.yandexmusic.utils.toOfflineCoverUri
 import com.korenskoy.yandexmusic.utils.prefetchCovers
 import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.data.ai.AiMarks
@@ -133,6 +135,21 @@ class PlaybackController @Inject constructor(
 
     private val _currentSource = MutableStateFlow(PlaylistSource.NONE)
     val currentSource: StateFlow<PlaylistSource> = _currentSource.asStateFlow()
+
+    private val downloadsOnly: Boolean get() = _currentSource.value == PlaylistSource.DOWNLOADS
+    private val failedQueueIds = mutableSetOf<String>()
+
+    private fun setQueueSource(source: PlaylistSource) {
+        if (_currentSource.value != source) failedQueueIds.clear()
+        if (downloadsOnly != (source == PlaylistSource.DOWNLOADS)) {
+            standbyJob?.cancel()
+            playerRepository.dropStandby()
+            preparedId = null
+            standbyUsesReserve = false
+        }
+        OfflineArtworkMode.setQueue(source == PlaylistSource.DOWNLOADS)
+        _currentSource.value = source
+    }
 
     /** The favourite stations: "next" and "previous" on the radio go round them (see [RadioRules.step]). */
     private val favouriteStations: StateFlow<Set<String>> =
@@ -632,7 +649,7 @@ class PlaybackController @Inject constructor(
     private val delivery = preloadManager.delivery
     val deliveryLevel: StateFlow<DeliveryLevel> = delivery.level
     private val aheadBudget = AheadBudget()
-    private val soundChoice = combine(soundMode.quality, soundMode.compatible) { quality, compatible -> quality to compatible }
+    private val soundChoice = combine(soundMode.quality, soundMode.codecs) { quality, formats -> quality to formats }
     private val reserveRevision = combine(
         _currentPlaylist, _currentTrack, _repeatMode, soundChoice, networkMonitor.route
     ) { _, track, repeat, choice, route ->
@@ -641,7 +658,7 @@ class PlaybackController @Inject constructor(
 
     private fun reserveDepth(): Int {
         val route = delivery.route
-        if (!route.validated || _repeatMode.value == RepeatMode.ONE) return 0
+        if (downloadsOnly || !route.validated || _repeatMode.value == RepeatMode.ONE) return 0
         return LookAhead.depth(deliveryLevel.value, soundMode.quality.value, route.restricted)
     }
 
@@ -659,8 +676,9 @@ class PlaybackController @Inject constructor(
             playing && signedIn && state == LinkState.GOOD && level.ahead > 0 &&
                 track != null && !track.isRadio && !track.isLocal && !track.isSpoken
         }.combine(clearingReserve) { canFill, clearing -> canFill && !clearing }
-            .combine(plusBlocked) { canFill, noPlus -> canFill && !noPlus },
-        resolve = { id -> preloadManager.resolveForCache(id) },
+            .combine(plusBlocked) { canFill, noPlus -> canFill && !noPlus }
+            .combine(currentSource) { canFill, source -> canFill && source != PlaylistSource.DOWNLOADS },
+        resolve = { id -> if (downloadsOnly) null else preloadManager.resolveForCache(id) },
         // The playing track comes first: the cache fills only while it has enough in hand
         streamNeedsTheLine = {
             val ahead = playerRepository.bufferedAheadMs
@@ -679,10 +697,10 @@ class PlaybackController @Inject constructor(
                 if (upcomingTracks().firstOrNull()?.idString == track.idString && playerRepository.isPlaying.value) {
                     prepareStandby(track)
                 }
-                prefetchCovers(context, listOf(track), listOf(CoverSize.Small))
+                if (!downloadsOnly) prefetchCovers(context, listOf(track), listOf(CoverSize.Small))
             }
         },
-        resolveTrack = { track -> preloadManager.resolveForCache(track.idString, track) },
+        resolveTrack = { track -> if (downloadsOnly) null else preloadManager.resolveForCache(track.idString, track) },
         protectedWindow = { protectedWindow.hardKeepIds to protectedWindow.softKeepIds },
         depth = ::reserveDepth,
         waitingForEstimate = { soundMode.quality.value == SoundQuality.AUTO && delivery.waitForEstimate() },
@@ -937,9 +955,9 @@ class PlaybackController @Inject constructor(
         watchEligibility()
         keepWaveShelfFilled()
         watchTheLink()
-        var previousChoice: Pair<SoundQuality, Boolean>? = null
+        var previousChoice: Pair<SoundQuality, CodecPolicy>? = null
         soundChoice.distinctUntilChanged().onEach { choice ->
-            previousChoice?.let { before -> onSoundModeChanged(compatible = choice.second && !before.second) }
+            previousChoice?.let { before -> onSoundModeChanged(formatsChanged = choice.second != before.second) }
             previousChoice = choice
         }.launchIn(scope)
         reserveKeeper.start()
@@ -1070,6 +1088,7 @@ class PlaybackController @Inject constructor(
             _currentTrack.value?.idString?.let(manualWaveIds::remove)
         }
         if (chosen) {
+            failedQueueIds.clear()
             offlineSkipDepth = 0
             radioRetryCount = 0
             failedStreamUrls.remove(trackId)
@@ -1097,7 +1116,7 @@ class PlaybackController @Inject constructor(
                 clearedQueue = false
                 if (it != PlaylistSource.VIBE) manualWaveIds.clear()
             }
-            _currentSource.value = it
+            setQueueSource(it)
             returnPoint = null
             if (!sameQueue) {
                 if (respectShufflePin && PlaybackQueue.applyPinnedShuffle(it, track, shufflePinned)) {
@@ -1145,7 +1164,7 @@ class PlaybackController @Inject constructor(
             playMyVibe()
             return
         }
-        _currentSource.value = PlaylistSource.VIBE
+        setQueueSource(PlaylistSource.VIBE)
         playTrack(trackId, waveList, PlaylistSource.VIBE)
     }
 
@@ -1195,7 +1214,7 @@ class PlaybackController @Inject constructor(
         }
         if (isOffline()) {
             isInitialVibeWaitJob?.cancel()
-            _currentSource.value = PlaylistSource.VIBE
+            setQueueSource(PlaylistSource.VIBE)
             _isStarting.value = true
             val request = ++startRequestId
             isInitialVibeWaitJob = scope.launch {
@@ -1216,7 +1235,7 @@ class PlaybackController @Inject constructor(
             }
             return
         }
-        _currentSource.value = PlaylistSource.VIBE
+        setQueueSource(PlaylistSource.VIBE)
         val waveList = wave.tracks.value
         val unplayed = wave.firstUnplayed()
         if (unplayed != null) {
@@ -1369,6 +1388,7 @@ class PlaybackController @Inject constructor(
         }
         if (blocked(_currentTrack.value)) return
         // Follow the normal seek path to reuse the local copy, including asynchronous reserve seeks.
+        failedQueueIds.clear()
         if (restartOnPlay) seekTo(0L)
         if (replaySeek?.isActive == true) {
             resumeAfterSeek = true
@@ -1428,7 +1448,7 @@ class PlaybackController @Inject constructor(
     }
 
     private fun missingOfflineCopy(track: TrackDetailsDto?): Boolean =
-        isOffline() && track?.let(::isOnDevice) != true
+        !downloadsOnly && isOffline() && track?.let(::isOnDevice) != true
 
     private fun resumeAfterOfflineScan(track: TrackDetailsDto) {
         val folder = activeUserFolder
@@ -1536,7 +1556,7 @@ class PlaybackController @Inject constructor(
     private fun seekOnReserve(positionMs: Long): Boolean {
         val track = _currentTrack.value ?: return false
         val id = track.idString
-        if (streamingTrackId != id || _isStarting.value) return false
+        if (downloadsOnly || streamingTrackId != id || _isStarting.value) return false
         if (!reserve.has(id)) return false
         val player = playerRepository.getPlayer()
         val item = player.currentMediaItem ?: return false
@@ -1561,7 +1581,7 @@ class PlaybackController @Inject constructor(
             val quality = reserve.qualityOf(id)
             val usable = quality != null && generation == reserve.generation &&
                 entry.fileRevision == reserve.entries.value[id]?.fileRevision &&
-                isUsableReserveCopy(id, quality, soundMode.compatible.value) && meetsSelectedQuality(id, quality)
+                isUsableReserveCopy(id, quality) && meetsSelectedQuality(id, quality)
             if (file != null && usable && playerRepository.seekOnCopy(positionMs, file.toUri().toString())) {
                 streamingTrackId = null
                 playingCopyId = id
@@ -1601,7 +1621,7 @@ class PlaybackController @Inject constructor(
         val playlist = _currentPlaylist.value
         val currentIndex = activeIndex(playlist, currentId)
         val repeatCurrent = isAuto && _repeatMode.value == RepeatMode.ONE
-        if (clearedQueue && isOffline() && !repeatCurrent) {
+        if (awaitingNetworkAfterClear() && !repeatCurrent) {
             val saved = nextSavedTrack(playlist, currentIndex)
             if (saved != null) {
                 playTrack(playlist[saved].idString, playlist, queueIndex = saved, chosen = false)
@@ -1837,7 +1857,7 @@ class PlaybackController @Inject constructor(
         _shuffled.value = false
         orderBeforeShuffle = null
         _repeatMode.value = RepeatMode.OFF
-        _currentSource.value = PlaylistSource.NONE
+        setQueueSource(PlaylistSource.NONE)
         restoredPositionMs.value = 0L
         waitingForConnection = false
         returnPoint = null
@@ -2147,8 +2167,9 @@ class PlaybackController @Inject constructor(
                 withTimeoutOrNull(4_000L) {
                     val local = isOnDevice(song)
                     withContext(Dispatchers.IO) {
-                        (local && (song.isLocal || preloadManager.playableUri(song.idString) != null ||
-                            reserve.fileOf(song.idString) != null)) ||
+                        (local && (song.isLocal || preloadManager.selectedPlayableUri(song.idString) != null ||
+                            (isUsableReserveCopy(song.idString, reserve.qualityOf(song.idString)) &&
+                                reserve.fileOf(song.idString) != null))) ||
                             preloadManager.resolveForCache(song.idString, song) != null
                     }
                 } == true
@@ -2242,7 +2263,7 @@ class PlaybackController @Inject constructor(
             _waveSeed.value = track
             wave.switchTo(station)
             if (current?.idString == track.idString) {
-                _currentSource.value = PlaylistSource.VIBE
+                setQueueSource(PlaylistSource.VIBE)
                 returnPoint = null
                 _currentPlaylist.value = listOf(current)
                 _currentIndex.value = 0
@@ -2310,7 +2331,7 @@ class PlaybackController @Inject constructor(
                 // Started from a menu on another track: the track that played before comes back where it was
                 playTrack(previous, before.playlist, before.source, startPositionMs = before.positionMs)
             } else {
-                _currentSource.value = before.source
+                setQueueSource(before.source)
                 _currentPlaylist.value = before.playlist.ifEmpty { listOfNotNull(current) }
                 playerRepository.dropStandby()
                 prepareNextTrackInQueue()
@@ -2361,6 +2382,7 @@ class PlaybackController @Inject constructor(
             (preview.take(AI_LOOK_AHEAD) + upcoming.reversed() + listOfNotNull(track)).filterNot { it.isLocal || it.isRadio }.map { it.idString }
         }.combine(skipAi) { ids, enabled -> ids to enabled }
             .combine(networkMonitor.isConnectedFlow) { request, online -> request.takeIf { online } }
+            .combine(currentSource) { request, source -> request.takeUnless { source == PlaylistSource.DOWNLOADS } }
             .distinctUntilChanged().onEach { pending ->
                 val (ids, enabled) = pending ?: return@onEach
                 if (!enabled && AppPresence.visibleActivities == 0) return@onEach
@@ -2403,7 +2425,7 @@ class PlaybackController @Inject constructor(
             val prepared = preparedId ?: return@onEach
             val expected = upcomingTracks().firstOrNull()
             val validCopy = !standbyUsesReserve ||
-                isUsableReserveCopy(prepared, reserve.qualityOf(prepared), soundMode.compatible.value)
+                isUsableReserveCopy(prepared, reserve.qualityOf(prepared))
             if (expected?.idString != prepared || !validCopy) {
                 standbyJob?.cancel()
                 playerRepository.dropStandby()
@@ -2413,6 +2435,8 @@ class PlaybackController @Inject constructor(
             }
         }.launchIn(scope)
     }
+
+    private fun awaitingNetworkAfterClear() = !downloadsOnly && clearedQueue && isOffline()
 
     private fun nextSavedTrack(queue: List<TrackDetailsDto>, index: Int): Int? =
         PlaybackQueue.nextMatching(queue, index) { !skippedOnTheWay(it) && isOnDevice(it) && canPlay(it) }
@@ -2428,9 +2452,10 @@ class PlaybackController @Inject constructor(
             // Re-evaluate on the next tick if the queue changes. Leave STATE_ENDED armed.
             if (action == NextAction.Stop || action == NextAction.PlayIndex(index)) return
             if (action == NextAction.FetchMoreWave) return
-            if (clearedQueue && isOffline() && nextSavedTrack(queue, index) == null) return
+            if (awaitingNetworkAfterClear() && nextSavedTrack(queue, index) == null) return
         }
         if (!signal.accept()) return
+        failedQueueIds.clear()
         tracker.flush(finished = true)
         if (sleep.takeEndOfTrack(signal.remainingMs)) {
             val current = _currentTrack.value
@@ -2538,16 +2563,12 @@ class PlaybackController @Inject constructor(
         activeBypassTrackId = null
         activeBypassUrl = null
 
-        val downloaded = preloadManager.hasPlayableCopy(trackId)
-        if (downloaded) {
-            publishQuality(trackId)
-            streamingTrackId = null
-            playingCopyId = null
-            if (!audioFocusBridge.ensureFocusBeforePlay()) {
-                _isStarting.value = false
-                return
-            }
-            startPlayerTrack(track, "", crossfade, startPositionMs, emitStarted)
+        if (downloadsOnly) {
+            playDownload(track, crossfade, startPositionMs, request)
+            return
+        }
+        if (preloadManager.hasPlayableCopy(trackId)) {
+            startDownloadedTrack(track, "", crossfade, startPositionMs, emitStarted)
             return
         }
         if (reserve.cancelStore(trackId)) {
@@ -2570,11 +2591,11 @@ class PlaybackController @Inject constructor(
                 return
             }
         }
-        val usable = isUsableReserveCopy(trackId, reserve.qualityOf(trackId), soundMode.compatible.value)
+        val usable = isUsableReserveCopy(trackId, reserve.qualityOf(trackId))
         when (RoadPlan.originFor(currentLink(), link.mayTryStream(), usable)) {
             TrackOrigin.UNAVAILABLE -> {
                 _isStarting.value = false
-                skipToNextOnDevice(track)
+                if (hasExcludedCopy(trackId)) skipUnavailable(track, format = true) else skipToNextOnDevice(track)
                 return
             }
             TrackOrigin.COPY -> {
@@ -2595,6 +2616,82 @@ class PlaybackController @Inject constructor(
             SmoothOrigin.CHOSEN_STREAM -> Unit
         }
         playChosenStream(track, crossfade, startPositionMs, request, emitStarted)
+    }
+
+    /** A Downloads queue never hands an empty URL to the normal online resolver. */
+    private fun playDownload(track: TrackDetailsDto, crossfade: Boolean, position: Long, request: Long) {
+        streamingTrackId = null
+        playingCopyId = null
+        val id = track.idString
+        currentPlayJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            downloadManager.awaitInitialScan()
+            val uri = downloadUri(id)
+            val rejected = !soundMode.selectedCodecs().allowsLocal(downloadManager.downloadedQuality(id)?.codec)
+            if (request != startRequestId || !downloadsOnly || _currentTrack.value?.idString != id) return@launch
+            if (uri == null || rejected) {
+                skipUnavailable(track, rejected)
+                return@launch
+            }
+            startDownloadedTrack(track, uri, crossfade, position, emitStarted = false)
+        }
+        currentPlayJob?.start()
+    }
+
+    private fun startDownloadedTrack(
+        track: TrackDetailsDto, uri: String, crossfade: Boolean, position: Long, emitStarted: Boolean
+    ) {
+        streamingTrackId = null
+        playingCopyId = null
+        if (!audioFocusBridge.ensureFocusBeforePlay()) {
+            _isStarting.value = false
+            return
+        }
+        publishQuality(track.idString)
+        startPlayerTrack(track, uri, crossfade, position, emitStarted)
+    }
+
+    private suspend fun downloadUri(id: String): String? = withContext(Dispatchers.IO) {
+        try {
+            preloadManager.selectedPlayableUri(id)?.takeIf { it.startsWith("file:") || it.startsWith("content:") }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
+    /** Finite pass even with repeat enabled. Missing documents are skipped in memory, without recursion. */
+    private fun skipUnavailable(track: TrackDetailsDto, format: Boolean) {
+        val first = failedQueueIds.isEmpty()
+        failedQueueIds.add(track.idString)
+        val queue = _currentPlaylist.value
+        val current = activeIndex(queue, track.idString)
+        val next = PlaybackQueue.nextAvailable(queue, current, _repeatMode.value, failedQueueIds) {
+            !skippedOnTheWay(it) && (!downloadsOnly || preloadManager.hasPlayableCopy(it.idString))
+        }
+        journal.record(PlaybackJournal.Kind.ERROR, track.title, detail = if (format) "FORMAT_UNAVAILABLE" else "DOWNLOAD_UNAVAILABLE")
+        if (next == null) {
+            pauseInternal(StopCause.OFFLINE, "queue_unavailable", emitListenerPause = false, silent = true)
+            playerRepository.stop()
+            showMessage(context.getString(if (format) R.string.player_codec_end else R.string.download_unavailable_end))
+            return
+        }
+        if (first) showMessage(context.getString(if (format) R.string.player_codec_skip else R.string.download_unavailable_skip))
+        // A cached failure may be synchronous. Yield between attempts and let Pause or
+        // a new selection invalidate the request before advancing again.
+        val request = startRequestId
+        currentPlayJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            kotlinx.coroutines.yield()
+            if (request != startRequestId || _currentTrack.value?.idString != track.idString) return@launch
+            val active = _currentPlaylist.value
+            val target = queue[next].idString
+            if (active.getOrNull(next)?.idString == target) {
+                playTrack(target, active, chosen = false, queueIndex = next)
+            } else {
+                skipUnavailable(track, format)
+            }
+        }
+        currentPlayJob?.start()
     }
 
     /** A file of the user's own music: straight from the device, no network, no cache. */
@@ -2714,7 +2811,7 @@ class PlaybackController @Inject constructor(
         // Check durable Read-Through / Pre-Buffer reserve first in user's chosen quality (instant Back navigation #20/#21)
         val cachedQuality = reserve.qualityOf(trackId)
         val compatible = soundMode.compatible.value
-        val reserveUsable = isUsableReserveCopy(trackId, cachedQuality, compatible)
+        val reserveUsable = isUsableReserveCopy(trackId, cachedQuality)
         val hasEnoughReserve = reserveUsable && cachedQuality != null && (cachedQuality.isLossless || compatible || soundMode.quality.value != SoundQuality.EXCELLENT)
         if (hasEnoughReserve) {
             currentPlayJob = scope.launch {
@@ -2748,18 +2845,26 @@ class PlaybackController @Inject constructor(
             return
         }
 
-        currentPlayJob = scope.launch {
-            val url = preloadManager.getOrFetchUrl(trackId, allowBypass = allowBypass)
-                ?: run {
+        currentPlayJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val url = preloadManager.playbackLocation(trackId, allowBypass = allowBypass)
+                ?: if (preloadManager.noCompatibleStream(trackId)) null else run {
                     delay(URL_RETRY_DELAY_MS)
-                    preloadManager.getOrFetchUrl(trackId, allowBypass = allowBypass)
+                    preloadManager.playbackLocation(trackId, allowBypass = allowBypass)
                 }
             if (request != startRequestId) return@launch
             if (url != null) {
                 unresolved.onResolved()
+                if (url.startsWith("file:") || url.startsWith("content:")) {
+                    startDownloadedTrack(track, url, crossfade, startPositionMs, emitStarted)
+                    return@launch
+                }
                 updateLink(LinkReason.SERVER_ANSWERED) { onServerReachable() }
                 playStreamOrEqualCopy(track, url, crossfade, startPositionMs, emitStarted)
             } else {
+                if (preloadManager.noCompatibleStream(trackId)) {
+                    skipUnavailable(track, format = true)
+                    return@launch
+                }
                 Log.e(TAG, "Failed to resolve mp3 URL for track $trackId")
                 // The server answers and only this track has no link: the track's trouble, the link stays as it is
                 val markedUnavailable = track.available == false
@@ -2771,33 +2876,33 @@ class PlaybackController @Inject constructor(
                 onPlaybackFailure(PlaybackFailure(trackId, startPositionMs, reason))
             }
         }
+        currentPlayJob?.start()
     }
 
-    /**
-     * The sound mode changed. Links and the warmed-up next track came from the old mode. A FLAC track
-     * playing in silence is the reason for the switch, so it goes on from the same second at once;
-     * anything else plays on, and the next tracks follow the new mode.
-     */
-    fun onSoundModeChanged(compatible: Boolean) {
-        val track = _currentTrack.value?.takeIf { !it.isRadio }
+    /** Re-check the current catalogue item after changing either format restriction. */
+    private fun onSoundModeChanged(formatsChanged: Boolean) {
+        val track = _currentTrack.value?.takeUnless { it.isRadio || it.isLocal }
         val id = track?.idString
-        val playingFlac = id != null && !isOffline() && if (playingCopyId == id) {
-            reserve.qualityOf(id)?.isLossless == true
-        } else if (streamingTrackId == id) {
-            preloadManager.qualityOf(id)?.isLossless == true
-        } else {
-            downloadManager.downloadedQuality(id)?.isLossless == true
+        val detected = playerRepository.detectedAudioFormat.value?.takeIf { it.trackId == id }?.codec
+        val codec = detected ?: when {
+            id == null -> null
+            playingCopyId == id -> reserve.qualityOf(id)?.codec
+            streamingTrackId == id -> preloadManager.qualityOf(id)?.codec
+            else -> downloadManager.downloadedQuality(id)?.codec
         }
+        val blockedFormat = !soundMode.codecs.value.allowsLocal(codec)
         // Resolved URLs are keyed by quality and compatibility. Preserve a playing stream's
         // metadata and in-flight request when changing the preference for subsequent tracks.
         lightStreams.clear()
         standbyJob?.cancel()
         playerRepository.dropStandby()
-        if (!compatible || track == null || !playingFlac) {
+        if (formatsChanged) failedQueueIds.clear()
+        if (!formatsChanged || track == null || !blockedFormat) {
             prepareNextTrackInQueue()
             return
         }
-        if (isPlaying.value) {
+        if (isPlaying.value || isStarting.value) {
+            startRequestId++
             resolveAndPlay(track, crossfade = false, startPositionMs = progress.value)
         } else {
             // On pause: Play starts it again from here
@@ -2816,7 +2921,7 @@ class PlaybackController @Inject constructor(
     ) {
         val trackId = track.idString
         val copy = reserve.qualityOf(trackId)
-        if (copy != null && isUsableReserveCopy(trackId, copy, soundMode.compatible.value) &&
+        if (copy != null && isUsableReserveCopy(trackId, copy) &&
             meetsSelectedQuality(trackId, copy)
         ) {
             playCopy(track, crossfade, startPositionMs, emitStarted)
@@ -2836,24 +2941,36 @@ class PlaybackController @Inject constructor(
         copy.original || soundMode.quality.value != SoundQuality.EXCELLENT ||
             RoadPlan.copyIsEnough(preloadManager.qualityOf(trackId), copy)
 
-    private fun isUsableReserveCopy(trackId: String, copy: TrackPreloadManager.StreamQuality?, compatible: Boolean): Boolean {
+    private fun hasExcludedCopy(id: String): Boolean =
+        preloadManager.incompatibleCopy(id) ||
+            reserve.qualityOf(id)?.let { !soundMode.codecs.value.allows(it.codec) } == true
+
+    private fun isUsableReserveCopy(trackId: String, copy: TrackPreloadManager.StreamQuality?): Boolean {
         if (clearingReserve.value) return false
         if (copy == null || !reserve.has(trackId)) return false
         if (copy.original && (!censorBypass.enabled.value || trackId in failedBypassTrackIds)) return false
-        // In compatible mode while online, never play a silent cached FLAC copy; offline uses whatever is on disk
-        if (compatible && copy.isLossless && !isOffline()) return false
-        return true
+        return !downloadsOnly && soundMode.codecs.value.allows(copy.codec)
     }
 
     private fun playCopy(track: TrackDetailsDto, crossfade: Boolean, startPositionMs: Long, emitStarted: Boolean = false) {
         val trackId = track.idString
+        if (downloadsOnly) {
+            resolveAndPlay(track, crossfade, startPositionMs, emitStarted)
+            return
+        }
         val copyGeneration = reserve.generation
         currentPlayJob?.cancel()
         val request = ++startRequestId
         _isStarting.value = true
         currentPlayJob = scope.launch {
             val file = withContext(Dispatchers.IO) { reserve.fileOf(trackId) }
+            val allowed = soundMode.selectedCodecs()
             if (request != startRequestId || _currentTrack.value?.idString != trackId) return@launch
+            if (file != null && !allowed.allows(reserve.qualityOf(trackId)?.codec)) {
+                if (isOffline()) skipUnavailable(track, format = true)
+                else resolveAndStartChosenUrl(track, crossfade, startPositionMs, request, emitStarted)
+                return@launch
+            }
             if (copyGeneration != reserve.generation || clearingReserve.value) {
                 _isStarting.value = false
                 if (isOffline()) skipToNextOnDevice(track) else resolveAndPlay(track, crossfade, startPositionMs, emitStarted)
@@ -2897,6 +3014,7 @@ class PlaybackController @Inject constructor(
 
     /** The music has stood still long enough to matter: go on from the copy if there is one, and find out why. */
     private fun onStreamStalled(track: TrackDetailsDto) {
+        if (downloadsOnly || streamingTrackId != track.idString) return
         // In its own job: the music coming back ends the watchdog, and the music must not wait for the check
         val streamHost = playerRepository.currentStreamHost
         troubleCheckJob?.cancel()
@@ -2970,6 +3088,7 @@ class PlaybackController @Inject constructor(
 
     /** The link has just become uneven. */
     private fun onLinkUneven() {
+        if (downloadsOnly) return
         if (streamingTrackId != null) delivery.trouble()
         journal.record(PlaybackJournal.Kind.UNEVEN)
         if (!smoothOn.value && soundMode.quality.value != SoundQuality.AUTO) return
@@ -2988,7 +3107,7 @@ class PlaybackController @Inject constructor(
     private fun switchToSmoothSource(track: TrackDetailsDto): Boolean {
         val trackId = track.idString
         val artist = track.artists.firstOrNull()?.name
-        val copy = if (isUsableReserveCopy(trackId, reserve.qualityOf(trackId), soundMode.compatible.value)) copyUri(trackId) else null
+        val copy = if (isUsableReserveCopy(trackId, reserve.qualityOf(trackId))) copyUri(trackId) else null
         if (copy != null) {
             _streamQuality.value = reserve.qualityOf(trackId)?.let { context.getString(R.string.quality_from_cache, it.codec.uppercase(), it.bitrateKbps) }
             streamingTrackId = null
@@ -3014,7 +3133,10 @@ class PlaybackController @Inject constructor(
 
     /** A light ordinary stream, asked for once per track while the link is uneven. */
     private suspend fun lightStream(trackId: String): TrackPreloadManager.ResolvedStream? {
-        lightStreams[trackId]?.takeIf { SystemClock.elapsedRealtime() - it.second < LIGHT_URL_TTL_MS }?.let { return it.first }
+        lightStreams[trackId]?.takeIf {
+            SystemClock.elapsedRealtime() - it.second < LIGHT_URL_TTL_MS &&
+                soundMode.codecs.value.allows(it.first.quality.codec)
+        }?.let { return it.first }
         val light = preloadManager.resolveLightStream(trackId, SmoothPlan.LIGHT_KBPS) ?: return null
         lightStreams[trackId] = light to SystemClock.elapsedRealtime()
         return light
@@ -3022,7 +3144,7 @@ class PlaybackController @Inject constructor(
 
     /** Where a track comes from while the link is uneven; the chosen stream otherwise. */
     private fun smoothOrigin(trackId: String): SmoothOrigin = SmoothPlan.originFor(
-        steadiness.uneven, smoothOn.value, isUsableReserveCopy(trackId, reserve.qualityOf(trackId), soundMode.compatible.value)
+        steadiness.uneven, smoothOn.value, isUsableReserveCopy(trackId, reserve.qualityOf(trackId))
     )
 
     /** Is the server there at all? A short check, with no data to speak of: it tells a weak link from no link. */
@@ -3397,8 +3519,16 @@ class PlaybackController @Inject constructor(
     private fun onPlaybackFailure(failure: PlaybackFailure) {
         val current = _currentTrack.value ?: return
         if (failure.trackId != current.idString) return // stale event from a track we already left
+        if (failure.reason == "EMPTY_URL" && preloadManager.noCompatibleStream(current.idString)) {
+            skipUnavailable(current, format = true)
+            return
+        }
         if (failure.reason == STALE_AFTER_REST) {
             reopenAfterRest(current, failure.positionMs)
+            return
+        }
+        if (downloadsOnly && !current.isLocal && !current.isRadio) {
+            skipUnavailable(current, preloadManager.incompatibleCopy(current.idString))
             return
         }
         if (current.isLocal) {
@@ -3540,7 +3670,7 @@ class PlaybackController @Inject constructor(
 
     private fun reopenAfterRest(current: TrackDetailsDto, positionMs: Long) {
         val trackId = current.idString
-        if (current.isLocal) {
+        if (downloadsOnly || current.isLocal) {
             resolveAndPlay(current, crossfade = false, startPositionMs = positionMs)
             return
         }
@@ -3615,11 +3745,10 @@ class PlaybackController @Inject constructor(
             source == DeliverySource.RADIO -> null
             else -> _streamQuality.value
         }
-        val compatible = soundMode.compatible.value && deliveryLevel.value != DeliveryLevel.NONE
         val ready = if (track == null || track.isRadio || track.isSpoken) 0 else
             LookAhead.window(upcomingTracks().asSequence(), 4).takeWhile { next ->
                 next.isLocal || preloadManager.hasPlayableCopy(next.idString) ||
-                    (reserve.has(next.idString) && (!compatible || reserve.qualityOf(next.idString)?.isLossless == false))
+                    (!downloadsOnly && isUsableReserveCopy(next.idString, reserve.qualityOf(next.idString)))
             }.size
         val measurement = delivery.measurement()
         return DeliverySnapshot(
@@ -3671,7 +3800,7 @@ class PlaybackController @Inject constructor(
 
     private fun isOnDevice(track: TrackDetailsDto): Boolean =
         track.isLocal || preloadManager.hasPlayableCopy(track.idString) ||
-            isUsableReserveCopy(track.idString, reserve.qualityOf(track.idString), soundMode.compatible.value)
+            isUsableReserveCopy(track.idString, reserve.qualityOf(track.idString))
 
     /**
      * Rank copies together by recency, independent of how each copy reached the device.
@@ -3821,7 +3950,7 @@ class PlaybackController @Inject constructor(
             val url = resolveStandbyUrl(track, nextId) ?: return@launch
             if (clearingReserve.value || generation != reserve.generation) return@launch
             if (_currentTrack.value?.idString != currentId || _repeatMode.value == RepeatMode.ONE || skippedOnTheWay(track)) return@launch
-            standbyUsesReserve = !track.isLocal && url.isNotEmpty()
+            standbyUsesReserve = !downloadsOnly && !track.isLocal && url.isNotEmpty()
             preparedId = nextId
             playerRepository.prepareNextTrack(nextId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), track.albums.firstOrNull()?.title)
         }
@@ -3829,9 +3958,10 @@ class PlaybackController @Inject constructor(
 
     private suspend fun resolveStandbyUrl(track: TrackDetailsDto, nextId: String): String? {
         if (track.isLocal) return track.localUri
+        if (downloadsOnly) return downloadUri(nextId)
         if (preloadManager.hasPlayableCopy(nextId)) return ""
         val copy = reserve.qualityOf(nextId)
-        if (!isUsableReserveCopy(nextId, copy, soundMode.compatible.value)) return null
+        if (!isUsableReserveCopy(nextId, copy)) return null
         val canUpgrade = copy != null && !copy.isLossless && !soundMode.compatible.value
         if (canUpgrade && soundMode.quality.value == SoundQuality.EXCELLENT && connectionIsSteady()) return null
         // Only a completed local file may warm the second decoder. The keeper owns network prefetch.
@@ -3861,7 +3991,7 @@ class PlaybackController @Inject constructor(
                     online && signedIn && !noPlus
                 }
             ) { source, track, queue, wave, canFetch ->
-                canFetch && PlaybackQueue.waveShelfIsShort(
+                canFetch && source != PlaylistSource.DOWNLOADS && PlaybackQueue.waveShelfIsShort(
                     waveActive = source == PlaylistSource.VIBE && track != null,
                     currentId = track?.idString,
                     queue = if (source == PlaylistSource.VIBE) queue.map { it.idString } else emptyList(),
@@ -4073,7 +4203,7 @@ class PlaybackController @Inject constructor(
             }
         } else queue
         // Shown paused, like Apple Music: Play continues from the saved position.
-        _currentSource.value = source
+        setQueueSource(source)
         _currentPlaylist.value = if (source == PlaylistSource.VIBE && seed == null && wave.tracks.value.isNotEmpty()) {
             (restored + wave.tracks.value).distinctBy { it.idString }
         } else {
@@ -4098,7 +4228,11 @@ class PlaybackController @Inject constructor(
     }
 
     private fun coverUrlFor(track: TrackDetailsDto): String? = track.coverUri?.let { uri ->
-        if (uri.startsWith("android.resource")) uri else uri.toCoverUrl(CoverSize.Medium)
+        when {
+            downloadsOnly || OfflineArtworkMode.localOnly -> uri.toOfflineCoverUri()
+            uri.startsWith("android.resource") -> uri
+            else -> uri.toCoverUrl(CoverSize.Medium)
+        }
     }
 
     /** User-facing playback errors; the visible UI shows them as a Snackbar. */

@@ -78,6 +78,7 @@ import com.korenskoy.yandexmusic.utils.CoverSize
 import com.korenskoy.yandexmusic.utils.DisplayScale
 import com.korenskoy.yandexmusic.utils.browserUserAgent
 import com.korenskoy.yandexmusic.utils.toCoverUrl
+import com.korenskoy.yandexmusic.data.download.OfflineArtworkMode
 import coil3.size.Precision
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -156,17 +157,22 @@ internal object WidgetArtCache {
         }
     )
 
+    private fun scoped(trackId: String) = "${OfflineArtworkMode.owner}:${OfflineArtworkMode.revision}:$trackId"
+
     fun get(trackId: String): Pair<Bitmap?, Bitmap?>? =
-        entry?.takeIf { it.first == trackId }?.second
+        entry?.takeIf { it.first == scoped(trackId) }?.second
 
     fun isRecentMiss(trackId: String, nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
-        val failedAt = misses[trackId] ?: return false
+        val key = scoped(trackId)
+        val failedAt = misses[key] ?: return false
         if (nowMs - failedAt in 0L until MISS_TTL_MS) return true
-        misses.remove(trackId, failedAt)
+        misses.remove(key, failedAt)
         return false
     }
 
-    fun put(trackId: String, art: Pair<Bitmap?, Bitmap?>) {
+    fun put(trackId: String, art: Pair<Bitmap?, Bitmap?>) = putScoped(scoped(trackId), art)
+
+    private fun putScoped(trackId: String, art: Pair<Bitmap?, Bitmap?>) {
         if (art.first != null) {
             misses.remove(trackId)
             entry = trackId to art
@@ -186,20 +192,21 @@ internal object WidgetArtCache {
         get(trackId)?.let { return it }
         if (isRecentMiss(trackId)) return null to null
         val appContext = context.applicationContext
-        val existing = inFlight[trackId]
+        val key = scoped(trackId)
+        val existing = inFlight[key]
         val deferred = existing ?: run {
             var self: Deferred<Pair<Bitmap?, Bitmap?>>? = null
             val created = scope.async(start = CoroutineStart.LAZY) {
                 try {
                     val loaded = loadArt(appContext, track)
-                    put(trackId, loaded)
+                    if (key == scoped(trackId)) putScoped(key, loaded)
                     loaded
                 } finally {
-                    self?.let { inFlight.remove(trackId, it) }
+                    self?.let { inFlight.remove(key, it) }
                 }
             }
             self = created
-            val winner = inFlight.putIfAbsent(trackId, created)
+            val winner = inFlight.putIfAbsent(key, created)
             if (winner != null) {
                 created.cancel()
                 winner
@@ -208,7 +215,8 @@ internal object WidgetArtCache {
                 created
             }
         }
-        return deferred.await()
+        val result = deferred.await()
+        return if (key == scoped(trackId)) result else null to null
     }
 }
 
@@ -278,9 +286,11 @@ internal fun rememberWidgetNow(context: Context, withProgress: Boolean = true): 
         systemDark = systemDark
     )
     val trackId = track?.idString
-    val cached = remember(trackId) { trackId?.let { WidgetArtCache.get(it) } ?: (null to null) }
-    var art by remember(trackId) { mutableStateOf(cached) }
-    LaunchedEffect(trackId) {
+    val owner = OfflineArtworkMode.owner
+    val revision = OfflineArtworkMode.revision
+    val cached = remember(trackId, owner, revision) { trackId?.let { WidgetArtCache.get(it) } ?: (null to null) }
+    var art by remember(trackId, owner, revision) { mutableStateOf(cached) }
+    LaunchedEffect(trackId, owner, revision) {
         val current = track
         art = if (current == null || trackId == null) {
             null to null

@@ -88,6 +88,10 @@ internal fun CarDownloadsPanel(
     onPlayDevice: (folderKey: String?) -> Unit,
     onClose: () -> Unit
 ) {
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        com.korenskoy.yandexmusic.data.download.OfflineArtworkMode.enterPage()
+        onDispose { com.korenskoy.yandexmusic.data.download.OfflineArtworkMode.leavePage() }
+    }
     val palette = HiFi.palette
     Column(
         modifier

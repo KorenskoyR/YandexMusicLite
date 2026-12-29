@@ -7,6 +7,8 @@ import coil3.network.httpHeaders
 import coil3.request.Disposable
 import coil3.request.ImageRequest
 import com.korenskoy.yandexmusic.BuildConfig
+import com.korenskoy.yandexmusic.data.download.OfflineArtworkMode
+import com.korenskoy.yandexmusic.data.download.OfflineCover
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 
 /**
@@ -52,18 +54,27 @@ fun String?.toCoverUrl(size: CoverSize): String? {
     return if (withScheme.contains("%%")) withScheme.replace("%%", size.spec) else withScheme
 }
 
+/** Private artwork is read as bytes by Media3, never handed to a controller as a network URL. */
+internal fun String?.toOfflineCoverUri(): String? {
+    if (this == null) return null
+    if (startsWith("android.resource://") || startsWith("content://") || startsWith("file://")) return this
+    val owner = OfflineArtworkMode.owner ?: return null
+    return OfflineCover.from(this)?.uri(owner)
+}
+
 /**
  * A cover request at one of the three sizes. Its memory key is shared by every screen, and while a
  * bigger cover loads the small one already in memory (from a row or the mini-player) shows in its
  * place, so the cover never appears as an empty square.
  */
 fun ImageRequest.Builder.cover(uri: String?, size: CoverSize): ImageRequest.Builder {
-    val url = uri.toCoverUrl(size) ?: return data(null)
+    val source = if (OfflineArtworkMode.displayLocal) uri.toOfflineCoverUri() else uri
+    val url = source.toCoverUrl(size) ?: return data(null)
     data(url)
     size(size.px)
     memoryCacheKey(size.memoryKey(url))
     if (size != CoverSize.Small) {
-        uri.toCoverUrl(CoverSize.Small)?.let { placeholderMemoryCacheKey(CoverSize.Small.memoryKey(it)) }
+        source.toCoverUrl(CoverSize.Small)?.let { placeholderMemoryCacheKey(CoverSize.Small.memoryKey(it)) }
     }
     return this
 }

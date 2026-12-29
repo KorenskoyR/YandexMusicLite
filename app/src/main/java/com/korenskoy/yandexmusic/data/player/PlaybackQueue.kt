@@ -7,7 +7,9 @@ import com.korenskoy.yandexmusic.domain.model.RepeatMode
 enum class PlaylistSource {
     LIBRARY, VIBE, SEARCH, TRENDS, RADIO, NONE,
     /** The user's own music on the device ("Музыка с устройства"). */
-    DEVICE
+    DEVICE,
+    /** Catalogue files explicitly started from Downloads. Network and road-reserve fallback are forbidden. */
+    DOWNLOADS
 }
 
 /** Sleep timer: either a moment in [android.os.SystemClock.elapsedRealtime] time or "at the end of this track". */
@@ -200,6 +202,24 @@ object PlaybackQueue {
      */
     fun isNetworkFailure(reason: String): Boolean =
         reason.startsWith("ERROR_CODE_IO_NETWORK") || reason == "ERROR_CODE_IO_UNSPECIFIED" || reason == "BUFFERING_TIMEOUT"
+
+    /** Skip inaccessible media without seeking the same item again under repeat-one. */
+    internal fun nextAvailable(
+        queue: List<TrackDetailsDto>,
+        currentIndex: Int,
+        repeat: RepeatMode,
+        failed: Set<String>,
+        eligible: (TrackDetailsDto) -> Boolean
+    ): Int? {
+        if (currentIndex !in queue.indices) return null
+        val last = if (repeat == RepeatMode.ALL) queue.size - 1 else queue.lastIndex - currentIndex
+        for (offset in 1..last) {
+            val index = (currentIndex + offset) % queue.size
+            val track = queue[index]
+            if (track.idString !in failed && eligible(track)) return index
+        }
+        return null
+    }
 
     /** Index of the previous track, or null when "previous" should restart the current one. */
     fun previousIndex(currentIndex: Int, progressMs: Long): Int? =

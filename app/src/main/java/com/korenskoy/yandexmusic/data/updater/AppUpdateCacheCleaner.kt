@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.korenskoy.yandexmusic.BuildConfig
+import com.korenskoy.yandexmusic.data.download.OfflineCoverStore
 import java.io.File
 
 /**
@@ -17,11 +18,16 @@ object AppUpdateCacheCleaner {
     internal const val OBSOLETE_PREFIX = ".obsolete_"
     private const val ROAD_RESERVE_DIR = "road_reserve"
 
+    @Synchronized
     fun clearCacheIfUpdated(
         context: Context,
         currentVersionCode: Int = BuildConfig.VERSION_CODE
     ): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (runCatching { prefs.getInt(KEY_VERSION_CODE, -1) }.getOrNull() != currentVersionCode) {
+            // Make the previous Coil cache available for a one-time import before retiring transient data.
+            runCatching { OfflineCoverStore.stageUpgrade(context) }
+        }
         val dirs = listOfNotNull(
             context.cacheDir,
             context.codeCacheDir,

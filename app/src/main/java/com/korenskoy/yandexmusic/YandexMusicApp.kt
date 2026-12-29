@@ -6,6 +6,9 @@ import android.content.ComponentCallbacks2
 import android.os.Build
 import android.os.StrictMode
 import com.korenskoy.yandexmusic.data.crash.CrashLog
+import com.korenskoy.yandexmusic.data.download.OfflineArtwork
+import com.korenskoy.yandexmusic.data.download.OfflineArtworkMode
+import com.korenskoy.yandexmusic.data.download.OfflineCoverInterceptor
 import com.korenskoy.yandexmusic.data.player.BluetoothAutoplay
 import com.korenskoy.yandexmusic.data.updater.AppUpdateCacheCleaner
 import coil3.request.allowHardware
@@ -16,6 +19,7 @@ import coil3.disk.DiskCache
 import coil3.SingletonImageLoader
 import coil3.PlatformContext
 import coil3.ImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.korenskoy.yandexmusic.data.security.AppIntegrity
 import androidx.work.Configuration
 import com.korenskoy.yandexmusic.widget.NowPlayingWidgetUpdater
@@ -43,6 +47,9 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
     lateinit var widgetUpdater: Lazy<NowPlayingWidgetUpdater>
 
     @Inject
+    internal lateinit var offlineArtwork: Lazy<OfflineArtwork>
+
+    @Inject
     lateinit var bluetoothAutoplay: Lazy<BluetoothAutoplay>
 
     @Inject
@@ -57,6 +64,10 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
         val am = context.getSystemService(ACTIVITY_SERVICE) as? ActivityManager
         val lowMemoryBudget = am == null || am.isLowRamDevice || am.memoryClass <= 256
         return ImageLoader.Builder(context)
+            .components {
+                add(OfflineCoverInterceptor)
+                add(OkHttpNetworkFetcherFactory(callFactory = OfflineArtworkMode::imageClient))
+            }
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, if (lowMemoryBudget) 0.12 else 0.16)
@@ -100,6 +111,7 @@ class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoad
         AppIntegrity.probeBoot(this)
         android.os.Trace.beginSection("YML.services")
         try {
+            offlineArtwork.get().start()
             widgetUpdater.get().start()
             bluetoothAutoplay.get().start()
             deviceWake.get().start()

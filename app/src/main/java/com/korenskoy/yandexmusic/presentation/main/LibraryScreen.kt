@@ -140,6 +140,10 @@ private enum class LibrarySection {
     LIKED, DOWNLOADED, PLAYLISTS, ALBUMS, PODCASTS, BOOKS, LOCAL,
     DOWNLOADED_PODCASTS, DOWNLOADED_BOOKS, DOWNLOADED_COLLECTION, LIKED_EPISODES, LIKED_CHAPTERS;
 
+    val offline: Boolean
+        get() = this == DOWNLOADED || this == DOWNLOADED_COLLECTION ||
+            this == DOWNLOADED_BOOKS || this == DOWNLOADED_PODCASTS
+
     val parent: LibrarySection?
         get() = when (this) {
             LOCAL, DOWNLOADED_COLLECTION -> DOWNLOADED
@@ -267,7 +271,7 @@ fun LibraryScreen(
         downloadedTracks?.filterNot { it.isSpoken } ?: OfflineRules.downloadedTracks(tracks, offlineCollections, downloadedTrackIds)
     }
     val keptKeys = remember(offlineCollections) { offlineCollections.mapTo(mutableSetOf()) { it.key } }
-    LaunchedEffect(section) { if (section != null && section.parent == null) onSectionShown() }
+    LaunchedEffect(section) { if (section != null && section.parent == null && !section.offline) onSectionShown() }
 
     if (openedPlaylist != null) {
         PlaylistScreen(
@@ -301,6 +305,12 @@ fun LibraryScreen(
         },
         label = "library_section"
     ) { shown ->
+        if (shown?.offline == true) {
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                com.korenskoy.yandexmusic.data.download.OfflineArtworkMode.enterPage()
+                onDispose { com.korenskoy.yandexmusic.data.download.OfflineArtworkMode.leavePage() }
+            }
+        }
         val listPadding = PaddingValues(start = contentStart, end = 20.dp, bottom = contentBottom)
         when (shown) {
             null -> Box(Modifier.fillMaxSize()) {
@@ -390,7 +400,13 @@ fun LibraryScreen(
             LibrarySection.LIKED, LibrarySection.DOWNLOADED, LibrarySection.DOWNLOADED_COLLECTION -> {
                 val musicIds = remember(downloaded) { downloaded.mapTo(hashSetOf()) { it.idString } }
                 val keptCards = remember(offlineCollections, musicIds) { OfflineRules.musicCards(offlineCollections, musicIds) }
-                val downloadedLikes = remember(tracks, musicIds) { tracks.filter { it.idString in musicIds } }
+                val downloadedLikes = remember(tracks, downloaded) {
+                    val byId = downloaded.associateBy { it.idString }
+                    tracks.mapNotNull { track ->
+                        val song = byId[track.idString] ?: return@mapNotNull null
+                        if (track.coverUri.isNullOrBlank() && song.coverUri != null) track.copy(coverUri = song.coverUri) else track
+                    }
+                }
                 val card = keptCards.firstOrNull { it.key == collectionKey }
                 val isGroup = shown == LibrarySection.DOWNLOADED_COLLECTION
                 val list = when {
@@ -629,7 +645,8 @@ private fun KeptRow(
                 KeptCard(stringResource(R.string.library_liked), liked.size, cover = null, isLiked = true, onClick = onOpenLiked)
             }
             items(kept, key = { it.key }) { collection ->
-                KeptCard(collection.title, collection.trackIds.count { it in downloadedTrackIds }, collection.coverUri, isLiked = false, isAlbum = collection.isAlbum) { onOpen(collection) }
+                val cover = collection.coverUri ?: collection.tracks.firstNotNullOfOrNull { it.coverUri }
+                KeptCard(collection.title, collection.trackIds.count { it in downloadedTrackIds }, cover, isLiked = false, isAlbum = collection.isAlbum) { onOpen(collection) }
             }
         }
     }
