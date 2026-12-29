@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.ViewModelProvider
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -374,6 +375,7 @@ class PlaybackLabInstrumentedTest {
     }
 
     /** Same service and output as the local-file run, but with a real, continuous HTTPS stream. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun backgroundRadio(case: String) {
         val args = InstrumentationRegistry.getArguments()
         val seconds = if (case == "backgroundRadio") requireNotNull(args.getString("radioSeconds")).toInt() else 60
@@ -382,12 +384,21 @@ class PlaybackLabInstrumentedTest {
         TestAuthSeed.seedVerifiedPlusAccount(context)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                val observers = mutableListOf<Pair<ExoPlayer, RadioLoadTrace>>()
                 activity.onActivity {
                     vm = ViewModelProvider(it)[MainViewModel::class.java]
                     controller = field(vm, "playbackController")
                     repo = field(controller, "playerRepository")
                     journal = field(controller, "journal")
                     journal.clear()
+                    if (case == "backgroundRadio") {
+                        for (slot in listOf("playerA", "playerB")) {
+                            val player = field<ExoPlayer>(repo, slot)
+                            val trace = RadioLoadTrace(slot)
+                            player.addAnalyticsListener(trace)
+                            observers += player to trace
+                        }
+                    }
                     controller.playRadioStation(station)
                 }
                 try {
@@ -422,7 +433,10 @@ class PlaybackLabInstrumentedTest {
                         "Radio motion gap=$longest drift=${delta - elapsed} ms"
                     }
                 } finally {
-                    instrumentation.runOnMainSync { vm.stopAndClearPlayer() }
+                    instrumentation.runOnMainSync {
+                        observers.forEach { (player, trace) -> player.removeAnalyticsListener(trace) }
+                        vm.stopAndClearPlayer()
+                    }
                 }
             }
         } finally {
