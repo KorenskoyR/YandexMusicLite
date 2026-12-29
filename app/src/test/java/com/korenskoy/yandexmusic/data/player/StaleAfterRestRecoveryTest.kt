@@ -514,6 +514,26 @@ class StaleAfterRestRecoveryTest {
     }
 
     @Test
+    fun downloadsUseLocalBookmarksEvenWithWifiAndNeverRequestTheRemoteChapter() = runBlocking {
+        val requests = AtomicInteger()
+        val h = spokenQueue { requests.incrementAndGet(); otherDevice }
+        val chapters = listOf(chapter("51"), chapter("52"))
+        h.controller.playSelection("51", chapters, PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { h.player.playCalls.isNotEmpty() })
+        assertEquals(7500L, h.player.playCalls.single().positionMs)
+        assertEquals(PlaylistSource.DOWNLOADS, h.controller.currentSource.value)
+        assertEquals(0, requests.get())
+        assertEquals(0, h.resolveCalls.get())
+        h.controller.playSelection("52", chapters)
+        assertTrue(awaitUntil { h.player.playCalls.size == 2 })
+        assertEquals(0L, h.player.playCalls.last().positionMs)
+        h.controller.syncSpokenOutsideDownloads()
+        assertEquals(PlaylistSource.DOWNLOADS, h.controller.currentSource.value)
+        assertEquals(0, requests.get())
+        assertEquals(0, h.resolveCalls.get())
+    }
+
+    @Test
     fun offlineSpokenStartUsesLocalPositionWithoutNetwork() = runBlocking {
         setNetworkOnline(false)
         val requests = AtomicInteger()

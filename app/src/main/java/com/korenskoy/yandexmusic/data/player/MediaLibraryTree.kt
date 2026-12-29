@@ -132,11 +132,8 @@ class MediaLibraryTree @Inject constructor(
             val selected = id.removePrefix(prefix)
             val chosen = playbackController.visibleQueue(playlist.size.coerceAtLeast(1)).firstOrNull { it.idString == selected }
             if (chosen != null && current() && playbackController.canPlay(chosen)) {
-                when {
-                    chosen.idString == active.idString -> playbackController.play()
-                    chosen.isSpoken -> playbackController.playSpoken(playlist, selected)
-                    else -> playbackController.playTrack(selected, playlist, respectShufflePin = false)
-                }
+                if (chosen.idString == active.idString) playbackController.play()
+                else playbackController.playSelection(selected, playlist)
             }
         }
     }
@@ -288,7 +285,9 @@ class MediaLibraryTree @Inject constructor(
                 val liked = libraryRepository.likedTracks.value
                 when {
                     mediaId.startsWith(LIKED_PREFIX) -> queueAction(mediaId.removePrefix(LIKED_PREFIX), liked, liked)
-                    mediaId.startsWith(DOWNLOADED_PREFIX) -> queueAction(mediaId.removePrefix(DOWNLOADED_PREFIX), downloaded(), liked)
+                    mediaId.startsWith(DOWNLOADED_PREFIX) -> queueAction(
+                        mediaId.removePrefix(DOWNLOADED_PREFIX), downloaded(), liked, PlaylistSource.DOWNLOADS
+                    )
                     mediaId.startsWith(PLAYLIST_TRACK_PREFIX) -> {
                         val parts = mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).split('/', limit = 2)
                         if (parts.size < 2) return null
@@ -422,11 +421,16 @@ class MediaLibraryTree @Inject constructor(
         }
     )
 
-    private fun queueAction(trackId: String, playlist: List<TrackDetailsDto>, liked: List<TrackDetailsDto>): (() -> Unit)? {
+    private fun queueAction(
+        trackId: String,
+        playlist: List<TrackDetailsDto>,
+        liked: List<TrackDetailsDto>,
+        source: PlaylistSource = PlaylistSource.LIBRARY
+    ): (() -> Unit)? {
         if (playlist.none { it.idString == trackId }) return null
         return guarded(false) {
             playbackController.updateLibrary(liked)
-            playbackController.playTrack(trackId, playlist, PlaylistSource.LIBRARY)
+            playbackController.playTrack(trackId, playlist, source)
         }
     }
 

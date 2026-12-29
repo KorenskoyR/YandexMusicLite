@@ -519,13 +519,13 @@ class MainViewModel @Inject constructor(
         session.refreshPlusIfStale()
         whileShown?.cancel()
         whileShown = viewModelScope.launch {
-            launch { albums.listeningSync?.reconcile() }
+            launch { playbackController.syncSpokenOutsideDownloads() }
             session.syncLibraryIfStale(LibrarySyncPolicy.ON_SHOW_MS)
             while (true) {
                 delay(LibrarySyncPolicy.WHILE_SHOWN_MS)
                 session.syncLibraryIfStale(LibrarySyncPolicy.WHILE_SHOWN_MS)
                 session.ensurePlusVerifiedPeriodic()
-                launch { albums.listeningSync?.reconcile() }
+                launch { playbackController.syncSpokenOutsideDownloads() }
             }
         }
     }
@@ -706,11 +706,7 @@ class MainViewModel @Inject constructor(
     /** @param byUser the user chose this track (a list, a card); false when the app moves on by itself. */
     fun playTrack(trackId: String, playlist: List<TrackDetailsDto>, source: PlaylistSource? = null, byUser: Boolean = true) {
         if (byUser) playRequests.userStarted()
-        if (playlist.firstOrNull { it.idString == trackId }?.isSpoken == true) {
-            playbackController.playSpoken(playlist, trackId)
-            return
-        }
-        playbackController.playTrack(trackId, playlist, source)
+        playbackController.playSelection(trackId, playlist, source)
     }
 
     // region My Wave: tuning and a wave by a track

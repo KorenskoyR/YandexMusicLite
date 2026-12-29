@@ -379,6 +379,9 @@ class PlaybackController @Inject constructor(
         spokenSyncJob?.cancel()
         spokenSyncJob = scope.launch {
             delay(1500)
+            // Room already holds the dirty bookmark. Do not fetch a remote collection to
+            // acknowledge a local seek while the user is listening from Downloads.
+            currentSource.first { it != PlaylistSource.DOWNLOADS }
             // Debounce pending seeks, never cancel a transfer that has already started.
             spokenSyncJob = null
             spokenSync?.reconcile()
@@ -411,6 +414,20 @@ class PlaybackController @Inject constructor(
         }
 
     private var spokenStart: Job? = null
+
+    internal suspend fun syncSpokenOutsideDownloads() {
+        if (!downloadsOnly) spokenSync?.reconcile()
+    }
+
+    /** Retain the queue's source when picking a chapter from the player or Android Auto. */
+    internal fun playSelection(trackId: String, playlist: List<TrackDetailsDto>, source: PlaylistSource? = null) {
+        val inDownloads = (source ?: currentSource.value) == PlaylistSource.DOWNLOADS
+        if (!inDownloads && playlist.firstOrNull { it.idString == trackId }?.isSpoken == true) {
+            playSpoken(playlist, trackId)
+        } else {
+            playTrack(trackId, playlist, source)
+        }
+    }
 
     internal suspend fun refreshSpokenForPlayback(uid: String) {
         if (networkMonitor.isCurrentlyConnected()) spokenSync?.beforePlayback(uid)
@@ -2626,13 +2643,20 @@ class PlaybackController @Inject constructor(
         currentPlayJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             downloadManager.awaitInitialScan()
             val uri = downloadUri(id)
+            val resumeChapter = currentChosen && position == 0L && track.isSpoken
+            val resume = if (uri != null && resumeChapter) {
+                val owner = authRepository.activeAccount.value?.uid ?: return@launch
+                val points = listening.dao.positions(owner).first()
+                if (owner != authRepository.activeAccount.value?.uid) return@launch
+                SpokenSelection(listOf(track), id).start(points)?.position ?: 0L
+            } else position
             val rejected = !soundMode.selectedCodecs().allowsLocal(downloadManager.downloadedQuality(id)?.codec)
             if (request != startRequestId || !downloadsOnly || _currentTrack.value?.idString != id) return@launch
             if (uri == null || rejected) {
                 skipUnavailable(track, rejected)
                 return@launch
             }
-            startDownloadedTrack(track, uri, crossfade, position, emitStarted = false)
+            startDownloadedTrack(track, uri, crossfade, resume, emitStarted = false)
         }
         currentPlayJob?.start()
     }
