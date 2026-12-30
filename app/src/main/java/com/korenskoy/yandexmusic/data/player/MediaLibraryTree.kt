@@ -163,7 +163,8 @@ class MediaLibraryTree @Inject constructor(
         }
         val local = parentId == LOCAL_ID || parentId.startsWith(LOCAL_FOLDER_PREFIX)
         val saved = (parentId == DOWNLOADED_ID || parentId == DOWNLOADED_APP_ID) && playbackController.downloadsAvailable()
-        if (!catalogue && parentId != RADIO_ID && !local && !saved) {
+        val offlineSource = local || saved || parentId == RADIO_ID
+        if (!catalogue && !offlineSource) {
             return if (parentId == ROOT_ID) offline(false) + section(RADIO_ID) else null
         }
         if (parentId == LIKED_ID || parentId == DOWNLOADED_ID || parentId == DOWNLOADED_APP_ID) libraryRepository.loadCached()

@@ -362,9 +362,9 @@ class PlaybackController @Inject constructor(
             )
         ) return true
         // Only this source guarantees a local URI and no fallback to a stream or the road reserve.
-        if (source != PlaylistSource.DOWNLOADS || track == null || track.available == false || track.isLocal || track.isRadio ||
-            !account.hasDownloadAccess()
-        ) return false
+        if (source != PlaylistSource.DOWNLOADS || !account.hasDownloadAccess()) return false
+        if (track == null || track.available == false) return false
+        if (track.isLocal || track.isRadio) return false
         val id = track.idString
         return downloadManager.isKnownDownloaded(id) &&
             (libraryRepository.isLikedInFolder(account.folderName, id) || offlineCollections?.keepsForCurrentProfile(id) == true) &&
