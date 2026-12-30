@@ -116,6 +116,20 @@ class RoadLogicTest {
     }
 
     @Test
+    fun excellentStartsFromReserveOnUnvalidatedWifiAndReconsidersTheNextTrack() {
+        val wifi = DeliveryRoute(network = 9, transport = DeliveryTransport.WIFI, validated = false)
+        val mp3 = StreamQuality("mp3", 192)
+        fun prefer(route: DeliveryRoute) = RoadPlan.preferCopyAtStart(mp3, SoundQuality.EXCELLENT, false, route)
+        assertTrue(prefer(wifi))
+        val recovered = wifi.copy(validated = true)
+        assertFalse(prefer(recovered))
+        assertFalse(prefer(wifi.copy(transport = DeliveryTransport.CELLULAR)))
+        assertFalse(prefer(DeliveryRoute()))
+        assertTrue(RoadPlan.preferCopyAtStart(mp3, SoundQuality.OPTIMAL, false, recovered))
+        assertTrue(RoadPlan.preferCopyAtStart(mp3, SoundQuality.EXCELLENT, true, recovered))
+    }
+
+    @Test
     fun aBetterStreamBeatsTheCopyAnEqualOneDoesNot() {
         val copy = StreamQuality("mp3", 192)
         assertFalse("better bitrate", RoadPlan.copyIsEnough(StreamQuality("mp3", 320), copy))

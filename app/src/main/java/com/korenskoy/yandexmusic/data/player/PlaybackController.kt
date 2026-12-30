@@ -2880,7 +2880,9 @@ class PlaybackController @Inject constructor(
         val cachedQuality = reserve.qualityOf(trackId)
         val compatible = soundMode.compatible.value
         val reserveUsable = isUsableReserveCopy(trackId, cachedQuality)
-        val hasEnoughReserve = reserveUsable && cachedQuality != null && (cachedQuality.isLossless || compatible || soundMode.quality.value != SoundQuality.EXCELLENT)
+        val hasEnoughReserve = reserveUsable && cachedQuality != null && RoadPlan.preferCopyAtStart(
+            cachedQuality, soundMode.quality.value, compatible, networkMonitor.route.value
+        )
         if (hasEnoughReserve) {
             currentPlayJob = scope.launch {
                 val hasFile = withContext(Dispatchers.IO) { reserve.fileOf(trackId) != null }

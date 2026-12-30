@@ -112,6 +112,15 @@ enum class TrackOrigin { STREAM, COPY, UNAVAILABLE }
 
 /** Pure; unit-tested. */
 object RoadPlan {
+    /** Use only after the reserve entry, source and selected codecs have been checked. */
+    internal fun preferCopyAtStart(
+        copy: StreamQuality,
+        quality: SoundQuality,
+        compatible: Boolean,
+        route: DeliveryRoute
+    ): Boolean = copy.isLossless || compatible || quality != SoundQuality.EXCELLENT ||
+        (route.transport == DeliveryTransport.WIFI && !route.validated)
+
     fun originFor(link: LinkState, mayTryStream: Boolean, hasCopy: Boolean): TrackOrigin = when {
         link == LinkState.NONE -> if (hasCopy) TrackOrigin.COPY else TrackOrigin.UNAVAILABLE
         link == LinkState.WEAK && !mayTryStream && hasCopy -> TrackOrigin.COPY
