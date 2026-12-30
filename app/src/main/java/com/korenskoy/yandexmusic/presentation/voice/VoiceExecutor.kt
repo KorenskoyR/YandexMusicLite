@@ -42,7 +42,8 @@ internal class VoiceExecutor(
 
     suspend fun execute(command: VoiceIntent): VoiceResult {
         if (!sameSession()) return End
-        if (vm.activeAccount.value?.hasVerifiedActivePlus() != true && command.requiresCatalogue()) return plusRequired
+        val profile = vm.activeAccount.value
+        if (profile?.hasVerifiedActivePlus() != true && command.requiresCatalogue(profile?.hasDownloadAccess() == true)) return plusRequired
         // A command may need an explicit answer first, for example which artist to open.
         // Only the optional next turn is suppressed, after the chosen action has run.
         val result = dispatch(command)

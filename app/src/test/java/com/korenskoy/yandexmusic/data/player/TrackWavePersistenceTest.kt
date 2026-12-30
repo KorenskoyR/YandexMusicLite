@@ -9,6 +9,8 @@ import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
+import com.korenskoy.yandexmusic.data.download.OfflineCollection
+import com.korenskoy.yandexmusic.data.download.OfflineCollections
 import com.korenskoy.yandexmusic.data.ai.AiMarks
 import com.korenskoy.yandexmusic.data.cache.PlaybackSnapshot
 import com.korenskoy.yandexmusic.data.cache.PlaybackStateStore
@@ -583,6 +585,37 @@ class TrackWavePersistenceTest {
         assertEquals(0, controller.currentIndex.value)
     }
 
+    @Test
+    fun weekOfflineOnlyOpensProfileDownloadsAndRevocationStopsPlayback() = runBlocking {
+        setNetworkOnline(false)
+        val weekAgo = System.currentTimeMillis() - 7L * 86_400_000L
+        val owner = account.copy(plusCheckedAt = weekAgo)
+        val auth = FakeAuthRepository(owner)
+        val kept = OfflineCollections(context, auth)
+        kept.ensureLoaded()
+        val saved = track("7178")
+        val unrelated = track("8178")
+        kept.save(OfflineCollection(OfflineCollection.SINGLES_KEY, "test", tracks = listOf(saved)))
+        writeDownloadedTrack(saved.idString)
+        writeDownloadedTrack(unrelated.idString)
+        val player = FakePlayerRepository()
+        val controller = createController(auth = auth, player = player, offline = kept)
+        assertTrue(awaitUntil { controller.isSessionRestored.value && controller.plusBlocked.value })
+        controller.playTrack(saved.idString, listOf(saved), PlaylistSource.SEARCH)
+        assertTrue(player.starts.isEmpty())
+        controller.playTrack(saved.idString, listOf(saved), PlaylistSource.DOWNLOADS)
+        assertTrue(awaitUntil { player.soundingTrackId.value == saved.idString })
+        assertTrue(player.startedUrls[saved.idString].orEmpty().startsWith("file:"))
+        assertFalse(controller.canPlay(unrelated))
+        assertFalse(controller.canPlay(saved.copy(available = false)))
+        assertFalse(controller.catalogueAvailable())
+        auth.saveOrUpdateAccount(owner.copy(hasPlus = false, activatedWithPlus = true))
+        assertTrue(awaitUntil { player.soundingTrackId.value == null && !controller.downloadAccess.value })
+        assertFalse(controller.canPlay(saved))
+        auth.saveOrUpdateAccount(owner.copy(uid = "313", login = "other"))
+        assertFalse(controller.canPlay(saved))
+    }
+
     private fun writeDownloadedTrack(id: String) {
         val dir = File(context.filesDir, "tracks").apply { mkdirs() }
         File(dir, "$id.mp3").writeBytes(ByteArray(32) { 1 })
@@ -615,6 +648,7 @@ class TrackWavePersistenceTest {
         reserveMb: Int = 0,
         skipExplicit: Boolean = false,
         skipAi: Boolean = false,
+        offline: OfflineCollections? = null,
         aiMarks: AiMarks = AiMarks({ AiMarks.Answer.Credits(emptyList()) }, null)
     ): PlaybackController {
         val cache = PlaylistCacheManager(context, json)
@@ -657,7 +691,8 @@ class TrackWavePersistenceTest {
             protectedWindow = protectedWindow,
             soundMode = soundMode,
             screenInteractive = screen,
-            libraryRepository = library
+            libraryRepository = library,
+            offlineCollections = offline
         ).also { controllers += it }
     }
 

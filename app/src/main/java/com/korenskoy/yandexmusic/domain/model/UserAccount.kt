@@ -3,11 +3,14 @@ package com.korenskoy.yandexmusic.domain.model
 import com.korenskoy.yandexmusic.data.network.TimeSync
 import kotlinx.serialization.Serializable
 
-/** Maximum offline window (24h) during which cached downloads stay playable after the last online Plus verification. */
+/** Verification window for streams, new downloads and the road reserve. Explicit downloads use their own deadline. */
 const val PLUS_OFFLINE_GRACE_MS = 24L * 60L * 60L * 1000L
 
 /** Preemptive background Plus refresh window (18h) so continuous head-unit sessions renew before 24h expiry. */
 const val PLUS_PREEMPTIVE_REFRESH_MS = 18L * 60L * 60L * 1000L
+
+/** Only for an existing offline download with no server-supplied expiry. */
+internal const val DOWNLOAD_GRACE_MS = 14L * PLUS_OFFLINE_GRACE_MS
 
 @Serializable
 data class UserAccount(
@@ -39,6 +42,14 @@ data class UserAccount(
 
     fun allowsPlayback(personal: Boolean, station: Boolean, nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
         hasRealUid && (hasVerifiedActivePlus(nowMs) || (activated && (personal || station)))
+
+    internal val downloadDeadlineMs: Long
+        get() = plusExpiresAt ?: (plusCheckedAt + DOWNLOAD_GRACE_MS)
+
+    /** The caller must also check the source, the current profile's index and the file itself. */
+    fun hasDownloadAccess(nowMs: Long = TimeSync.currentTimeMillis()): Boolean =
+        hasRealUid && hasPlus && plusCheckedAt > 0L && nowMs >= plusCheckedAt &&
+            nowMs < downloadDeadlineMs
 
     /** True until the server has confirmed subscription status at least once. */
     val isPlusUnverified: Boolean

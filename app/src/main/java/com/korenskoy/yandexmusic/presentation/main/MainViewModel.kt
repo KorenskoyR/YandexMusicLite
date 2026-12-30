@@ -400,8 +400,8 @@ class MainViewModel @Inject constructor(
             return unavailable(e)
         }
         if (!stillListening(owner)) return false
-        val personal = pick is VoiceSearch.Pick.Offline && pick.target != VoicePhrase.Offline.DOWNLOADED
-        val independent = personal || pick is VoiceSearch.Pick.Station
+        val independent = pick is VoiceSearch.Pick.Station || pick is VoiceSearch.Pick.Offline &&
+            (pick.target != VoicePhrase.Offline.DOWNLOADED || playbackController.downloadsAvailable())
         if (playbackController.isPlusBlocked() && !(playbackController.activatedProfile() && independent)) {
             _trackMessages.tryEmit(UiMessage(R.string.catalogue_requires_plus))
             return false
@@ -535,6 +535,7 @@ class MainViewModel @Inject constructor(
 
     /** Strict Plus gate (#23): requires active subscription verified <= 24h ago and not expired. */
     val plusBlocked: StateFlow<Boolean> = playbackController.plusBlocked
+    val downloadAccess: StateFlow<Boolean> = playbackController.downloadAccess
     val plusCheckOutcome = session.lastPlusOutcome
 
     private val _plusChecking = MutableStateFlow(false)

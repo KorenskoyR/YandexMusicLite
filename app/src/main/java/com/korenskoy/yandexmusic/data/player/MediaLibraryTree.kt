@@ -83,7 +83,7 @@ class MediaLibraryTree @Inject constructor(
     )
 
     private fun offline(catalogue: Boolean) = buildList {
-        if (catalogue) add(folder(DOWNLOADED_APP_ID, context.getString(R.string.auto_downloaded_in_app), MediaMetadata.MEDIA_TYPE_PLAYLIST))
+        if (catalogue || playbackController.downloadsAvailable()) add(folder(DOWNLOADED_APP_ID, context.getString(R.string.auto_downloaded_in_app), MediaMetadata.MEDIA_TYPE_PLAYLIST))
         add(folder(LOCAL_ID, context.getString(R.string.local_title), MediaMetadata.MEDIA_TYPE_FOLDER_MIXED))
     }
 
@@ -143,7 +143,9 @@ class MediaLibraryTree @Inject constructor(
         if (!playbackController.activatedProfile()) return null
         val login = libraryRepository.session() ?: return null
         val catalogue = playbackController.catalogueAvailable()
+        val downloads = playbackController.downloadsAvailable()
         val entries = browse(parentId, catalogue)
+        if (downloads != playbackController.downloadsAvailable()) return null
         if (!login.current() || !playbackController.activatedProfile() || catalogue != playbackController.catalogueAvailable()) return null
         return entries
     }
@@ -160,7 +162,8 @@ class MediaLibraryTree @Inject constructor(
             CarCatalogue.OFFLINE -> return offline(catalogue)
         }
         val local = parentId == LOCAL_ID || parentId.startsWith(LOCAL_FOLDER_PREFIX)
-        if (!catalogue && parentId != RADIO_ID && !local) {
+        val saved = (parentId == DOWNLOADED_ID || parentId == DOWNLOADED_APP_ID) && playbackController.downloadsAvailable()
+        if (!catalogue && parentId != RADIO_ID && !local && !saved) {
             return if (parentId == ROOT_ID) offline(false) + section(RADIO_ID) else null
         }
         if (parentId == LIKED_ID || parentId == DOWNLOADED_ID || parentId == DOWNLOADED_APP_ID) libraryRepository.loadCached()
@@ -261,7 +264,7 @@ class MediaLibraryTree @Inject constructor(
                 val resumable = playbackController.prepareResumption(startPlayback = false)
                 val saved = playbackController.currentTrack.value
                 if (resumable != null && saved != null) {
-                    guarded(saved.isLocal || saved.isRadio) {
+                    guarded(playbackController.canPlay(saved)) {
                         if (playbackController.currentTrack.value?.idString == saved.idString && playbackController.canPlay(saved)) {
                             playbackController.play()
                         }
@@ -278,6 +281,10 @@ class MediaLibraryTree @Inject constructor(
             mediaId.startsWith(RADIO_PREFIX) -> radioRepository.getBuiltinStations()
                 .firstOrNull { it.id == mediaId.removePrefix(RADIO_PREFIX) }
                 ?.let { station -> guarded(true) { playbackController.playRadioStation(station) } }
+            mediaId.startsWith(DOWNLOADED_PREFIX) && playbackController.downloadsAvailable() -> {
+                libraryRepository.loadCached()
+                queueAction(mediaId.removePrefix(DOWNLOADED_PREFIX), downloaded(), libraryRepository.likedTracks.value, PlaylistSource.DOWNLOADS)
+            }
             !playbackController.catalogueAvailable() -> null
             mediaId == WAVE_ID -> guarded(false) { playbackController.playMyVibe() }
             else -> {
@@ -285,9 +292,6 @@ class MediaLibraryTree @Inject constructor(
                 val liked = libraryRepository.likedTracks.value
                 when {
                     mediaId.startsWith(LIKED_PREFIX) -> queueAction(mediaId.removePrefix(LIKED_PREFIX), liked, liked)
-                    mediaId.startsWith(DOWNLOADED_PREFIX) -> queueAction(
-                        mediaId.removePrefix(DOWNLOADED_PREFIX), downloaded(), liked, PlaylistSource.DOWNLOADS
-                    )
                     mediaId.startsWith(PLAYLIST_TRACK_PREFIX) -> {
                         val parts = mediaId.removePrefix(PLAYLIST_TRACK_PREFIX).split('/', limit = 2)
                         if (parts.size < 2) return null
@@ -338,9 +342,11 @@ class MediaLibraryTree @Inject constructor(
             return null
         }
         if (!login.current() || !playbackController.activatedProfile()) return null
-        val independent = pick is VoiceSearch.Pick.Station ||
-            pick is VoiceSearch.Pick.Offline && pick.target != VoicePhrase.Offline.DOWNLOADED
-        fun current() = login.current() && playbackController.activatedProfile() && (independent || playbackController.catalogueAvailable())
+        fun current() = login.current() && playbackController.activatedProfile() && when (pick) {
+            is VoiceSearch.Pick.Station -> true
+            is VoiceSearch.Pick.Offline -> pick.target != VoicePhrase.Offline.DOWNLOADED || playbackController.downloadsAvailable()
+            else -> playbackController.catalogueAvailable()
+        }
         if (!current()) return null
         val result = when (pick) {
             is VoiceSearch.Pick.Station -> {
@@ -428,7 +434,7 @@ class MediaLibraryTree @Inject constructor(
         source: PlaylistSource = PlaylistSource.LIBRARY
     ): (() -> Unit)? {
         if (playlist.none { it.idString == trackId }) return null
-        return guarded(false) {
+        return guarded(source == PlaylistSource.DOWNLOADS) {
             playbackController.updateLibrary(liked)
             playbackController.playTrack(trackId, playlist, source)
         }

@@ -97,7 +97,11 @@ class LibraryRepository @Inject constructor(
     private var likesSync: Deferred<Boolean>? = null
     private var chartsLoad: Deferred<Unit>? = null
     private var chartsLoadedThisSession = false
-    private var loadedFolder: String? = null
+    @Volatile private var loadedFolder: String? = null
+
+    internal fun isLikedInFolder(folder: String, id: String): Boolean =
+        loadedFolder == folder && id in _likedIds.value
+
     private var hitsPage = 1
     private var trendsPage = 1
     private val loadingMoreHits = AtomicBoolean(false)

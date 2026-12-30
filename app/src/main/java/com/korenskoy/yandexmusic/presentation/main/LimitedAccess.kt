@@ -26,7 +26,8 @@ import com.korenskoy.yandexmusic.presentation.hifi.MetalPillButton
 internal fun LimitedAccess(vm: MainViewModel, bottom: Dp, onRadio: () -> Unit, onLibrary: (String) -> Unit) {
     val account by vm.activeAccount.collectAsStateWithLifecycle()
     val checking by vm.plusChecking.collectAsStateWithLifecycle()
-    val expired = account?.let { it.plusMissing || it.isPlusSubscriptionExpired() } == true
+    val downloads by vm.downloadAccess.collectAsStateWithLifecycle()
+    val expired = account?.plusMissing == true
     Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 540.dp).verticalScroll(rememberScrollState()).padding(20.dp)
             .padding(bottom = bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -37,7 +38,12 @@ internal fun LimitedAccess(vm: MainViewModel, bottom: Dp, onRadio: () -> Unit, o
             GlassPillButton(stringResource(R.string.car_source_radio), onRadio, Modifier.fillMaxWidth(), Icons.Rounded.Radio)
             GlassPillButton(stringResource(R.string.access_own), { onLibrary("LOCAL") }, Modifier.fillMaxWidth(), Icons.Rounded.Folder)
             GlassPillButton(stringResource(R.string.access_saved), { onLibrary("DOWNLOADED") }, Modifier.fillMaxWidth(), Icons.Rounded.DownloadDone)
-            Text(stringResource(R.string.access_kept), color = HiFi.palette.textSecondary)
+            val hint = when {
+                expired -> R.string.access_kept
+                downloads -> R.string.access_downloads_available
+                else -> R.string.access_verify_online
+            }
+            Text(stringResource(hint), color = HiFi.palette.textSecondary)
         }
     }
 }

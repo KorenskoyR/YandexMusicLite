@@ -48,13 +48,13 @@ internal fun VoiceIntent.opensScreen(fromSearch: Boolean): Boolean = when (this)
 }
 
 /** Reject known catalogue starts before giving up the voice pause. The player rechecks the resolved source. */
-internal fun VoiceIntent.requiresCatalogue(): Boolean = when (this) {
+internal fun VoiceIntent.requiresCatalogue(downloadsAllowed: Boolean = false): Boolean = when (this) {
     VoiceOp.PLAY_WAVE, VoiceOp.TRACK_WAVE, VoiceOp.SHAKE, VoiceOp.DOWNLOAD,
     is VoiceIntent.Style, is VoiceIntent.Language, is VoiceIntent.Variety, is VoiceIntent.Mood,
     is VoiceIntent.Spoken -> true
     is VoiceIntent.Switch -> feature == VoiceFeature.ARTISTS_ONLY
     is VoiceIntent.Playlist -> operation == PlaylistAction.PLAY
-    is VoiceIntent.Media -> play && (VoicePhrase.offline(phrase) == VoicePhrase.Offline.DOWNLOADED ||
+    is VoiceIntent.Media -> play && ((!downloadsAllowed && VoicePhrase.offline(phrase) == VoicePhrase.Offline.DOWNLOADED) ||
         VoicePhrase.wave(phrase) || VoicePhrase.liked(phrase))
     else -> false
 }

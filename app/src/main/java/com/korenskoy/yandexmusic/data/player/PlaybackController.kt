@@ -5,6 +5,7 @@ import com.korenskoy.yandexmusic.data.dto.R128Dto
 import kotlinx.coroutines.channels.Channel
 import com.korenskoy.yandexmusic.data.repository.RadioRules
 import android.os.SystemClock
+import com.korenskoy.yandexmusic.data.network.TimeSync
 import com.korenskoy.yandexmusic.data.network.NetworkMonitor
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import kotlinx.coroutines.CancellationException
@@ -124,7 +125,8 @@ class PlaybackController @Inject constructor(
     private val likedArtists: LikedArtistsRepository = LikedArtistsRepository(
         api, authRepository, libraryRepository, cacheManager, kotlinx.serialization.json.Json
     ),
-    private val spokenSync: com.korenskoy.yandexmusic.data.history.ListeningSync? = null
+    private val spokenSync: com.korenskoy.yandexmusic.data.history.ListeningSync? = null,
+    private val offlineCollections: com.korenskoy.yandexmusic.data.download.OfflineCollections? = null
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
@@ -338,17 +340,35 @@ class PlaybackController @Inject constructor(
     }.distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, authRepository.getActiveAccount()?.let { !it.hasVerifiedActivePlus() } ?: false)
 
+    // The catalogue can already be blocked when the separate offline grant ends.
+    val downloadAccess = combine(authRepository.activeAccount, plusCheckTick) { account, _ ->
+        account?.hasDownloadAccess() == true
+    }.stateIn(scope, SharingStarted.Eagerly, downloadsAvailable())
+
+    fun downloadsAvailable(): Boolean = authRepository.getActiveAccount()?.hasDownloadAccess() == true
+
     /** A catalogue-only action (streaming, catalogue download, wave). */
     fun isPlusBlocked(): Boolean = !catalogueAvailable()
 
     fun catalogueAvailable(): Boolean = authRepository.getActiveAccount()?.hasVerifiedActivePlus() == true
     fun activatedProfile(): Boolean = authRepository.getActiveAccount()?.activated == true
-    fun canPlay(track: TrackDetailsDto?): Boolean {
+    fun canPlay(track: TrackDetailsDto?): Boolean = canPlayFrom(track, _currentSource.value)
+
+    private fun canPlayFrom(track: TrackDetailsDto?, source: PlaylistSource): Boolean {
         val account = authRepository.getActiveAccount() ?: return false
-        return account.allowsPlayback(
-            personal = track?.isLocal == true && track.localUri?.startsWith("content://") == true,
-            station = track?.isRadio == true
-        )
+        if (account.allowsPlayback(
+                personal = track?.isLocal == true && track.localUri?.startsWith("content://") == true,
+                station = track?.isRadio == true
+            )
+        ) return true
+        // Only this source guarantees a local URI and no fallback to a stream or the road reserve.
+        if (source != PlaylistSource.DOWNLOADS || track == null || track.available == false || track.isLocal || track.isRadio ||
+            !account.hasDownloadAccess()
+        ) return false
+        val id = track.idString
+        return downloadManager.isKnownDownloaded(id) &&
+            (libraryRepository.isLikedInFolder(account.folderName, id) || offlineCollections?.keepsForCurrentProfile(id) == true) &&
+            authRepository.getActiveAccount()?.uid == account.uid
     }
 
     fun currentPlaybackAllowed(): Boolean = canPlay(_currentTrack.value)
@@ -368,10 +388,13 @@ class PlaybackController @Inject constructor(
     }
 
     /** Every way in to the music asks this first. */
-    private fun blocked(track: TrackDetailsDto? = null): Boolean {
-        if (canPlay(track)) return false
+    private fun blocked(track: TrackDetailsDto? = null, source: PlaylistSource = _currentSource.value): Boolean {
+        if (canPlayFrom(track, source)) return false
         plusCheckTick.value = System.currentTimeMillis()
-        if (activatedProfile()) showMessage(context.getString(R.string.catalogue_requires_plus))
+        if (activatedProfile()) {
+            val verify = authRepository.getActiveAccount()?.plusMissing != true && !downloadsAvailable()
+            showMessage(context.getString(if (verify) R.string.access_verify_online else R.string.catalogue_requires_plus))
+        }
         return true
     }
 
@@ -472,27 +495,32 @@ class PlaybackController @Inject constructor(
 
     init {
         AppIntegrity.probePlayback(context)
-        // Re-evaluate 24h offline grace period while running continuously without restarts
+        // Observe the download deadline even if catalogue access expired days earlier.
         scope.launch {
-            while (true) {
-                delay(PLUS_CLOCK_TICK_MS)
-                plusCheckTick.value = System.currentTimeMillis()
+            authRepository.activeAccount.collectLatest { account ->
+                while (true) {
+                    val now = TimeSync.currentTimeMillis()
+                    val remaining = account?.downloadDeadlineMs?.minus(now)?.takeIf { it > 0L }
+                    delay(minOf(PLUS_CLOCK_TICK_MS, remaining ?: PLUS_CLOCK_TICK_MS))
+                    plusCheckTick.value = System.currentTimeMillis()
+                }
             }
         }
         // A subscription change never invalidates local files or live radio for an activated profile.
-        plusBlocked.onEach { blockedNow ->
-            if (!blockedNow) return@onEach
-            standbyJob?.cancel()
-            playerRepository.dropStandby()
-            if (currentPlaybackAllowed()) return@onEach
-            if (authRepository.getActiveAccount()?.activated != true) {
-                recordExplicitPlusStop("plus_blocked")
-                stopAndClear()
-            } else {
-                pauseInternal(StopCause.NO_PLUS, "plus_grace_expired", emitListenerPause = false, silent = false)
-                playerRepository.stop()
-            }
-        }.launchIn(scope)
+        combine(plusBlocked, downloadAccess) { blocked, downloads -> blocked to downloads }
+            .onEach { (blockedNow, _) ->
+                if (!blockedNow) return@onEach
+                standbyJob?.cancel()
+                playerRepository.dropStandby()
+                if (currentPlaybackAllowed()) return@onEach
+                if (authRepository.getActiveAccount()?.activated != true) {
+                    recordExplicitPlusStop("plus_blocked")
+                    stopAndClear()
+                } else {
+                    pauseInternal(StopCause.NO_PLUS, "plus_grace_expired", emitListenerPause = false, silent = false)
+                    playerRepository.stop()
+                }
+            }.launchIn(scope)
         combine(plusBlocked, playerRepository.isPlaying, _currentTrack) { blockedNow, playing, track ->
             blockedNow && playing && !canPlay(track)
         }
@@ -1092,7 +1120,7 @@ class PlaybackController @Inject constructor(
             if (chosen) mediaMute.cancelResume()
             return
         }
-        if (blocked(track)) {
+        if (blocked(track, source ?: _currentSource.value)) {
             if (!chosen) pause(StopCause.NO_PLUS)
             return
         }
@@ -4235,6 +4263,11 @@ class PlaybackController @Inject constructor(
             waveTuningStore.shelfArtists(accountKey)
         } else emptyMap()
         val snapshot = if (restoreSession) stateStore.load()?.takeIf { it.userFolder == userFolder } else null
+        if (snapshot?.source == PlaylistSource.DOWNLOADS.name && !catalogueAvailable() && downloadsAvailable()) {
+            downloadManager.awaitInitialScan()
+            offlineCollections?.ensureLoaded()
+            libraryRepository.loadCached()
+        }
         if (localTuning?.favoriteArtistsOnly == true || !snapshot?.waveArtistOwners.isNullOrEmpty()) {
             likedArtists.loadCached()
         }

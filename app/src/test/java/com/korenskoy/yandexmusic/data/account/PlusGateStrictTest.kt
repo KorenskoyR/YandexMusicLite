@@ -21,7 +21,7 @@ import org.junit.Test
  * TDD reproduction for strict Yandex Plus verification (#23):
  * - unverified account (plusCheckedAt == 0L) cannot play offline/online;
  * - offline playback allowed only if verified <= 24h ago AND plusExpiresAt is in the future;
- * - AccountStatusResponseDto treats account!=null without plus block as known (plusKnown=true)
+ * - AccountStatusResponseDto keeps account-only responses distinct from an explicit negative
  *   and extracts subscription status from subscription.autoRenewable / nonAutoRenewable.
  */
 class PlusGateStrictTest {
@@ -63,15 +63,22 @@ class PlusGateStrictTest {
     }
 
     @Test
-    fun accountStatusResolvesPlusFromSubscriptionAndTreatsNullPlusWithAccountAsKnownFalse() {
+    fun accountStatusResolvesSubscriptionAndDistinguishesPartialResponses() {
         val noPlusNoSub = AccountStatusResponseDto(
             account = AccountDto(uid = JsonPrimitive("12345"), login = "user"),
             plus = null,
             subscription = null
         )
         val noPlusRes = noPlusNoSub.resolvePlusStatus(baseNow)
-        assertTrue("Valid account response without plus section must still be plusKnown", noPlusRes.known)
+        assertFalse("Account metadata alone does not revoke a download", noPlusRes.known)
+        val denied = noPlusNoSub.copy(plus = PlusInfoDto(hasPlus = false)).resolvePlusStatus(baseNow)
+        assertTrue(denied.known)
+        assertFalse(denied.hasPlus)
         assertFalse(noPlusRes.hasPlus)
+        assertFalse(noPlusNoSub.copy(plus = PlusInfoDto()).resolvePlusStatus(baseNow).known)
+        assertFalse(noPlusNoSub.copy(subscription = SubscriptionDto()).resolvePlusStatus(baseNow).known)
+        val emptyEntry = SubscriptionDto(autoRenewable = listOf(AutoRenewableDto()))
+        assertFalse(noPlusNoSub.copy(subscription = emptyEntry).resolvePlusStatus(baseNow).known)
 
         val autoRenewJson = """
             {

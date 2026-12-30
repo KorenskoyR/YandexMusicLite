@@ -44,20 +44,21 @@ data class AccountStatusResponseDto(
     /** Result of evaluating Yandex Plus status and expiry from `/account/status`. */
     fun resolvePlusStatus(nowMs: Long = TimeSync.currentTimeMillis()): PlusStatusResult {
         val autoExpires = (subscription?.autoRenewable.orEmpty() + subscription?.familyAutoRenewable.orEmpty())
-            .filter { !it.finished }
+            .filter { it.finished != true }
             .mapNotNull { entry ->
                 val raw = entry.expires
                 if (raw.isNullOrBlank()) null else parseIsoMillis(raw)
             }
         val activeAutoUnbounded = (subscription?.autoRenewable.orEmpty() + subscription?.familyAutoRenewable.orEmpty())
-            .any { !it.finished && it.expires.isNullOrBlank() }
+            .any { it.finished == false && it.expires.isNullOrBlank() }
         val nonAutoEnd = subscription?.nonAutoRenewable?.end?.let(::parseIsoMillis)
         val remainderDays = subscription?.nonAutoRenewableRemainder?.days ?: 0
 
         val validAutoExpires = autoExpires.filter { it > nowMs }
         val hasActiveSub = activeAutoUnbounded || validAutoExpires.isNotEmpty() || (nonAutoEnd != null && nonAutoEnd > nowMs) || remainderDays > 0
         val activePlus = (plus?.hasPlus == true) || hasActiveSub
-        val known = account != null || uidString.isNotEmpty() || plus != null || subscription != null
+        // Identity alone, an empty object or a transient partial response cannot revoke a prior grant.
+        val known = activePlus || plus?.hasPlus == false
         val expiresAt = (validAutoExpires + listOfNotNull(nonAutoEnd?.takeIf { it > nowMs })).maxOrNull()
         return PlusStatusResult(known = known, hasPlus = activePlus, expiresAtMs = expiresAt)
     }
@@ -65,7 +66,7 @@ data class AccountStatusResponseDto(
     val hasPlus: Boolean
         get() = resolvePlusStatus().hasPlus
 
-    /** Valid account responses report Plus even when Yandex omits the legacy `plus` field. */
+    /** A positive subscription detail or an explicit Plus flag, independent of account metadata. */
     val plusKnown: Boolean
         get() = resolvePlusStatus().known
 
@@ -590,7 +591,7 @@ data class RotorSessionResponseDto(
 
 @Serializable
 data class PlusInfoDto(
-    @SerialName("hasPlus") val hasPlus: Boolean = false,
+    @SerialName("hasPlus") val hasPlus: Boolean? = null,
     @SerialName("isTutorialCompleted") val isTutorialCompleted: Boolean = false
 )
 
@@ -612,7 +613,7 @@ data class SubscriptionDto(
 @Serializable
 data class AutoRenewableDto(
     @SerialName("expires") val expires: String? = null,
-    @SerialName("finished") val finished: Boolean = false
+    @SerialName("finished") val finished: Boolean? = null
 )
 
 @Serializable

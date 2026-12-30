@@ -16,7 +16,9 @@
     <string name="listen_private">На этом устройстве</string>
     <string name="listen_spoken_resume">Продолжить с %1$s</string>
     <string name="listen_spoken_missing">Не удалось найти книгу или выпуск</string>
-    <string name="access_inactive">Подписка закончилась</string>
+    <string name="access_inactive">Плюс не активен</string>
+    <string name="access_downloads_available">Скачанные треки можно слушать без интернета.</string>
+    <string name="access_verify_online">Нужен интернет, чтобы проверить Плюс. Загрузки сохранены.</string>
     <string name="access_unverified">Нужно проверить подписку</string>
     <string name="access_explain">Ваши аудиофайлы можно слушать без интернета. Для радио нужна сеть.</string>
     <string name="access_check">Проверить подписку</string>

@@ -256,8 +256,8 @@ class OfflineCollections private constructor(
             migrateLegacyIfNeeded(target)
             readFile(target)
         }
-        loadedFile = target
         _all.value = loaded
+        loadedFile = target
     }
 
     /** Reloads the list for the currently active account after switching or signing in. */
@@ -268,8 +268,8 @@ class OfflineCollections private constructor(
             migrateLegacyIfNeeded(target)
             readFile(target)
         }
-        loadedFile = target
         _all.value = loaded
+        loadedFile = target
     }
 
     /** Deletes the persisted kept-collections file for [folder] when that account signs out. */
@@ -337,6 +337,11 @@ class OfflineCollections private constructor(
     }
 
     /** Every track some kept playlist or album holds. */
+    internal fun keepsForCurrentProfile(id: String): Boolean {
+        val target = resolveCurrentFile()
+        return loadedFile == target && _all.value.any { group -> group.tracks.any { it.idString == id } }
+    }
+
     fun keptTrackIds(): Set<String> = _all.value.flatMapTo(mutableSetOf()) { it.trackIds }
 
     /** Adds the collection, or replaces the one with the same key (keeping its place). */

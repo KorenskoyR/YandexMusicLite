@@ -30,4 +30,24 @@ class Access1178Test {
             assertFalse(newProfile.allowsPlayback(false, true, now))
         }
     }
+
+    @Test fun downloadAccessHasItsOwnDeadlineButNeverRenewsTheCatalogue() {
+        val day = 86_400_000L
+        val week = now + 7 * day
+        assertTrue(fresh.hasVerifiedActivePlus(now + day))
+        assertFalse(fresh.hasVerifiedActivePlus(now + day + 1))
+        assertTrue(fresh.hasDownloadAccess(week))
+        assertFalse(fresh.allowsPlayback(false, false, week))
+        assertTrue(fresh.hasDownloadAccess(now + 14 * day - 1))
+        assertFalse(fresh.hasDownloadAccess(now + 14 * day))
+        for (limit in listOf(now + day / 2, week, now + 31 * day)) {
+            val dated = fresh.copy(plusExpiresAt = limit)
+            assertTrue(dated.hasDownloadAccess(limit - 1))
+            assertFalse(dated.hasDownloadAccess(limit))
+        }
+        assertFalse(fresh.copy(hasPlus = false, activatedWithPlus = true).hasDownloadAccess(week))
+        assertFalse(fresh.copy(plusCheckedAt = 0L).hasDownloadAccess(week))
+        assertFalse(fresh.copy(uid = "temp_42").hasDownloadAccess(week))
+        assertFalse(fresh.hasDownloadAccess(now - 1))
+    }
 }
