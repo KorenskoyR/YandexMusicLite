@@ -85,9 +85,13 @@ interface PlayerRepository {
 
     /**
      * The playing track goes on from another source (its copy in the cache, a light stream) at the same
-     * second, with a short crossfade. Ignored when the track changed meanwhile.
+     * second, with a short crossfade. [onReady] runs on Main just before committing the switch.
+     * Returning false keeps the existing player and discards the prepared source.
      */
-    fun switchSource(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String? = null) = Unit
+    fun switchSource(
+        trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String? = null,
+        onReady: () -> Boolean = { true }
+    ) = Unit
 
     /** Music in hand ahead of the playing position; as good as unlimited when unknown. */
     val bufferedAheadMs: Long get() = Long.MAX_VALUE

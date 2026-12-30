@@ -396,6 +396,67 @@ class SmoothNetworkInstrumentedTest {
     }
 
     @Test
+    fun seekOrPauseWhileTheCopyOpensCancelsTheSwitch() {
+        val lines = mapOf(
+            "stream" to Line(rate = BYTES_PER_SECOND * 2),
+            "copy" to Line(rate = Int.MAX_VALUE, firstByteDelayMs = 550),
+            "other" to Line(rate = Int.MAX_VALUE, firstByteDelayMs = 550)
+        )
+        val engine = engine(lines, newRules = true)
+        onMain { engine.playTrack("t", "jitter://stream/a.wav", "t", "test", null, false, 0L) }
+        waitUntil(10_000, "stream playing") { onMain { engine.getPlayer().isPlaying } }
+        val original = onMain { engine.getPlayer() }
+        var commits = 0
+        fun request(source: String) {
+            onMain {
+                engine.switchSource("t", "jitter://$source/a.wav", "t", "test", null) {
+                    commits++
+                    true
+                }
+            }
+            waitUntil(5_000, "copy opening") { opened.containsKey(source) }
+        }
+        request("copy")
+        onMain { engine.seekTo(7_000L) }
+        waitUntil(5_000, "seek on original stream") {
+            onMain { original.isPlaying && original.currentPosition >= 7_000L && !engine.inTransition }
+        }
+        request("other")
+        onMain { engine.pause() }
+        Thread.sleep(800)
+        onMain {
+            assertEquals(0, commits)
+            assertTrue(original === engine.getPlayer())
+            assertFalse(engine.inTransition)
+            assertFalse(players.any { it.playWhenReady })
+            assertTrue(original.currentPosition >= 7_000L)
+        }
+    }
+
+    @Test
+    fun aCancelledHandoffKeepsTheOriginalStreamAudible() {
+        val lines = mapOf("stream" to Line(BYTES_PER_SECOND * 2), "copy" to Line(Int.MAX_VALUE))
+        val engine = engine(lines, newRules = true)
+        onMain { engine.playTrack("t", "jitter://stream/a.wav", "t", "test", null, false, 0L) }
+        waitUntil(10_000, "stream playing") { onMain { engine.getPlayer().isPlaying } }
+        var ready = false
+        val original = onMain { engine.getPlayer() }
+        onMain {
+            engine.switchSource("t", "jitter://copy/a.wav", "t", "test", null) {
+                ready = true
+                false
+            }
+        }
+        waitUntil(5_000, "switch declined") { onMain { ready && !engine.inTransition } }
+        onMain {
+            assertTrue(original === engine.getPlayer())
+            assertTrue(original.isPlaying)
+            assertEquals(1f, original.volume, 0.01f)
+            assertEquals(1, players.count { it.playWhenReady })
+        }
+    }
+
+    @Test
     fun theSourceSwitchesAtTheSameSecond() {
         val lines = mapOf("stream" to Line(rate = BYTES_PER_SECOND * 2), "copy" to Line(rate = Int.MAX_VALUE))
         val engine = engine(lines, newRules = true)

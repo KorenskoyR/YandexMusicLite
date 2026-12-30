@@ -3172,12 +3172,14 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    private fun canSwitchForUnevenLink() = smoothOn.value || soundMode.quality.value == SoundQuality.AUTO
+
     /** The link has just become uneven. */
     private fun onLinkUneven() {
         if (downloadsOnly) return
         if (streamingTrackId != null) delivery.trouble()
         journal.record(PlaybackJournal.Kind.UNEVEN)
-        if (!smoothOn.value && soundMode.quality.value != SoundQuality.AUTO) return
+        if (!canSwitchForUnevenLink()) return
         val track = _currentTrack.value?.takeIf { !it.isRadio && !it.isLocal } ?: return
         val trackId = track.idString
         val fromStream = streamingTrackId == trackId && playerRepository.currentTrackId.value == trackId
@@ -3195,11 +3197,7 @@ class PlaybackController @Inject constructor(
         val artist = track.artists.firstOrNull()?.name
         val copy = if (isUsableReserveCopy(trackId, reserve.qualityOf(trackId))) copyUri(trackId) else null
         if (copy != null) {
-            _streamQuality.value = reserve.qualityOf(trackId)?.let { context.getString(R.string.quality_from_cache, it.codec.uppercase(), it.bitrateKbps) }
-            streamingTrackId = null
-            playingCopyId = trackId
-            journal.record(PlaybackJournal.Kind.COPY, track.title, progress.value)
-            playerRepository.switchSource(trackId, copy, track.title, artist, coverUrlFor(track), track.albums.firstOrNull()?.title)
+            switchToReserve(track, copy)
             return true
         }
         val playing = preloadManager.qualityOf(trackId)
@@ -3350,6 +3348,61 @@ class PlaybackController @Inject constructor(
         } else play()
     }
 
+    private fun switchToReserve(
+        track: TrackDetailsDto,
+        copy: String,
+        stillNeeded: () -> Boolean = { true }
+    ) {
+        val id = track.idString
+        val entry = reserve.entries.value[id] ?: return
+        val generation = reserve.generation
+        playerRepository.switchSource(
+            id, copy, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), track.albums.firstOrNull()?.title
+        ) {
+            // The old player stays authoritative until its replacement is ready to take over.
+            if (!canSwitchForUnevenLink() || streamingTrackId != id || _currentTrack.value?.idString != id ||
+                generation != reserve.generation ||
+                entry.fileRevision != reserve.entries.value[id]?.fileRevision || !catalogueAvailable() ||
+                !isUsableReserveCopy(id, reserve.qualityOf(id)) || !stillNeeded()
+            ) return@switchSource false
+            streamingTrackId = null
+            playingCopyId = id
+            _streamQuality.value = context.getString(R.string.quality_from_cache, entry.codec.uppercase(), entry.bitrateKbps)
+            journal.record(PlaybackJournal.Kind.COPY, track.title, progress.value)
+            true
+        }
+    }
+
+    // An unvalidated Wi-Fi route can still be delivering audio. Wait for a draining buffer
+    // on that route. With no connection, start preparing the copy immediately in the window.
+    private suspend fun useReserveBeforeStall(id: String, draining: Boolean) {
+        val track = _currentTrack.value ?: return
+        val entry = reserve.entries.value[id] ?: return
+        if (track.idString != id || track.isRadio || track.isLocal || track.isSpoken ||
+            entry.original != _isOriginalVersion.value || !isUsableReserveCopy(id, reserve.qualityOf(id))
+        ) return
+        val folder = activeUserFolder
+        val generation = reserve.generation
+        val initialRoute = networkMonitor.route.value
+        val drainingWifi = draining && initialRoute.transport == DeliveryTransport.WIFI && !initialRoute.validated &&
+            networkMonitor.isCurrentlyConnected()
+        fun needed(): Boolean {
+            // LinkTracker may still report NONE for a just-restored connection.
+            val noConnection = !networkMonitor.isCurrentlyConnected()
+            return streamingTrackId == id && _currentTrack.value === track && activeUserFolder == folder &&
+                playerRepository.currentTrackId.value == id && playerRepository.soundingTrackId.value == id &&
+                playerRepository.isPlaying.value && !_isStarting.value && !playerRepository.waitsAfterSeek &&
+                playerRepository.bufferedAheadMs in 1..COPY_HANDOFF_WINDOW_MS &&
+                (noConnection || (drainingWifi && initialRoute == networkMonitor.route.value))
+        }
+        if (playerRepository.inTransition || !needed() || !catalogueAvailable()) return
+        val copy = copyUriIo(id) ?: return
+        if (playerRepository.inTransition || !needed() || generation != reserve.generation ||
+            entry.fileRevision != reserve.entries.value[id]?.fileRevision
+        ) return
+        switchToReserve(track, copy, ::needed)
+    }
+
     private fun watchTheLink() {
         networkMonitor.route.onEach { delivery.changeRoute(it) }.launchIn(scope)
         deliveryLevel.onEach { level ->
@@ -3364,6 +3417,7 @@ class PlaybackController @Inject constructor(
                 var priorId: String? = null
                 var priorPosition = 0L
                 var stableRadioMs = 0L
+                var previousAhead = Long.MAX_VALUE
                 while (true) {
                     val sounding = playerRepository.soundingTrackId.value
                     val position = playerRepository.progress.value
@@ -3379,13 +3433,23 @@ class PlaybackController @Inject constructor(
                     } else {
                         stableRadioMs = 0L
                     }
-                    priorId = sounding
-                    priorPosition = position
                     val streaming = streamingTrackId != null && heard.isMidTrack(streamingTrackId)
                     delivery.suspendMeasurement(playerRepository.waitsAfterSeek)
                     if (!playerRepository.waitsAfterSeek) {
-                        delivery.buffer(playerRepository.bufferedAheadMs, streaming && playerRepository.isBuffering.value)
+                        val ahead = playerRepository.bufferedAheadMs
+                        delivery.buffer(ahead, streaming && playerRepository.isBuffering.value)
+                        if (sounding != null && streamingTrackId == sounding &&
+                            ahead in 1..COPY_HANDOFF_WINDOW_MS && canSwitchForUnevenLink()
+                        ) {
+                            val draining = sounding == priorId && continuous && previousAhead != Long.MAX_VALUE && ahead < previousAhead
+                            useReserveBeforeStall(sounding, draining)
+                        }
+                        previousAhead = ahead
+                    } else {
+                        previousAhead = Long.MAX_VALUE
                     }
+                    priorId = sounding
+                    priorPosition = position
                     delay(1_000L)
                 }
             }
@@ -4424,6 +4488,7 @@ class PlaybackController @Inject constructor(
         private const val AI_LOOK_AHEAD = 5
         /** A mark that comes later than this into a track no longer takes it away: it has been heard. */
         private const val AI_LATE_LEAVE_MS = 20_000L
+        private const val COPY_HANDOFF_WINDOW_MS = 8_000L
         private const val STEADY_CHECK_MS = 30_000L
         private const val LIGHT_URL_TTL_MS = 30 * 60_000L
         private const val SERVER_CHECK_INTERVAL_MS = 30_000L

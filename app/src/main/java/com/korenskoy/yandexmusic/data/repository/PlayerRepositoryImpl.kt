@@ -676,13 +676,16 @@ class PlayerRepositoryImpl(
      * second, with a [SOURCE_SWITCH_FADE_MS] crossfade, so the change is not heard. Nothing happens when the
      * track changed meanwhile or the new source does not get ready in time: the old one plays on.
      */
-    override fun switchSource(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
+    override fun switchSource(
+        trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?,
+        onReady: () -> Boolean
+    ) {
         if (switchingSource) return
         switchingSource = true
         switchJob?.cancel()
         switchJob = scope.launch {
             try {
-                switchTo(trackId, url, title, artist, coverUrl, albumTitle)
+                switchTo(trackId, url, title, artist, coverUrl, albumTitle, onReady)
             } finally {
                 switchingSource = false
             }
@@ -692,8 +695,54 @@ class PlayerRepositoryImpl(
     /** The standby player is busy with a source switch: the next track waits for it. */
     private var switchingSource = false
 
+    // The playing position can stay unchanged for several polls while audio keeps moving.
+    // Wait for a fresh sample, then prepare a point the old source will reach during the seek.
+    // Never extrapolate when paused, rebuffering or close to the end of the buffered audio.
+    private suspend fun alignSource(
+        current: ExoPlayer,
+        incoming: ExoPlayer,
+        stillWanted: () -> Boolean,
+        awaitReady: suspend () -> Boolean
+    ): Boolean {
+        val previous = current.currentPosition
+        val until = SystemClock.elapsedRealtime() + SOURCE_SAMPLE_TIMEOUT_MS
+        while (current.isPlaying && current.currentPosition == previous &&
+            aheadOf(current) > SOURCE_SWITCH_FADE_MS && SystemClock.elapsedRealtime() < until
+        ) {
+            if (!stillWanted()) return false
+            delay(SOURCE_SAMPLE_STEP_MS)
+        }
+        val position = current.currentPosition
+        val speed = current.playbackParameters.speed
+        val lead = (SOURCE_SEEK_LEAD_MS * speed).toLong()
+        val advancing = current.isPlaying && position > previous &&
+            aheadOf(current) > lead + SOURCE_SWITCH_FADE_MS &&
+            current.duration > position + lead + SOURCE_SWITCH_FADE_MS
+        val target = if (advancing) position + lead else position
+        val deadline = SystemClock.elapsedRealtime() + SOURCE_SEEK_LEAD_MS
+        incoming.seekTo(target)
+        if (!awaitReady()) return false
+        if (advancing) {
+            delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            if (!stillWanted()) return false
+        }
+        // A slow seek or an interruption can invalidate the target. Recheck once, then keep
+        // the old source if the replacement still cannot catch up.
+        val now = current.currentPosition
+        if (now > target + SOURCE_MAX_LAG_MS ||
+            (now != target && (!current.isPlaying || current.playbackParameters.speed != speed))
+        ) {
+            incoming.seekTo(now)
+            if (!awaitReady() || current.currentPosition > now + SOURCE_MAX_LAG_MS) return false
+        }
+        return stillWanted()
+    }
+
     @OptIn(UnstableApi::class)
-    private suspend fun switchTo(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) {
+    private suspend fun switchTo(
+        trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?,
+        onReady: () -> Boolean
+    ) {
         if (_currentTrackId.value != trackId || outgoingPlayer != null) return
         val playUri = resolvePlayUri(trackId, url) ?: return
         // Re-check after suspending URL resolution: track or crossfade state may have changed.
@@ -721,9 +770,8 @@ class PlayerRepositoryImpl(
                 return stillWanted()
             }
             if (!awaitReady()) return
-            // The old source moved on while the new one got ready: the same second as it now
-            incoming.seekTo(current.currentPosition)
-            if (!awaitReady()) return
+            if (!alignSource(current, incoming, ::stillWanted, ::awaitReady)) return
+            if (current.playbackState == Player.STATE_ENDED || !onReady()) return
 
             val playing = current.playWhenReady
             activePlayerIndex = 1 - activePlayerIndex
@@ -819,6 +867,8 @@ class PlayerRepositoryImpl(
 
     /** A pending URI lookup or outgoing fade must not hand off to another player after a pause. */
     private fun cancelPendingPlay() {
+        switchJob?.cancel()
+        switchJob = null
         playJob?.cancel()
         playJob = null
     }
@@ -974,6 +1024,8 @@ class PlayerRepositoryImpl(
     }
 
     private fun seek(position: Long, replacement: MediaItem?) {
+        switchJob?.cancel()
+        switchJob = null
         fadeJob?.cancel()
         fadeJob = null
         finishCrossfadeNow(restoreActiveVolume = true, startAwaitingIncoming = true)
@@ -1040,6 +1092,10 @@ class PlayerRepositoryImpl(
         const val LATE_FADE_IN_MS = 300L
         /** Going on from the copy or a light stream: short enough to be unheard, long enough not to click. */
         const val SOURCE_SWITCH_FADE_MS = 400L
+        private const val SOURCE_SAMPLE_TIMEOUT_MS = 300L
+        private const val SOURCE_SAMPLE_STEP_MS = 10L
+        private const val SOURCE_SEEK_LEAD_MS = 140L
+        private const val SOURCE_MAX_LAG_MS = 80L
         const val CROSSFADE_STEP_MS = 20L
         const val INCOMING_READY_TIMEOUT_MS = 8_000L
         const val DUCK_VOLUME = 0.2f

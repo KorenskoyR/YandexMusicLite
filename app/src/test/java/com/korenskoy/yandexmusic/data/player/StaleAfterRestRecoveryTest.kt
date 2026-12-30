@@ -174,7 +174,8 @@ class StaleAfterRestRecoveryTest {
         reserveMb: Int = 0,
         progress: (() -> String)? = null,
         pendingStream: AtomicReference<Continuation<*>?>? = null,
-        codecs: Flow<CodecPreferences> = flowOf(CodecPreferences(false))
+        codecs: Flow<CodecPreferences> = flowOf(CodecPreferences(false)),
+        smoothPlayback: Boolean = false
     ): Harness {
         val resolveCalls = AtomicInteger(0)
         val api = Proxy.newProxyInstance(
@@ -209,7 +210,7 @@ class StaleAfterRestRecoveryTest {
         val preload = TrackPreloadManager(api, downloads, client, auth, soundMode, { monitor.isCurrentlyConnected() }, bypass)
         val radio = RadioRepository(context, auth)
         val stateStore = PlaybackStateStore(context, json)
-        val settings = fakeSettings(reserveMb)
+        val settings = fakeSettings(reserveMb, smoothPlayback)
         val reserve = RoadReserve(context, client, json, reserveLocation)
         val journal = PlaybackJournal(now = { 10_000L })
         val localMusic = LocalMusicRepository(context, { emptyList() }, null, { false }, observe = false)
@@ -762,6 +763,84 @@ class StaleAfterRestRecoveryTest {
         assertTrue("natural stop", awaitUntil { !h.player.isPlaying.value })
         assertEquals(30_000L, h.player.progress.value)
         assertTrue(h.player.playCalls.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun offlineStreamWithReserve(smoothPlayback: Boolean = true): Harness {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        replayScheduler = dispatcher.scheduler
+        val h = createHarness(reserveMb = 100, smoothPlayback = smoothPlayback)
+        h.reserve.awaitInitialScan()
+        assertTrue(awaitUntil { h.controller.isSessionRestored.value })
+        val track = TrackDetailsDto(id = JsonPrimitive("42"), title = "Stream", durationMs = 180_000)
+        setCurrentQueue(h.controller, listOf(track), track)
+        seedReserveCopy(h.reserve, track)
+        h.controller.setField("streamingTrackId", "42")
+        h.player.currentTrackId.value = "42"
+        h.player.soundingTrackId.value = "42"
+        h.player.progress.value = 25_000L
+        h.player.playWhenReady = true
+        h.player.isPlaying.value = true
+        setNetworkOnline(false)
+        return h
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun lostNetworkHonoursManualQualityWithSmoothingDisabled() = runBlocking {
+        val h = offlineStreamWithReserve(smoothPlayback = false)
+        h.player.bufferedAheadMs = 5_000L
+        val scheduler = checkNotNull(replayScheduler)
+        scheduler.advanceTimeBy(1_100)
+        scheduler.runCurrent()
+        assertTrue(h.player.sourceSwitches.isEmpty())
+        assertEquals("42", h.controller.field<String?>("streamingTrackId"))
+    }
+
+    @Test
+    fun lostNetworkSwitchesToTheCopyBeforeTheBufferRunsOut() = runBlocking {
+        val h = offlineStreamWithReserve()
+        h.player.bufferedAheadMs = 5_000L
+        assertTrue("The last five seconds are still playing", awaitUntil { h.player.sourceSwitches.isNotEmpty() })
+        assertTrue(h.player.sourceSwitches.single().startsWith("file:"))
+        assertTrue(h.player.playCalls.isEmpty())
+        assertFalse(h.player.isBuffering.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun lostNetworkLeavesCompleteAndDistantBuffersAlone() = runBlocking {
+        val h = offlineStreamWithReserve()
+        val scheduler = checkNotNull(replayScheduler)
+        for (ahead in listOf(Long.MAX_VALUE, 8_001L, 0L)) {
+            h.player.bufferedAheadMs = ahead
+            scheduler.advanceTimeBy(1_100)
+            scheduler.runCurrent()
+            assertTrue("Unexpected switch with $ahead ms left", h.player.sourceSwitches.isEmpty())
+        }
+        h.player.bufferedAheadMs = 8_000L
+        scheduler.advanceTimeBy(1_100)
+        assertTrue(awaitUntil { h.player.sourceSwitches.size == 1 })
+    }
+
+    @Test
+    fun lostNetworkRechecksTheSourceWhenTheCopyIsReady() = runBlocking {
+        val h = offlineStreamWithReserve()
+        h.player.bufferedAheadMs = 4_000L
+        h.player.deferSourceSwitch = true
+        assertTrue(awaitUntil { h.player.pendingSwitch != null })
+        val commit = checkNotNull(h.player.pendingSwitch)
+        assertEquals("42", h.controller.field<String?>("streamingTrackId"))
+        assertNull(h.controller.field<String?>("playingCopyId"))
+        setNetworkOnline(true)
+        assertTrue(h.controller.field<NetworkMonitor>("networkMonitor").isCurrentlyConnected())
+        assertFalse("The network returned while the file was opening", commit())
+        setNetworkOnline(false)
+        h.player.pause()
+        assertFalse("Pause during preparation must win", commit())
+        assertEquals("42", h.controller.field<String?>("streamingTrackId"))
+        assertNull(h.controller.field<String?>("playingCopyId"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1769,14 +1848,15 @@ class StaleAfterRestRecoveryTest {
         assertTrue(h.journal.state.value.events.none { it.kind == PlaybackJournal.Kind.ERROR })
     }
 
-    private fun fakeSettings(reserveMb: Int): SettingsRepository = Proxy.newProxyInstance(
+    private fun fakeSettings(reserveMb: Int, smoothPlayback: Boolean = false): SettingsRepository = Proxy.newProxyInstance(
         SettingsRepository::class.java.classLoader,
         arrayOf(SettingsRepository::class.java)
     ) { _, method, _ ->
         when (method.name) {
             "getCrossfadeSeconds" -> MutableStateFlow(0)
             "getPreferredGenres" -> MutableStateFlow(emptySet<String>())
-            "getShufflePinned", "getNormalizeVolume", "getSkipExplicit", "getSkipAi", "getSmoothPlayback" -> MutableStateFlow(false)
+            "getShufflePinned", "getNormalizeVolume", "getSkipExplicit", "getSkipAi" -> MutableStateFlow(false)
+            "getSmoothPlayback" -> MutableStateFlow(smoothPlayback)
             "getRoadReserveMb" -> MutableStateFlow(reserveMb)
             "toString" -> "FakeSettings"
             "hashCode" -> 0
@@ -1831,6 +1911,16 @@ class StaleAfterRestRecoveryTest {
             isPlaying.value = true
             soundingTrackId.value = trackId
             progress.value = startPositionMs
+        }
+        override var bufferedAheadMs = Long.MAX_VALUE
+        val sourceSwitches = CopyOnWriteArrayList<String>()
+        var deferSourceSwitch = false
+        var pendingSwitch: (() -> Boolean)? = null
+        override fun switchSource(
+            trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?,
+            onReady: () -> Boolean
+        ) {
+            if (deferSourceSwitch) pendingSwitch = onReady else if (onReady()) sourceSwitches += url
         }
         override fun prepareNextTrack(trackId: String, url: String, title: String?, artist: String?, coverUrl: String?, albumTitle: String?) = Unit
         override fun setTrackGains(gains: Map<String, Float>) = Unit
