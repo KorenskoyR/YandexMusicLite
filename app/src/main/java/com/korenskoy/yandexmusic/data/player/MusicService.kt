@@ -904,7 +904,7 @@ private class SessionTransport(
         pendingStart = null
         // An explicit transport Pause cancels resumption even during a transient interruption.
         cancelFocusAbandon()
-        playbackController.pause(StopCause.USER_DEVICE, sourceLabel, silent = audioFocusBridge.isCallActive() || focus.lostForAWhile)
+        playbackController.pauseFromMediaButton(sourceLabel, silent = audioFocusBridge.isCallActive() || focus.lostForAWhile)
         focus.onListenerPause()
     }
 
@@ -1275,7 +1275,8 @@ private fun android.content.Context.dispatchMediaKeyAction(
             handlePauseCommand(sourceLabel)
         }
         MediaButtonAction.PLAY_PAUSE -> {
-            if (MediaButtonRules.shouldToggleToPause(playerRepository.isPlaying.value, playbackController.isStarting.value)) {
+            val starting = playbackController.isStarting.value || playbackController.hasPendingNaturalEnd()
+            if (MediaButtonRules.shouldToggleToPause(playerRepository.isPlaying.value, starting)) {
                 journal.record(PlaybackJournal.Kind.MEDIA_KEY, title = title, detail = listOfNotNull(getString(R.string.journal_key_pause), sourceLabel).joinToString(" · "))
                 handlePauseCommand(sourceLabel)
             } else {

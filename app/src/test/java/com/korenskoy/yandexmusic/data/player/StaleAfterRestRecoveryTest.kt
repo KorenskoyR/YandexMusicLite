@@ -31,6 +31,7 @@ import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import com.korenskoy.yandexmusic.data.start.DeviceWake
 import com.korenskoy.yandexmusic.data.wave.WaveHistoryStore
 import com.korenskoy.yandexmusic.data.wave.WaveTuningStore
+import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.model.UserAccount
 import com.korenskoy.yandexmusic.domain.repository.AuthRepository
 import com.korenskoy.yandexmusic.domain.repository.PlaybackFailure
@@ -840,6 +841,34 @@ class StaleAfterRestRecoveryTest {
     }
 
     @Test
+    fun mediaButtonAtEndHoldsTheQueueAndRepeatsOnlyWhenRequested() = runBlocking {
+        for (one in listOf(false, true)) {
+            val h = finiteQueueAt(30_000L)
+            h.controller.field<MutableStateFlow<PlaylistSource>>("_currentSource").value = PlaylistSource.DEVICE
+            h.controller.setRepeatMode(if (one) RepeatMode.ONE else RepeatMode.OFF)
+            h.player.isPlaying.value = false
+            h.player.playWhenReady = true
+            val end = h.player.endGate.offer("local_last", 0L) { h.player.playWhenReady }
+            assertTrue(h.controller.hasPendingNaturalEnd())
+            h.controller.pauseFromMediaButton("media_button", silent = false)
+            assertFalse(h.controller.hasPendingNaturalEnd())
+            assertFalse(end.accept())
+            assertTrue(h.player.playCalls.isEmpty())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(if (one) 0L else 30_000L, savedPosition(h))
+            h.controller.setRepeatMode(if (one) RepeatMode.OFF else RepeatMode.ONE)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(if (one) 30_000L else 0L, savedPosition(h))
+            h.controller.seekTo(7_000L)
+            h.controller.play()
+            assertEquals(7_000L, h.player.progress.value)
+            h.controller.setField("waitingForConnection", true)
+            assertTrue(h.controller.hasPendingStartForFocusLoss())
+            assertFalse(h.controller.hasPendingNaturalEnd())
+        }
+    }
+
+    @Test
     fun permanentLossInvalidatesTheQueuedEndAndNetworkRecovery() = runBlocking {
         val h = finiteQueueAt(30_000L)
         h.player.isPlaying.value = false
@@ -1148,7 +1177,8 @@ class StaleAfterRestRecoveryTest {
     fun muteBeforeLastEndDoesNotWrapAnExhaustedQueue() = runBlocking {
         val h = mutedAtNaturalEnd(last = true)
         h.controller.onMediaMute(false)
-        assertTrue(h.controller.field<Boolean>("restartOnPlay"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0L, savedPosition(h))
         assertTrue(h.player.playCalls.isEmpty())
         assertEquals(0, h.player.resumes)
     }

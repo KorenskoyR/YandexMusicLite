@@ -229,8 +229,12 @@ class PlaybackController @Inject constructor(
 
     /** Position of a restored (not yet loaded) session, shown until the player takes over. */
     private val restoredPositionMs = MutableStateFlow(0L)
-    // Only an accepted natural end can arm a restart. Never infer it from a rounded duration.
-    private var restartOnPlay = false
+    // Only a real end can arm a restart. The listener can still change Repeat while paused.
+    private enum class EndPause { NONE, QUEUE_FINISHED, MEDIA_BUTTON }
+    private var endPause = EndPause.NONE
+    private val restartOnPlay: Boolean
+        get() = endPause == EndPause.QUEUE_FINISHED ||
+            (endPause == EndPause.MEDIA_BUTTON && _repeatMode.value == RepeatMode.ONE)
 
     /** Play/Pause icon state: true while playing, buffering, or resolving the next stream. */
     val isPlaying: StateFlow<Boolean> = combine(playerRepository.isPlaying, _isStarting) { playing, starting ->
@@ -825,7 +829,11 @@ class PlaybackController @Inject constructor(
     internal val waitingForNetwork: Boolean get() = waitingForConnection
     /** Main thread. Mirrors the natural end offer without treating an ended queue as playing. */
     internal fun hasPendingStartForFocusLoss(): Boolean {
-        if (waitingForConnection || radioReconnectPending || spokenStart?.isActive == true) return true
+        return waitingForConnection || radioReconnectPending || spokenStart?.isActive == true || hasPendingNaturalEnd()
+    }
+
+    // isPlaying is cleared before the queued end is consumed. An explicit pause clears playWhenReady.
+    internal fun hasPendingNaturalEnd(): Boolean {
         val player = playerRepository.activePlayerState.value
         return player.playWhenReady && player.playbackState == Player.STATE_ENDED
     }
@@ -1189,7 +1197,7 @@ class PlaybackController @Inject constructor(
             }
         }
         _currentPlaylist.value = effectivePlaylist
-        restartOnPlay = false
+        endPause = EndPause.NONE
         tracker.start(track)
         _currentTrack.value = track
         restoredPositionMs.value = startPositionMs
@@ -1524,6 +1532,12 @@ class PlaybackController @Inject constructor(
         currentPlayJob?.start()
     }
 
+    internal fun pauseFromMediaButton(detail: String?, silent: Boolean) {
+        // Preserve the boundary before pause clears playWhenReady and cancels the queued end.
+        if (hasPendingNaturalEnd()) endPause = EndPause.MEDIA_BUTTON
+        pause(StopCause.USER_DEVICE, detail, silent)
+    }
+
     /** Pauses for [cause]: the listener in the app, unless said otherwise; the journal keeps it with [detail]. */
     fun pause(cause: StopCause = StopCause.USER_APP, detail: String? = null, silent: Boolean = false) {
         pauseInternal(cause, detail, emitListenerPause = cause.byListener, silent = silent)
@@ -1583,7 +1597,7 @@ class PlaybackController @Inject constructor(
 
     fun seekTo(positionMs: Long) {
         tracker.seek(positionMs)
-        restartOnPlay = false
+        endPause = EndPause.NONE
         val resume = resumeAfterSeek
         cancelReplaySeek()
         // A pending MediaStore open can fail after the user has already moved the playhead.
@@ -1716,7 +1730,9 @@ class PlaybackController @Inject constructor(
                     return
                 }
                 // A finite queue may have no source tag (for example after restoring an old session).
-                restartOnPlay = !current.isSpoken && _currentSource.value != PlaylistSource.RADIO
+                endPause = if (current.isSpoken || _currentSource.value == PlaylistSource.RADIO) {
+                    EndPause.NONE
+                } else EndPause.QUEUE_FINISHED
                 journal.expectPause(StopCause.USER_APP, "queue_end")
                 playerRepository.pause()
                 restoredPositionMs.value = 0L
@@ -1907,7 +1923,7 @@ class PlaybackController @Inject constructor(
         _isStarting.value = false
         sleepFading = false
         playerRepository.stop()
-        restartOnPlay = false
+        endPause = EndPause.NONE
         _currentTrack.value = null
         _currentPlaylist.value = emptyList()
         _shuffled.value = false
@@ -4319,7 +4335,7 @@ class PlaybackController @Inject constructor(
             restored
         }
         _currentIndex.value = index
-        restartOnPlay = false
+        endPause = EndPause.NONE
         tracker.start(track)
         _currentTrack.value = track
         val supportsModes = PlaybackQueue.supportsRepeatAndShuffle(source, track.isRadio)

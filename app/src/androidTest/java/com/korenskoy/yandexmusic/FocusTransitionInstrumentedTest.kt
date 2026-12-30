@@ -6,12 +6,14 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.lifecycle.ViewModelProvider
 import androidx.media3.common.Player
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.player.AppPresence
 import com.korenskoy.yandexmusic.data.player.PlaybackController
 import com.korenskoy.yandexmusic.data.player.PlaybackJournal
 import com.korenskoy.yandexmusic.data.player.PlaylistSource
@@ -19,6 +21,7 @@ import com.korenskoy.yandexmusic.domain.model.RepeatMode
 import com.korenskoy.yandexmusic.domain.repository.PlayerRepository
 import com.korenskoy.yandexmusic.domain.repository.SettingsRepository
 import com.korenskoy.yandexmusic.presentation.main.MainViewModel
+import com.korenskoy.yandexmusic.widget.mediaButtonIntent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -75,6 +78,13 @@ class FocusTransitionInstrumentedTest {
     )
 
     @Test fun muteAtEnd() = runTransitions(listOf("mute" to 0))
+
+    @Test fun widgetAtNaturalEnd() = runTransitions(
+        listOf(
+            "widgetBroadcast" to 0, "widgetTransport" to 0, "widgetRepeat" to 0,
+            "widgetEnableRepeat" to 0, "widgetDisableRepeat" to 0
+        )
+    )
 
     private fun runTransitions(cases: List<Pair<String, Int>>) {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("ymlLab") == "disposable")
@@ -211,6 +221,67 @@ class FocusTransitionInstrumentedTest {
         }
     }
 
+    private fun toggleAtNaturalEnd(ids: List<String>, name: String) {
+        val broadcast = name == "widgetBroadcast"
+        // The widget was showing Pause when the old player reached its natural end.
+        var sent = false
+        var accepted = false
+        val observer = main {
+            CoroutineScope(Dispatchers.Main.immediate).launch {
+                repo.isPlaying.first { !it }
+                val player = repo.activePlayerState.value
+                if (player.playbackState != Player.STATE_ENDED || !player.playWhenReady) return@launch
+                sent = true
+                val key = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                if (broadcast) {
+                    context.sendBroadcast(mediaButtonIntent(context, key))
+                } else {
+                    accepted = AppPresence.mediaButtonHandler?.invoke(key) == true
+                }
+            }
+        }
+        try {
+            await("end while playing", 15_000) { sent }
+            val pause = context.getString(R.string.journal_key_pause)
+            val play = context.getString(R.string.journal_key_play)
+            fun decisions() = journal.state.value.events
+                .filter { it.kind == PlaybackJournal.Kind.MEDIA_KEY }
+                .mapNotNull { it.detail?.substringBefore(" · ") }
+                .filter { it == pause || it == play }
+            await("button recorded by service", 5_000) { decisions().isNotEmpty() }
+            Thread.sleep(800)
+            main {
+                val keys = decisions()
+                val paused = keys.singleOrNull() == pause
+                val active = repo.activePlayerState.value
+                // A stopped, cleared standby player can retain playWhenReady without a media item.
+                val stillActive = players.any { it.isPlaying || (it.mediaItemCount > 0 && it.playWhenReady) } ||
+                    active.playWhenReady || controller.isStarting.value || repo.isPlaying.value
+                val slots = players.map { "${it.playbackState}/${it.mediaItemCount}/${it.playWhenReady}/${it.isPlaying}" }
+                val index = ids.indexOf(controller.currentTrack.value?.idString)
+                Log.i("YmlTransition", "widget broadcast=$broadcast accepted=$accepted keys=${keys.size} " +
+                    "pause=$paused active=$stillActive index=$index slots=$slots starting=${controller.isStarting.value}")
+                check((broadcast || accepted) && paused && !stillActive) { "Pause did not survive track end" }
+            }
+            main {
+                when (name) {
+                    "widgetEnableRepeat" -> controller.setRepeatMode(RepeatMode.ONE)
+                    "widgetDisableRepeat" -> controller.setRepeatMode(RepeatMode.OFF)
+                    else -> Unit
+                }
+            }
+            val resumeId = if (name == "widgetRepeat" || name == "widgetEnableRepeat") ids.first() else ids[1]
+            context.sendBroadcast(mediaButtonIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+            await("explicit resume starts the expected track", 5_000) {
+                players.singleOrNull { it.isPlaying }?.let {
+                    it.currentMediaItem?.mediaId == resumeId && it.currentPosition > 350L
+                } == true
+            }
+        } finally {
+            main { observer.cancel() }
+        }
+    }
+
     private fun measure(audio: List<File>, name: String, fade: Int) {
         val ids = (1..3).map { "local_probe_${name}_$it" }
         val queue = ids.mapIndexed { index, id -> TrackDetailsDto(
@@ -223,12 +294,14 @@ class FocusTransitionInstrumentedTest {
             suppressions = 0
             journal.clear()
             controller.playTrack(ids.first(), queue, PlaylistSource.DEVICE, respectShufflePin = false)
-            controller.setRepeatMode(RepeatMode.OFF)
+            val repeat = name == "widgetRepeat" || name == "widgetDisableRepeat"
+            controller.setRepeatMode(if (repeat) RepeatMode.ONE else RepeatMode.OFF)
             if (name == "timer") controller.setSleepAtEndOfTrack()
         }
         await("first render") { players.any { it.isPlaying && it.currentMediaItem?.mediaId == ids.first() && it.currentPosition > 250 } }
         if (name == "interrupt") return interruptOverlap(ids[1])
         if (name == "mute") return muteBeforeEndDelivery(ids)
+        if (name.startsWith("widget")) return toggleAtNaturalEnd(ids, name)
         var previous = sample()
         val seen = linkedSetOf<Int>()
         val stamp = SystemClock.elapsedRealtime()
