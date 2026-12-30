@@ -3360,11 +3360,9 @@ class PlaybackController @Inject constructor(
             id, copy, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), track.albums.firstOrNull()?.title
         ) {
             // The old player stays authoritative until its replacement is ready to take over.
-            if (!canSwitchForUnevenLink() || streamingTrackId != id || _currentTrack.value?.idString != id ||
-                generation != reserve.generation ||
-                entry.fileRevision != reserve.entries.value[id]?.fileRevision || !catalogueAvailable() ||
-                !isUsableReserveCopy(id, reserve.qualityOf(id)) || !stillNeeded()
-            ) return@switchSource false
+            if (!canSwitchForUnevenLink() || streamingTrackId != id || _currentTrack.value?.idString != id) return@switchSource false
+            if (generation != reserve.generation || entry.fileRevision != reserve.entries.value[id]?.fileRevision) return@switchSource false
+            if (!catalogueAvailable() || !isUsableReserveCopy(id, reserve.qualityOf(id)) || !stillNeeded()) return@switchSource false
             streamingTrackId = null
             playingCopyId = id
             _streamQuality.value = context.getString(R.string.quality_from_cache, entry.codec.uppercase(), entry.bitrateKbps)
@@ -3378,9 +3376,9 @@ class PlaybackController @Inject constructor(
     private suspend fun useReserveBeforeStall(id: String, draining: Boolean) {
         val track = _currentTrack.value ?: return
         val entry = reserve.entries.value[id] ?: return
-        if (track.idString != id || track.isRadio || track.isLocal || track.isSpoken ||
-            entry.original != _isOriginalVersion.value || !isUsableReserveCopy(id, reserve.qualityOf(id))
-        ) return
+        if (track.idString != id) return
+        if (track.isRadio || track.isLocal || track.isSpoken) return
+        if (entry.original != _isOriginalVersion.value || !isUsableReserveCopy(id, reserve.qualityOf(id))) return
         val folder = activeUserFolder
         val generation = reserve.generation
         val initialRoute = networkMonitor.route.value
@@ -3397,9 +3395,8 @@ class PlaybackController @Inject constructor(
         }
         if (playerRepository.inTransition || !needed() || !catalogueAvailable()) return
         val copy = copyUriIo(id) ?: return
-        if (playerRepository.inTransition || !needed() || generation != reserve.generation ||
-            entry.fileRevision != reserve.entries.value[id]?.fileRevision
-        ) return
+        if (playerRepository.inTransition || !needed()) return
+        if (generation != reserve.generation || entry.fileRevision != reserve.entries.value[id]?.fileRevision) return
         switchToReserve(track, copy, ::needed)
     }
 
@@ -3438,11 +3435,11 @@ class PlaybackController @Inject constructor(
                     if (!playerRepository.waitsAfterSeek) {
                         val ahead = playerRepository.bufferedAheadMs
                         delivery.buffer(ahead, streaming && playerRepository.isBuffering.value)
-                        if (sounding != null && streamingTrackId == sounding &&
-                            ahead in 1..COPY_HANDOFF_WINDOW_MS && canSwitchForUnevenLink()
-                        ) {
+                        val nearBufferEnd = ahead in 1..COPY_HANDOFF_WINDOW_MS
+                        val stream = sounding?.takeIf { streamingTrackId == it }
+                        if (stream != null && nearBufferEnd && canSwitchForUnevenLink()) {
                             val draining = sounding == priorId && continuous && previousAhead != Long.MAX_VALUE && ahead < previousAhead
-                            useReserveBeforeStall(sounding, draining)
+                            useReserveBeforeStall(stream, draining)
                         }
                         previousAhead = ahead
                     } else {

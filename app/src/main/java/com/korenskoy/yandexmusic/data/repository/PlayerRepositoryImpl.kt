@@ -706,9 +706,8 @@ class PlayerRepositoryImpl(
     ): Boolean {
         val previous = current.currentPosition
         val until = SystemClock.elapsedRealtime() + SOURCE_SAMPLE_TIMEOUT_MS
-        while (current.isPlaying && current.currentPosition == previous &&
-            aheadOf(current) > SOURCE_SWITCH_FADE_MS && SystemClock.elapsedRealtime() < until
-        ) {
+        while (current.isPlaying && current.currentPosition == previous && aheadOf(current) > SOURCE_SWITCH_FADE_MS) {
+            if (SystemClock.elapsedRealtime() >= until) break
             if (!stillWanted()) return false
             delay(SOURCE_SAMPLE_STEP_MS)
         }
@@ -729,9 +728,8 @@ class PlayerRepositoryImpl(
         // A slow seek or an interruption can invalidate the target. Recheck once, then keep
         // the old source if the replacement still cannot catch up.
         val now = current.currentPosition
-        if (now > target + SOURCE_MAX_LAG_MS ||
-            (now != target && (!current.isPlaying || current.playbackParameters.speed != speed))
-        ) {
+        fun interrupted() = now != target && (!current.isPlaying || current.playbackParameters.speed != speed)
+        if (now > target + SOURCE_MAX_LAG_MS || interrupted()) {
             incoming.seekTo(now)
             if (!awaitReady() || current.currentPosition > now + SOURCE_MAX_LAG_MS) return false
         }
