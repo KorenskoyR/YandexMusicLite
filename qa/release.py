@@ -122,6 +122,19 @@ def inspect_candidate(apk, previous):
     return new
 
 
+def approval(tag, head):
+    from policy import plan
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), "Unexpected release tag")
+    ref = "refs/tags/" + tag
+    require(command("git", "cat-file", "-t", ref) == "tag" and
+            command("git", "rev-parse", ref + "^{commit}") == head, "Expected annotated tag on HEAD")
+    body = command("git", "for-each-ref", "--format=%(contents)", ref)
+    ui = json.loads(body.partition("\n\n")[2])["profile"]["risk"] == "ui"
+    expected = plan(tag[1:], head, ui=ui)
+    run, approved, report = validate_approval(body, head, expected)
+    return expected, run, approved, report
+
+
 def github():
     repo = os.environ["GITHUB_REPOSITORY"]
     head = command("git", "rev-parse", "HEAD")
@@ -139,17 +152,15 @@ def github():
         return
     require(sys.argv[1] == "publish", "Unexpected mode")
     tag = os.environ["GITHUB_REF_NAME"]
-    require(re.fullmatch(r"v\d+\.\d+\.\d+", tag), "Unexpected release tag")
-    ref = "refs/tags/" + tag
-    require(command("git", "cat-file", "-t", ref) == "tag" and
-            command("git", "rev-parse", ref + "^{commit}") == head, "Expected annotated tag on HEAD")
-    body = command("git", "for-each-ref", "--format=%(contents)", ref)
-    from policy import plan
-    expected = plan(tag[1:], head)
+    expected, run, approved, report = approval(tag, head)
     latest = command("gh", "release", "view", "--json", "tagName", "--jq", ".tagName")
     require(latest in (tag, "v" + expected["bases"][0]), "Unexpected prior stable release")
-    run, approved, report = validate_approval(body, head, expected)
-    check_run(json.loads(command("gh", "api", f"repos/{repo}/actions/runs/{run}")), repo, head)
+    source = expected.get("source", head)
+    if expected["risk"] == "ui":
+        from ui_release import verify_ci
+        for commit in {source, head}:
+            verify_ci(repo, commit)
+    check_run(json.loads(command("gh", "api", f"repos/{repo}/actions/runs/{run}")), repo, source)
     print(f"candidate_run={run} apk_sha256={approved} report_sha256={report}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         print(f"run={run}\napk_sha={approved}", file=f)
@@ -159,7 +170,10 @@ def verify_download():
     directory = ROOT / "release_artifacts"
     data = json.loads((directory / "candidate.json").read_text(encoding="utf-8"))
     actual = inspect_candidate(directory / APK, Path(sys.argv[2]))
-    require(data == {**actual, "commit": command("git", "rev-parse", "HEAD"), "run": sys.argv[3]},
+    head = command("git", "rev-parse", "HEAD")
+    expected, run, approved, _ = approval(os.environ["GITHUB_REF_NAME"], head)
+    require((run, approved) == tuple(sys.argv[3:5]), "Unexpected candidate selection")
+    require(data == {**actual, "commit": expected.get("source", head), "run": run},
             "Downloaded artifact differs from candidate metadata")
     require(sys.argv[4] == actual["sha256"] and os.environ["GITHUB_REF_NAME"] == "v" + actual["version"],
             "APK hash or version differs from approval")

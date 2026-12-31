@@ -102,7 +102,7 @@ def consecutive(tags):
     return count
 
 
-def plan(version, head):
+def plan(version, head, *, ui=False):
     historic = "1.17.0"
     tags = sorted([s[1:] for s in command("git", "tag", "--merged", head).splitlines()
                    if re.fullmatch(r"v\d+\.\d+\.\d+", s) and version_tuple(s[1:]) < version_tuple(version)],
@@ -111,6 +111,10 @@ def plan(version, head):
     completed = consecutive(tags[:tags.index(ANCHOR)])
     paths = changed_paths("refs/tags/v" + tags[0], head)
     profile = scope(classify(paths), completed)
+    if ui:
+        require(not profile["shadow"], "Control releases require the full comparison")
+        from ui_release import ui_profile
+        return ui_profile(tags[0], head)
     if not profile["shadow"]:
         profile["hardware"] = physical(paths, profile["risk"])
     bases = tags[:1]
@@ -122,6 +126,10 @@ def plan(version, head):
 
 def check_receipt(data, expected):
     require(json.dumps(data["profile"], sort_keys=True) == json.dumps(expected, sort_keys=True), "Unexpected profile or baseline")
+    if expected["risk"] == "ui":
+        from ui_release import check_ui_evidence
+        check_ui_evidence(data)
+        return
     require(data["level"] in LEVELS and LEVELS.index(data["level"]) >= LEVELS.index(expected["level"]),
             "Insufficient endurance")
     checks = data["checks"]
