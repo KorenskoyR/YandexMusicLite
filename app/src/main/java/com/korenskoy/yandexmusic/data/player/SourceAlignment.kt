@@ -76,9 +76,8 @@ internal class SourceAlignment {
         object : ForwardingAudioOutputProvider(provider) {
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
                 val output = super.getAudioOutput(config)
-                if (config.isOffload || config.isTunneling || !Util.isEncodingLinearPcm(config.encoding) ||
-                    output !is AudioTrackAudioOutput
-                ) return output
+                if (config.isOffload || config.isTunneling) return output
+                if (!Util.isEncodingLinearPcm(config.encoding) || output !is AudioTrackAudioOutput) return output
                 return object : ForwardingAudioOutput(output) {
                     private val token = Any()
 
