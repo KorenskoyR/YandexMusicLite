@@ -709,8 +709,16 @@ class PlayerRepositoryImpl(
         awaitReady: suspend () -> Boolean
     ): Boolean {
         val previous = current.currentPosition
+        val alignment = flows.getOrNull(indexOf(current))?.sourceAlignment
         val until = SystemClock.elapsedRealtime() + SOURCE_SAMPLE_TIMEOUT_MS
-        while (current.isPlaying && current.currentPosition == previous && aheadOf(current) > SOURCE_SWITCH_FADE_MS) {
+        // Position can advance before the audio thread confirms the output clock.
+        // Never delay an urgent fallback just to obtain a second sample.
+        fun pending(): Boolean {
+            if (alignment?.pending() != true || current.playbackParameters.speed != 1f || current.skipSilenceEnabled) return false
+            return aheadOf(current) > SOURCE_SAMPLE_TIMEOUT_MS + SOURCE_SEEK_LEAD_MS + SOURCE_SWITCH_FADE_MS
+        }
+        while (current.isPlaying && aheadOf(current) > SOURCE_SWITCH_FADE_MS) {
+            if (current.currentPosition != previous && !pending()) break
             if (SystemClock.elapsedRealtime() >= until) break
             if (!stillWanted()) return false
             delay(SOURCE_SAMPLE_STEP_MS)
@@ -721,13 +729,16 @@ class PlayerRepositoryImpl(
         val advancing = current.isPlaying && position > previous &&
             aheadOf(current) > lead + SOURCE_SWITCH_FADE_MS &&
             current.duration > position + lead + SOURCE_SWITCH_FADE_MS
-        val alignment = flows.getOrNull(indexOf(current))?.sourceAlignment
         fun offsetNow(): Long {
             if (!current.isPlaying || current.playbackParameters.speed != 1f || current.skipSilenceEnabled) return 0L
             return alignment?.offset(SystemClock.elapsedRealtime()) ?: 0L
         }
-        val remaining = minOf(aheadOf(current), current.duration - position)
-        val offset = if (advancing) offsetNow().takeIf { remaining > it + lead + SOURCE_SWITCH_FADE_MS } ?: 0L else 0L
+        fun usableOffset(): Long {
+            if (!advancing) return 0L
+            val remaining = minOf(aheadOf(current), current.duration - current.currentPosition)
+            return offsetNow().takeIf { remaining > it + lead + SOURCE_SWITCH_FADE_MS } ?: 0L
+        }
+        var offset = usableOffset()
         val target = if (advancing) position + lead + offset else position
         val deadline = SystemClock.elapsedRealtime() + SOURCE_SEEK_LEAD_MS
         incoming.seekTo(target)
@@ -736,6 +747,9 @@ class PlayerRepositoryImpl(
             delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             if (!stillWanted()) return false
         }
+        // The confirmation may have arrived during the seek. Include it in the final
+        // position check, but never replace a previously confirmed gap with zero.
+        if (offset == 0L) offset = usableOffset()
         // A slow seek or an interruption can invalidate the target. Recheck once, then keep
         // the old source if the replacement still cannot catch up.
         fun aligned() = offset == 0L || abs(offsetNow() - offset) <= SOURCE_MAX_LAG_MS

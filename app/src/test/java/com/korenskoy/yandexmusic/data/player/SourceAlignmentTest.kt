@@ -13,6 +13,30 @@ class SourceAlignmentTest {
         }
 
     @Test
+    fun aFastLocalSeekMustWaitForTheSecondClockReading() {
+        val samples = SourceAlignment.Check()
+        assertEquals(true, samples.pending)
+        samples.accept(1_000L, 110_696L, 109_315L, output)
+        assertEquals(true, samples.pending)
+        assertEquals(0L, samples.offset(1_150L))
+        samples.accept(1_250L, 110_946L, 109_565L, output)
+        assertEquals(false, samples.pending)
+        assertEquals(1_381L, samples.offset(1_250L))
+    }
+
+    @Test
+    fun ordinaryLatencyAndIneligibleRoutesDoNotWaitForConfirmation() {
+        val samples = SourceAlignment.Check()
+        samples.accept(1_000L, 5_075L, 5_000L, output)
+        assertEquals(false, samples.pending)
+        samples.accept(1_150L, 6_550L, 5_150L, output)
+        assertEquals(true, samples.pending)
+        samples.reset()
+        assertEquals(false, samples.pending)
+        assertEquals(0L, samples.offset(1_180L))
+    }
+
+    @Test
     fun accountsForLargeMixerGapOnlyWhenBothClocksAdvance() {
         val samples = SourceAlignment.Check()
         samples.accept(1_048_669L, 16_213L, 13_546L, output)
