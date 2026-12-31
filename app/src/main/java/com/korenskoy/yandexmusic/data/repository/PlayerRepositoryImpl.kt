@@ -701,6 +701,7 @@ class PlayerRepositoryImpl(
     // The playing position can stay unchanged for several polls while audio keeps moving.
     // Wait for a fresh sample, then prepare a point the old source will reach during the seek.
     // Never extrapolate when paused, rebuffering or close to the end of the buffered audio.
+    @OptIn(UnstableApi::class)
     private suspend fun alignSource(
         current: ExoPlayer,
         incoming: ExoPlayer,
