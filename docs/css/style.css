@@ -413,6 +413,19 @@ h1, h2, h3, h4 {
   line-height: 1.6;
 }
 
+.voice-guide {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.hero-description .voice-guide {
+  display: inline-block;
+  margin-top: 12px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
 .hero-actions {
   display: flex;
   align-items: center;
@@ -478,7 +491,7 @@ h1, h2, h3, h4 {
   position: relative;
   z-index: 1;
   background: #10121A;
-  border-radius: 46px;
+  border-radius: 34px;
   padding: 12px;
   border: 2px solid rgba(255, 255, 255, 0.18);
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.82),
@@ -489,9 +502,9 @@ h1, h2, h3, h4 {
 .phone-screen-container {
   position: relative;
   width: 100%;
-  aspect-ratio: 1344 / 2992;
+  aspect-ratio: 1008 / 2244;
   background-color: #0B0D14;
-  border-radius: 36px;
+  border-radius: 20px;
   overflow: hidden;
 }
 
@@ -968,7 +981,7 @@ h1, h2, h3, h4 {
 }
 
 .faq-item.active .faq-answer {
-  max-height: 300px;
+  max-height: 36em;
   padding-bottom: 24px;
 }
 
@@ -1373,7 +1386,63 @@ a.support-qr:hover {
   }
 }
 
+@media (min-width: 769px) and (max-width: 1023px) {
+  .nav-links {
+    gap: clamp(8px, 1.1vw, 12px);
+  }
+
+  .nav-link {
+    font-size: 0.8125rem;
+  }
+}
+
+@media (max-width: 480px), (min-width: 769px) and (max-width: 1023px) {
+  .navbar-inner {
+    padding: 10px 12px;
+  }
+
+  .nav-brand, .nav-github-btn {
+    gap: 6px;
+  }
+
+  .brand-name {
+    font-size: 1rem;
+  }
+
+  .nav-github-btn {
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 360px), (min-width: 769px) and (max-width: 810px) {
+  .nav-brand {
+    gap: 4px;
+  }
+
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  .brand-name {
+    font-size: 0.875rem;
+  }
+
+  .brand-badge {
+    padding: 2px 4px;
+  }
+
+  .nav-github-btn {
+    font-size: 0.75rem;
+    padding: 8px 6px;
+  }
+}
+
 @media (max-width: 480px) {
+  .hero-description {
+    font-size: 1.125rem;
+  }
+
   .hero-title {
     font-size: 2.5rem;
   }

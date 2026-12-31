@@ -15,6 +15,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const release = await response.json();
       const apk = release.assets?.find(asset => asset.name.toLowerCase().endsWith('.apk'));
       if (!apk?.browser_download_url) return;
+      const version = /^v?(\d+\.\d+\.\d+)$/.exec(release.tag_name);
+      if (version) {
+        document.querySelectorAll('.js-version-badge').forEach(badge => {
+          badge.textContent = 'Версия ' + version[1];
+        });
+      }
       document.querySelectorAll('.js-download-btn').forEach(btn => {
         btn.href = apk.browser_download_url;
       });
