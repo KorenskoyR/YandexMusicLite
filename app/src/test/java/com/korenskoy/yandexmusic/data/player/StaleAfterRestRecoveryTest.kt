@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.korenskoy.yandexmusic.data.ai.AiMarks
 import com.korenskoy.yandexmusic.data.cache.PlaybackStateStore
@@ -16,6 +17,8 @@ import com.korenskoy.yandexmusic.data.cache.PlaylistCacheManager
 import com.korenskoy.yandexmusic.data.censor.CensorBypassRepository
 import com.korenskoy.yandexmusic.data.dto.TrackAlbumDto
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
+import com.korenskoy.yandexmusic.data.history.ListeningDatabase
+import com.korenskoy.yandexmusic.data.history.ListeningStore
 import com.korenskoy.yandexmusic.data.history.ListeningSync
 import com.korenskoy.yandexmusic.data.history.SpokenPoint
 import com.korenskoy.yandexmusic.data.local.LocalMusicRepository
@@ -108,6 +111,11 @@ class StaleAfterRestRecoveryTest {
     private val controllers = mutableListOf<PlaybackController>()
     private val monitors = mutableListOf<NetworkMonitor>()
     private var replayScheduler: TestCoroutineScheduler? = null
+    private var bookmarkDatabase: ListeningDatabase? = null
+    private var previousStore: ListeningStore? = null
+    private val storeField by lazy {
+        ListeningStore::class.java.getDeclaredField("instance").apply { isAccessible = true }
+    }
 
     private data class PlayCall(val trackId: String, val url: String, val positionMs: Long)
 
@@ -128,6 +136,10 @@ class StaleAfterRestRecoveryTest {
             releaseControllers()
         } finally {
             if (replayScheduler != null) Dispatchers.resetMain()
+            bookmarkDatabase?.let { db ->
+                storeField.set(null, previousStore)
+                db.close()
+            }
         }
     }
 
@@ -434,6 +446,12 @@ class StaleAfterRestRecoveryTest {
     )
 
     private suspend fun spokenQueue(reply: () -> String): Harness {
+        // A previous Robolectric application may leave its paused looper holding
+        // the singleton store's write lock. Give each bookmark case its own Room database.
+        previousStore = storeField.get(null) as ListeningStore?
+        val db = Room.inMemoryDatabaseBuilder(context, ListeningDatabase::class.java).build()
+        bookmarkDatabase = db
+        storeField.set(null, ListeningStore(db.listening()))
         val folder = File(context.filesDir, "tracks").apply { mkdirs() }
         for (id in listOf("51", "52")) File(folder, "$id.mp3").writeBytes(ByteArray(64) { 7 })
         val h = createHarness(progress = reply)
