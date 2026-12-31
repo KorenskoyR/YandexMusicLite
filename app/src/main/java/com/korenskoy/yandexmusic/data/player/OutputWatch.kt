@@ -11,6 +11,8 @@ import android.os.Build
  * marks it; the sink hands a buffer over only when the output has taken the one before.
  */
 class AudioFlow {
+    internal val sourceAlignment = SourceAlignment()
+
     @Volatile
     var lastFedAtMs: Long = 0L
         private set

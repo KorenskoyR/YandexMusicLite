@@ -684,9 +684,12 @@ class PlayerRepositoryImpl(
         switchingSource = true
         switchJob?.cancel()
         switchJob = scope.launch {
+            val alignment = flows.getOrNull(activePlayerIndex)?.sourceAlignment
+            alignment?.start()
             try {
                 switchTo(trackId, url, title, artist, coverUrl, albumTitle, onReady)
             } finally {
+                alignment?.stop()
                 switchingSource = false
             }
         }
@@ -717,7 +720,14 @@ class PlayerRepositoryImpl(
         val advancing = current.isPlaying && position > previous &&
             aheadOf(current) > lead + SOURCE_SWITCH_FADE_MS &&
             current.duration > position + lead + SOURCE_SWITCH_FADE_MS
-        val target = if (advancing) position + lead else position
+        val alignment = flows.getOrNull(indexOf(current))?.sourceAlignment
+        fun offsetNow(): Long {
+            if (!current.isPlaying || current.playbackParameters.speed != 1f || current.skipSilenceEnabled) return 0L
+            return alignment?.offset(SystemClock.elapsedRealtime()) ?: 0L
+        }
+        val remaining = minOf(aheadOf(current), current.duration - position)
+        val offset = if (advancing) offsetNow().takeIf { remaining > it + lead + SOURCE_SWITCH_FADE_MS } ?: 0L else 0L
+        val target = if (advancing) position + lead + offset else position
         val deadline = SystemClock.elapsedRealtime() + SOURCE_SEEK_LEAD_MS
         incoming.seekTo(target)
         if (!awaitReady()) return false
@@ -727,13 +737,15 @@ class PlayerRepositoryImpl(
         }
         // A slow seek or an interruption can invalidate the target. Recheck once, then keep
         // the old source if the replacement still cannot catch up.
-        val now = current.currentPosition
+        fun aligned() = offset == 0L || abs(offsetNow() - offset) <= SOURCE_MAX_LAG_MS
+        if (!aligned()) return false
+        val now = current.currentPosition + offset
         fun interrupted() = now != target && (!current.isPlaying || current.playbackParameters.speed != speed)
         if (now > target + SOURCE_MAX_LAG_MS || interrupted()) {
             incoming.seekTo(now)
-            if (!awaitReady() || current.currentPosition > now + SOURCE_MAX_LAG_MS) return false
+            if (!awaitReady() || current.currentPosition + offset > now + SOURCE_MAX_LAG_MS) return false
         }
-        return stillWanted()
+        return stillWanted() && aligned()
     }
 
     @OptIn(UnstableApi::class)

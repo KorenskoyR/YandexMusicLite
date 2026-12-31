@@ -13,6 +13,7 @@ import com.korenskoy.yandexmusic.data.reserve.ProtectedCacheWindow
 import com.korenskoy.yandexmusic.data.reserve.RoadReserve
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import java.util.concurrent.atomic.AtomicReference
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.AudioSink
@@ -120,7 +121,13 @@ object PlayerModule {
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider())
+                    .setAudioOutputProvider(
+                        flow.sourceAlignment.observe(
+                            AudioTrackAudioOutputProvider.Builder(context)
+                                .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider())
+                                .build()
+                        )
+                    )
                     .setAudioProcessors(
                         arrayOf(
                             LoudnessBoostProcessor(boostRef),
