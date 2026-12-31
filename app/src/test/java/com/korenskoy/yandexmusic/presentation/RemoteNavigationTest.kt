@@ -155,21 +155,33 @@ class RemoteNavigationTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
     fun settingsInterfaceTogglesCarMode() {
-        var carOnly = false
+        val settings = mutableStateOf(SettingsUiState())
+        val tab = "Показывать вкладку «В авто»"
         compose.setContent {
             YandexMusicTheme(darkTheme = false) {
                 SettingsSheet(
-                    state = SettingsUiState(),
-                    actions = SettingsActions(onCarOnlyModeChange = { carOnly = it }),
+                    state = settings.value,
+                    actions = SettingsActions(
+                        onCarOnlyModeChange = { settings.value = settings.value.copy(carOnlyMode = it) },
+                        onHideCarTabChange = { settings.value = settings.value.copy(hideCarTab = it) }
+                    ),
                     onDismiss = {},
                     initialPage = SettingsPage.INTERFACE
                 )
             }
         }
         compose.onNodeWithText("Интерфейс").requestFocus().performKeyInput { pressKey(Key.DirectionRight) }
+        compose.onNodeWithText("Классический").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithText(tab).assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        compose.runOnIdle { assertEquals(true, settings.value.hideCarTab) }
+        compose.onNodeWithText(tab).performKeyInput { pressKey(Key.DirectionUp) }
         compose.onNodeWithText("Классический").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
         compose.onNode(hasText("В авто") and hasClickAction() and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
-        compose.runOnIdle { assertEquals(true, carOnly) }
+        compose.onNodeWithText(tab).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(true, settings.value.carOnlyMode)
+            assertEquals(true, settings.value.hideCarTab)
+        }
     }
 
     private fun verifyBar(wide: Boolean) {

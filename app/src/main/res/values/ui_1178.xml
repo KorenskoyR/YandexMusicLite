@@ -2,15 +2,13 @@
 <resources>
     <string name="interface_mode">Режим приложения</string>
     <string name="interface_classic">Классический</string>
-    <string name="interface_classic_desc">Доступны все разделы. В нижнем меню есть вкладка «В авто».</string>
+    <string name="interface_classic_desc">Доступны все разделы приложения.</string>
     <string name="interface_car_only_desc">При запуске откроется только «В авто». Сменить режим можно здесь.</string>
     <string name="interface_classic_only">Только в классическом режиме</string>
     <string name="interface_classic_options">Запуск и плеер</string>
     <string name="interface_classic_locked">В режиме «В авто» эти настройки не используются. Сохранённые значения вернутся при переходе в классический режим.</string>
-    <string name="interface_car_hidden">Вы скрыли вкладку «В авто».</string>
-    <string name="interface_car_restored">Вкладка «В авто» снова внизу.</string>
-    <string name="interface_show_car">Показать вкладку</string>
-    <string name="interface_undo_show_car">Отменить</string>
+    <string name="interface_show_car_tab">Показывать вкладку «В авто»</string>
+    <string name="interface_show_car_tab_hint">В нижнем меню приложения</string>
     <string name="interface_sources">Нижняя панель источников</string>
     <string name="interface_sources_hint">В режиме «В авто» показывает кнопки «Моя волна», «Поиск», «Музыка» и «Радио».</string>
     <string name="interface_car_under_hint">В двух колонках под обложкой есть кнопка очереди. Можно также показать следующие треки.</string>

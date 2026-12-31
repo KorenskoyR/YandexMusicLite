@@ -775,9 +775,7 @@ private fun ColumnScope.PlaybackPage(
 private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsActions, onDisplayOptions: () -> Unit) {
     val carOnly = state.carOnlyMode
     val voiceOverlays = LocalVoiceOverlays.current
-    var manualUndo by remember(state.profileKey) { mutableStateOf(false) }
-    val undoVisible = manualUndo || voiceOverlays?.undoTab == true
-    androidx.compose.runtime.DisposableEffect(voiceOverlays) {
+    androidx.compose.runtime.DisposableEffect(voiceOverlays, state.profileKey, carOnly) {
         onDispose { voiceOverlays?.undoTab = false }
     }
     SettingsGroup(null) {
@@ -788,27 +786,18 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
                 onSelect = { actions.onCarOnlyModeChange(it == 1) }
             )
             Spacer(Modifier.height(8.dp))
-            SettingsHint(
-                stringResource(
-                    when {
-                        carOnly -> R.string.interface_car_only_desc
-                        state.hideCarTab -> R.string.interface_car_hidden
-                        undoVisible -> R.string.interface_car_restored
-                        else -> R.string.interface_classic_desc
-                    }
-                )
-            )
-            if (!carOnly && (state.hideCarTab || undoVisible)) {
-                TextButton(onClick = {
-                    manualUndo = state.hideCarTab
-                    voiceOverlays?.undoTab = false
-                    actions.onHideCarTabChange(!state.hideCarTab)
-                }) {
-                    Text(
-                        stringResource(if (state.hideCarTab) R.string.interface_show_car else R.string.interface_undo_show_car),
-                        color = HiFi.palette.textPrimary
-                    )
-                }
+            SettingsHint(stringResource(if (carOnly) R.string.interface_car_only_desc else R.string.interface_classic_desc))
+        }
+        if (!carOnly) {
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(HiFi.palette.hairline))
+            SwitchRow(
+                Icons.Rounded.DirectionsCar,
+                stringResource(R.string.interface_show_car_tab),
+                stringResource(R.string.interface_show_car_tab_hint),
+                checked = !state.hideCarTab
+            ) { visible ->
+                voiceOverlays?.undoTab = false
+                actions.onHideCarTabChange(!visible)
             }
         }
     }
