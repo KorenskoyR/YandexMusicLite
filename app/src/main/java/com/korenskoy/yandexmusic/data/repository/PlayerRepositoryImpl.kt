@@ -749,7 +749,16 @@ class PlayerRepositoryImpl(
         }
         // The confirmation may have arrived during the seek. Include it in the final
         // position check, but never replace a previously confirmed gap with zero.
-        if (offset == 0L) offset = usableOffset()
+        if (advancing && offset == 0L) {
+            // A single large gap is only a warning. Allow one more sampling interval
+            // while the first source is safe, or keep it if the reading stays ambiguous.
+            val confirmUntil = deadline + SOURCE_SAMPLE_TIMEOUT_MS
+            while (current.isPlaying && pending() && alignment?.confirming() == true) {
+                if (!stillWanted() || SystemClock.elapsedRealtime() >= confirmUntil) return false
+                delay(SOURCE_SAMPLE_STEP_MS)
+            }
+            offset = usableOffset()
+        }
         // A slow seek or an interruption can invalidate the target. Recheck once, then keep
         // the old source if the replacement still cannot catch up.
         fun aligned() = offset == 0L || abs(offsetNow() - offset) <= SOURCE_MAX_LAG_MS

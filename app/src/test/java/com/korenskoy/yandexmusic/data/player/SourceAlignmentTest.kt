@@ -37,6 +37,22 @@ class SourceAlignmentTest {
     }
 
     @Test
+    fun aSingleLateGapNeedsConfirmationEvenAfterTheInitialSeek() {
+        val samples = SourceAlignment.Check()
+        assertEquals(false, samples.confirming)
+        samples.accept(553L, 16_734L, 14_880L, output)
+        assertEquals(true, samples.confirming)
+        assertEquals(0L, samples.offset(700L))
+        samples.accept(808L, 16_989L, 15_135L, output)
+        assertEquals(false, samples.confirming)
+        assertEquals(1_854L, samples.offset(809L))
+        samples.accept(900L, 17_081L, 15_227L, Any())
+        assertEquals(true, samples.confirming)
+        samples.reset()
+        assertEquals(false, samples.confirming)
+    }
+
+    @Test
     fun accountsForLargeMixerGapOnlyWhenBothClocksAdvance() {
         val samples = SourceAlignment.Check()
         samples.accept(1_048_669L, 16_213L, 13_546L, output)

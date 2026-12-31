@@ -34,6 +34,8 @@ internal class SourceAlignment {
 
     fun pending(): Boolean = request?.pending == true
 
+    fun confirming(): Boolean = request?.confirming == true
+
     // The playback thread writes the readings. The application thread only
     // consumes the last confirmed pair, never the underlying AudioTrack.
     internal class Check {
@@ -43,9 +45,13 @@ internal class SourceAlignment {
 
         // No reading yet and a single credible gap both need a bounded wait. A normal
         // or ineligible output should proceed as soon as its first reading arrives.
+        private enum class Awaiting { FIRST, SECOND, NONE }
+
         @Volatile
-        var pending: Boolean = true
-            private set
+        private var awaiting = Awaiting.FIRST
+
+        val pending: Boolean get() = awaiting != Awaiting.NONE
+        val confirming: Boolean get() = awaiting == Awaiting.SECOND
 
         @Volatile
         private var confirmed: Reading? = null
@@ -61,7 +67,7 @@ internal class SourceAlignment {
             val next = Reading(time, headMs, lag, output)
             confirmed = next.takeIf { old != null && old.coherentWith(it) }
             previous = next
-            pending = confirmed == null
+            awaiting = if (confirmed == null) Awaiting.SECOND else Awaiting.NONE
         }
 
         private fun Reading.coherentWith(next: Reading): Boolean {
@@ -77,7 +83,7 @@ internal class SourceAlignment {
         fun reset() {
             previous = null
             confirmed = null
-            pending = false
+            awaiting = Awaiting.NONE
         }
     }
 
